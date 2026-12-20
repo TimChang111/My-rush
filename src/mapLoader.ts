@@ -485,6 +485,98 @@ export function parseAndNormalizeMapData(
   };
 }
 
+const MAP_CACHE_DB = 'chongqing-rush-db';
+const MAP_CACHE_STORE = 'maps';
+const MAP_CACHE_KEY = 'custom-map';
+
+interface CachedMapRecord {
+  rawJson: unknown;
+  sourceLabel: string;
+  savedAt: number;
+}
+
+function openMapCacheDB(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(MAP_CACHE_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(MAP_CACHE_STORE)) {
+          db.createObjectStore(MAP_CACHE_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveCustomMapToCache(
+  rawJson: unknown,
+  sourceLabel: string
+): Promise<void> {
+  const db = await openMapCacheDB();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(MAP_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(MAP_CACHE_STORE);
+      const record: CachedMapRecord = {
+        rawJson,
+        sourceLabel,
+        savedAt: Date.now(),
+      };
+      store.put(record, MAP_CACHE_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function loadCachedMap(): Promise<CityMapData | null> {
+  const db = await openMapCacheDB();
+  if (!db) return null;
+  const record = await new Promise<CachedMapRecord | null>((resolve) => {
+    try {
+      const tx = db.transaction(MAP_CACHE_STORE, 'readonly');
+      const store = tx.objectStore(MAP_CACHE_STORE);
+      const req = store.get(MAP_CACHE_KEY);
+      req.onsuccess = () => {
+        db.close();
+        resolve((req.result as CachedMapRecord | undefined) ?? null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+  if (!record || !record.rawJson) return null;
+  try {
+    return parseAndNormalizeMapData(
+      record.rawJson,
+      `${record.sourceLabel}（本機快取）`
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchDefaultMapData(
   url = '/map_data.json'
 ): Promise<CityMapData> {
@@ -513,5 +605,7 @@ export async function readMapDataFile(file: File): Promise<CityMapData> {
   } catch {
     throw new Error('選取的檔案不是有效的 JSON 格式');
   }
-  return parseAndNormalizeMapData(json, file.name);
+  const parsed = parseAndNormalizeMapData(json, file.name);
+  await saveCustomMapToCache(json, file.name);
+  return parsed;
 }

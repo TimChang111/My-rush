@@ -33,7 +33,11 @@ const PadButton: React.FC<PadButtonProps> = ({
   const handleDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic PointerEvents from automation scripts may throw NotFoundError on capture
+    }
     pointerIds.current.add(e.pointerId);
     setPressed(true);
     onChange(true);
@@ -42,6 +46,13 @@ const PadButton: React.FC<PadButtonProps> = ({
   const handleUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore capture release errors for synthetic events
+    }
     pointerIds.current.delete(e.pointerId);
     if (pointerIds.current.size === 0) {
       setPressed(false);
@@ -76,12 +87,14 @@ const PadButton: React.FC<PadButtonProps> = ({
       type="button"
       tabIndex={-1}
       aria-label={ariaLabel}
+      data-pressed={pressed ? '1' : '0'}
       onPointerDown={handleDown}
       onPointerUp={handleUp}
+      onPointerLeave={handleUp}
       onPointerCancel={handleUp}
       onLostPointerCapture={handleUp}
       onContextMenu={(e) => e.preventDefault()}
-      className={`touch-btn flex flex-col items-center justify-center rounded-2xl border-2 shadow-lg transition-transform duration-75 active:scale-95 ${
+      className={`touch-btn touch-none select-none flex flex-col items-center justify-center rounded-2xl border-2 shadow-lg transition-transform duration-75 active:scale-95 ${
         pressed ? `${activeBg} scale-95` : idleBg
       } ${className}`}
     >
@@ -97,6 +110,66 @@ const PadButton: React.FC<PadButtonProps> = ({
   );
 };
 
+interface ActionPadButtonProps {
+  label: string;
+  ariaLabel: string;
+  onAction: () => void;
+  className: string;
+}
+
+const ActionPadButton: React.FC<ActionPadButtonProps> = ({
+  label,
+  ariaLabel,
+  onAction,
+  className,
+}) => {
+  const [pressed, setPressed] = useState(false);
+  const lastPointerFireRef = useRef(0);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    lastPointerFireRef.current = performance.now();
+    setPressed(true);
+    e.currentTarget.blur();
+    onAction();
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setPressed(false);
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    // Skip duplicate click fired immediately after pointerdown on real devices
+    if (performance.now() - lastPointerFireRef.current < 350) return;
+    e.currentTarget.blur();
+    onAction();
+  };
+
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-label={ariaLabel}
+      data-pressed={pressed ? '1' : '0'}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerEnd}
+      onPointerLeave={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onClick={handleClick}
+      onContextMenu={(e) => e.preventDefault()}
+      className={`touch-btn touch-none select-none h-9 rounded-xl border px-3 text-xs font-bold shadow-md transition-transform duration-75 active:scale-95 ${
+        pressed ? 'scale-95 brightness-125' : ''
+      } ${className}`}
+    >
+      {label}
+    </button>
+  );
+};
+
 export const TouchControls: React.FC<TouchControlsProps> = ({
   inputRef,
   vehicleType,
@@ -108,30 +181,18 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       {/* Left side: quick Switch/Horn pill row above Steering */}
       <div className="pointer-events-auto flex flex-col items-start gap-2">
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="切換載具（跑車／機車）"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleVehicle();
-            }}
-            className="touch-btn h-9 rounded-xl border border-white/30 bg-[#14121d]/76 px-3 text-xs font-bold text-white shadow-md active:scale-95"
-          >
-            {vehicleType === 'car' ? '切機車' : '切跑車'}
-          </button>
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="按喇叭"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onHorn();
-            }}
-            className="touch-btn h-9 rounded-xl border border-amber-300/45 bg-[#14121d]/76 px-3 text-xs font-bold text-amber-200 shadow-md active:scale-95"
-          >
-            喇叭
-          </button>
+          <ActionPadButton
+            label={vehicleType === 'car' ? '切機車' : '切跑車'}
+            ariaLabel="切換載具（跑車／機車）"
+            onAction={onToggleVehicle}
+            className="border-white/30 bg-[#14121d]/76 text-white"
+          />
+          <ActionPadButton
+            label="喇叭"
+            ariaLabel="按喇叭"
+            onAction={onHorn}
+            className="border-amber-300/45 bg-[#14121d]/76 text-amber-200"
+          />
         </div>
 
         <div className="flex items-center gap-2.5 sm:gap-3">

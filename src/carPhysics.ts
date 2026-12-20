@@ -815,6 +815,9 @@ export function resetCarToNearestRoad(
     rx = safeSpawn.x;
     rz = safeSpawn.z;
   }
+  const limit = Math.max(100, map.halfSize - 19);
+  rx = Math.max(-limit, Math.min(limit, rx));
+  rz = Math.max(-limit, Math.min(limit, rz));
   const resetElev = queryRoadElevation(map, rx, rz);
   state.x = rx;
   state.y = resetElev.y;

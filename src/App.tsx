@@ -17,7 +17,7 @@ import {
 import { GameCanvas } from './components/GameCanvas';
 import { MiniMap, PlayerPoseRef } from './components/MiniMap';
 import { TouchControls } from './components/TouchControls';
-import { fetchDefaultMapData, readMapDataFile } from './mapLoader';
+import { fetchDefaultMapData, loadCachedMap, readMapDataFile } from './mapLoader';
 import {
   CAMERA_LABELS,
   CameraMode,
@@ -97,7 +97,7 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
-  // Initial fetch of /map_data.json with graceful fallback
+  // Initial fetch of bundled /map_data.json, falling back to IndexedDB custom map cache
   useEffect(() => {
     let active = true;
     fetchDefaultMapData('/map_data.json')
@@ -108,8 +108,17 @@ export default function App() {
         setImportError(null);
         setPhase(autostartRef.current ? 'playing' : 'title');
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         if (!active) return;
+        const cached = await loadCachedMap();
+        if (!active) return;
+        if (cached) {
+          setMapData(cached);
+          setLoadError(null);
+          setImportError(null);
+          setPhase(autostartRef.current ? 'playing' : 'title');
+          return;
+        }
         const msg =
           err instanceof Error ? err.message : '無法讀取 /map_data.json';
         setLoadError(msg);

@@ -14,6 +14,10 @@ import {
 } from './carPhysics';
 import { computeSignalStopFactor } from './aiTraffic';
 import { parseAndNormalizeMapData } from './mapLoader';
+import {
+  collectElevatedSegments,
+  isPointInsideOtherElevatedDeck,
+} from './worldBuilder';
 import { CarInput, getSignalLightState } from './types';
 
 const IDLE_INPUT: CarInput = {
@@ -238,4 +242,57 @@ test('traffic signal helper cycles green-yellow-red and AI slows before red ligh
 
   const greenFactor = computeSignalStopFactor(0, 12, 0, -1, [[0, 0]], 1.0);
   assert.equal(greenFactor, 1.0, 'expected full cruise speed on green signal');
+});
+
+test('overlapping elevated bridge guardrails are culled inside adjacent decks while outer rails remain', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      // Main elevated bridge running north-south along x=0, width 13 (half=6.5)
+      { t: 'trunk', p: [[0, -120], [0, 120]], n: '主高架', l: 4, b: 1 },
+      // Merging branch ramp entering from east (+X) across x=0
+      { t: 'trunk_link', p: [[0, 0], [80, 40]], n: '', l: 2, b: 1 },
+    ],
+    buildings: [],
+  });
+  const elevatedSegs = collectElevatedSegments(map.roads);
+  // Point on branch's edge that lies inside main bridge deck (x=0, z=0) MUST be culled
+  assert.equal(
+    isPointInsideOtherElevatedDeck(0, 3.3, 4.5, 1, elevatedSegs),
+    true,
+    'expected interior rail overlapping main bridge deck to be culled'
+  );
+  // Point on main bridge outer west edge (x=-6.8, z=-80) far from branch MUST remain
+  assert.equal(
+    isPointInsideOtherElevatedDeck(-6.8, 3.3, -80, 0, elevatedSegs),
+    false,
+    'expected outer bridge guardrail far from fork to stay intact'
+  );
+});
+
+test('real Chongqing named elevated bridges allow unobstructed >= 30m scooter acceleration after R reset', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const targetNames = ['魁星桥', '嘉陵江滨江路', '千厮门大桥', '黄花园大桥'];
+
+  for (const name of targetNames) {
+    const road = map.roads.find((r) => r.isBridge && r.n === name && r.p.length >= 2);
+    assert.ok(road, `expected bridge named ${name}`);
+    const mx = (road.p[0][0] + road.p[1][0]) * 0.5;
+    const mz = (road.p[0][1] + road.p[1][1]) * 0.5;
+    const state = createInitialCarState({ x: mx, y: road.yOffset, z: mz, yaw: 0, onBridge: true }, 'scooter');
+    resetCarToNearestRoad(state, map, grid);
+    const startX = state.x;
+    const startZ = state.z;
+
+    let hitObstacle = false;
+    for (let f = 0; f < 100; f++) {
+      stepCarPhysics(state, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+      if (state.collided) hitObstacle = true;
+    }
+    const dist = Math.hypot(state.x - startX, state.z - startZ);
+    assert.equal(hitObstacle, false, `unexpected collision after R reset on ${name}`);
+    assert.ok(dist >= 30, `expected >= 30m clear ahead on ${name}, got ${dist.toFixed(1)}m`);
+  }
 });

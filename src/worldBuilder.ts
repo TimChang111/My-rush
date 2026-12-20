@@ -647,7 +647,85 @@ function pushSlopedPrism(
   pushQuad(pos, norm, uv, ...bRB, ...bLB, ...bLT, ...bRT, 0, 0, 1, 1);
 }
 
-function buildRoadGeometries(roads: NormalizedRoad[]): {
+export interface ElevatedSegmentInfo {
+  roadIdx: number;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  ya: number;
+  yb: number;
+  halfWidth: number;
+}
+
+export function collectElevatedSegments(
+  roads: NormalizedRoad[]
+): ElevatedSegmentInfo[] {
+  const segs: ElevatedSegmentInfo[] = [];
+  for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
+    const road = roads[roadIdx];
+    if (!road.isBridge && !road.isRamp) continue;
+    const halfWidth = road.width * 0.5;
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      if (Math.hypot(bx - ax, bz - az) < 0.25) continue;
+      const ya = road.py ? road.py[i] : road.yOffset;
+      const yb = road.py ? road.py[i + 1] : road.yOffset;
+      segs.push({ roadIdx, ax, az, bx, bz, ya, yb, halfWidth });
+    }
+  }
+  return segs;
+}
+
+/**
+ * Returns true when a world point (px, py, pz) lies inside the effective carriageway
+ * width of ANY OTHER elevated bridge or ramp segment at a compatible vertical level.
+ * Used to suppress interior guardrails and reflectors at interchanges/merges so they
+ * never form raised wedge dividers cutting across lanes.
+ */
+export function isPointInsideOtherElevatedDeck(
+  px: number,
+  py: number,
+  pz: number,
+  selfRoadIdx: number,
+  elevatedSegs: ElevatedSegmentInfo[],
+  padding = 0.55,
+  verticalTol = 2.6
+): boolean {
+  for (const s of elevatedSegs) {
+    if (s.roadIdx === selfRoadIdx) continue;
+    const dx = s.bx - s.ax;
+    const dz = s.bz - s.az;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 1e-6) continue;
+    const lim = s.halfWidth + padding;
+    if (
+      px < Math.min(s.ax, s.bx) - lim ||
+      px > Math.max(s.ax, s.bx) + lim ||
+      pz < Math.min(s.az, s.bz) - lim ||
+      pz > Math.max(s.az, s.bz) + lim
+    ) {
+      continue;
+    }
+    let t = ((px - s.ax) * dx + (pz - s.az) * dz) / lenSq;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const segY = s.ya + (s.yb - s.ya) * t;
+    if (Math.abs(segY - py) > verticalTol) continue;
+    const ox = px - (s.ax + dx * t);
+    const oz = pz - (s.az + dz * t);
+    if (ox * ox + oz * oz <= lim * lim) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildRoadGeometries(
+  roads: NormalizedRoad[],
+  elevatedSegs: ElevatedSegmentInfo[]
+): {
   roadGeo: THREE.BufferGeometry | null;
   markingGeo: THREE.BufferGeometry | null;
   bridgeTrimGeo: THREE.BufferGeometry | null;
@@ -664,7 +742,8 @@ function buildRoadGeometries(roads: NormalizedRoad[]): {
   const bNorm: number[] = [];
   const bUv: number[] = [];
 
-  for (const road of roads) {
+  for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
+    const road = roads[roadIdx];
     const hw = road.width * 0.5;
     const hasDash = road.priority >= 3 && !road.isRamp; // motorway, trunk, primary, secondary
 
@@ -730,7 +809,7 @@ function buildRoadGeometries(roads: NormalizedRoad[]): {
         }
       }
 
-      // Bridge / ramp deck underside, sloped side guardrails, and support piers where elevated
+      // Bridge / ramp deck underside, outer-edge-only sloped guardrails, and support piers
       if (road.isBridge || road.isRamp) {
         const slabThick = road.isRamp ? 0.55 : 0.8;
         const railH = road.isRamp ? 0.72 : 1.05;
@@ -741,40 +820,72 @@ function buildRoadGeometries(roads: NormalizedRoad[]): {
         const aBottom = Math.max(-0.05, yA - slabThick - 0.02);
         const bBottom = Math.max(-0.05, yB - slabThick - 0.02);
 
-        // Left sloped guardrail
-        pushSlopedPrism(
-          bPos, bNorm, bUv,
-          ax - uz * rOff, Math.max(0, yA - 0.12), yA + railH - 0.1, az + ux * rOff,
-          bx - uz * rOff, Math.max(0, yB - 0.12), yB + railH - 0.1, bz + ux * rOff,
-          railW * 0.5, ux, uz
-        );
-        // Right sloped guardrail
-        pushSlopedPrism(
-          bPos, bNorm, bUv,
-          ax + uz * rOff, Math.max(0, yA - 0.12), yA + railH - 0.1, az - ux * rOff,
-          bx + uz * rOff, Math.max(0, yB - 0.12), yB + railH - 0.1, bz - ux * rOff,
-          railW * 0.5, ux, uz
-        );
-        // Sloped deck girder apron
+        // Subdivide long guardrail spans so only sub-segments outside ALL other
+        // elevated road decks are rendered (eliminates wedge dividers cutting across lanes)
+        const railSteps = Math.max(1, Math.ceil(len / 4.5));
+        for (const side of [-1, 1]) {
+          const ox = -uz * rOff * side;
+          const oz = ux * rOff * side;
+          for (let rs = 0; rs < railSteps; rs++) {
+            const t0 = rs / railSteps;
+            const t1 = (rs + 1) / railSteps;
+            const tm = (t0 + t1) * 0.5;
+
+            const sx = ax + dx * t0 + ox;
+            const sz = az + dz * t0 + oz;
+            const sy = yA + (yB - yA) * t0;
+
+            const mx = ax + dx * tm + ox;
+            const mz = az + dz * tm + oz;
+            const my = yA + (yB - yA) * tm;
+
+            const ex = ax + dx * t1 + ox;
+            const ez = az + dz * t1 + oz;
+            const ey = yA + (yB - yA) * t1;
+
+            if (
+              isPointInsideOtherElevatedDeck(mx, my, mz, roadIdx, elevatedSegs) ||
+              isPointInsideOtherElevatedDeck(sx, sy, sz, roadIdx, elevatedSegs) ||
+              isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs)
+            ) {
+              continue;
+            }
+
+            pushSlopedPrism(
+              bPos, bNorm, bUv,
+              sx, Math.max(0, sy - 0.14), sy + railH - 0.1, sz,
+              ex, Math.max(0, ey - 0.14), ey + railH - 0.1, ez,
+              railW * 0.5, ux, uz
+            );
+          }
+        }
+
+        // Sloped deck girder apron seated strictly below max priority yOffset spread
+        // so an adjacent elevated deck apron can never poke through road asphalt
         if (yA > 0.25 || yB > 0.25) {
           pushSlopedPrism(
             bPos, bNorm, bUv,
-            ax, aBottom, yA - 0.03, az,
-            bx, bBottom, yB - 0.03, bz,
-            hw + 0.3, ux, uz
+            ax, aBottom, Math.max(0, yA - 0.14), az,
+            bx, bBottom, Math.max(0, yB - 0.14), bz,
+            hw + 0.18, ux, uz
           );
         }
 
         // Support piers only under elevated sections (> 0.65m above ground)
+        // and never poking up into another lower elevated deck
         if (road.isBridge) {
           const pierCount = Math.max(1, Math.floor(len / 65));
           for (let pi = 0; pi <= pierCount; pi++) {
             const t = pierCount === 0 ? 0.5 : pi / pierCount;
             if (pi === 0 && i > 0) continue;
-            const pierTop = yA + (yB - yA) * t - slabThick;
+            const deckY = yA + (yB - yA) * t;
+            const pierTop = deckY - slabThick;
             if (pierTop < 0.65) continue;
             const ppx = ax + dx * t;
             const ppz = az + dz * t;
+            if (isPointInsideOtherElevatedDeck(ppx, pierTop * 0.5, ppz, roadIdx, elevatedSegs, 1.0, pierTop * 0.5 + 0.8)) {
+              continue;
+            }
             pushBox(
               bPos, bNorm, bUv,
               ppx, pierTop * 0.5, ppz,
@@ -1045,7 +1156,10 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
  * Lightweight glowing amber cat's-eye reflectors along both guardrails of
  * elevated bridges and ramps to dramatically boost night interchange readability.
  */
-function buildBridgeReflectors(roads: NormalizedRoad[]): {
+function buildBridgeReflectors(
+  roads: NormalizedRoad[],
+  elevatedSegs: ElevatedSegmentInfo[]
+): {
   mesh: THREE.InstancedMesh;
   material: THREE.MeshBasicMaterial;
   geometry: THREE.BufferGeometry;
@@ -1053,7 +1167,8 @@ function buildBridgeReflectors(roads: NormalizedRoad[]): {
   const positions: Array<[number, number, number]> = [];
   const spacing = 16;
 
-  for (const road of roads) {
+  for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
+    const road = roads[roadIdx];
     if (!road.isBridge && !road.isRamp) continue;
     const hw = road.width * 0.5;
     const railH = road.isRamp ? 0.72 : 1.05;
@@ -1077,11 +1192,21 @@ function buildBridgeReflectors(roads: NormalizedRoad[]): {
         const t = steps === 0 ? 0.5 : s / steps;
         const cx = ax + dx * t;
         const cz = az + dz * t;
-        const cy = yA + (yB - yA) * t + railH - 0.02;
+        const baseY = yA + (yB - yA) * t;
+        const cy = baseY + railH - 0.02;
         if (cy < 0.85) continue;
 
-        positions.push([cx - uz * rOff, cy, cz + ux * rOff]);
-        positions.push([cx + uz * rOff, cy, cz - ux * rOff]);
+        const lx = cx - uz * rOff;
+        const lz = cz + ux * rOff;
+        if (!isPointInsideOtherElevatedDeck(lx, baseY, lz, roadIdx, elevatedSegs)) {
+          positions.push([lx, cy, lz]);
+        }
+
+        const rx = cx + uz * rOff;
+        const rz = cz - ux * rOff;
+        if (!isPointInsideOtherElevatedDeck(rx, baseY, rz, roadIdx, elevatedSegs)) {
+          positions.push([rx, cy, rz]);
+        }
       }
     }
   }
@@ -1288,7 +1413,8 @@ export function buildCityWorld(
   });
   disposables.push(bridgeMat);
 
-  const roadGeos = buildRoadGeometries(map.roads);
+  const elevatedSegs = collectElevatedSegments(map.roads);
+  const roadGeos = buildRoadGeometries(map.roads, elevatedSegs);
   if (roadGeos.roadGeo) {
     const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
     root.add(roadMesh);
@@ -1349,7 +1475,7 @@ export function buildCityWorld(
   }
 
   // Amber cat's-eye reflector markers along elevated bridge & ramp guardrails
-  const bridgeReflectors = buildBridgeReflectors(map.roads);
+  const bridgeReflectors = buildBridgeReflectors(map.roads, elevatedSegs);
   if (bridgeReflectors) {
     root.add(bridgeReflectors.mesh);
     disposables.push(bridgeReflectors.geometry, bridgeReflectors.material);

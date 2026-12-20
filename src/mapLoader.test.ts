@@ -101,8 +101,14 @@ test('parseAndNormalizeMapData strips closing duplicate vertices and parses star
   assert.equal(sample.roads[0].width, 10.8);
 
   const diskRaw = JSON.parse(fs.readFileSync('public/map_data.json', 'utf8'));
+  assert.equal(diskRaw.roads.length, 514);
+  assert.equal(diskRaw.buildings.length, 909);
+  assert.equal(diskRaw.signals.length, 16);
+
   const diskData = parseAndNormalizeMapData(diskRaw, '/map_data.json');
-  assert.ok(diskData.roads.length >= 40);
-  assert.ok(diskData.buildings.length >= 100);
-  assert.ok(diskData.signals.length >= 8);
+  const rampCount = diskData.roads.filter((r) => r.isRamp).length;
+  assert.equal(rampCount, 8);
+  assert.equal(diskData.roads.length, 522);
+  assert.equal(diskData.buildings.length, 909);
+  assert.equal(diskData.signals.length, 16);
 });
