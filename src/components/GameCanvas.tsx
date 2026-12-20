@@ -224,13 +224,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     carRig.group.visible = carState.vehicleType === 'car';
     scene.add(scooterRig.group);
 
-    // AI traffic system synced to real traffic signals
-    const aiTraffic = createAiTrafficSystem(mapData, isNarrowMobile);
+    // AI traffic system synced to real traffic signals & lighting mode
+    const aiTraffic = createAiTrafficSystem(mapData, isNarrowMobile, lightingRef.current);
     scene.add(aiTraffic.group);
 
     // Sync headlight & reflector intensity with active lighting preset
     const syncLighting = (mode: LightingMode) => {
       world.applyLighting(mode, scene, renderer);
+      aiTraffic.setLightingMode(mode);
       const cfg = LIGHTING_PRESETS[mode];
       carRig.headlightBeamMat.opacity = cfg.headlightOpacity;
       carRig.headlightSpot.intensity = cfg.headlightIntensity;

@@ -4,6 +4,7 @@ import {
   CarState,
   CityMapData,
   getSignalLightState,
+  LightingMode,
   NormalizedRoad,
   Vec2Tuple,
 } from './types';
@@ -36,12 +37,13 @@ export interface TrafficAgent {
   halfLen: number;
   braking: boolean;
   mesh: THREE.Group;
-  brakeMat: THREE.MeshBasicMaterial;
+  brakeMat: THREE.MeshStandardMaterial;
 }
 
 export interface AiTrafficSystem {
   group: THREE.Group;
   count: number;
+  setLightingMode: (mode: LightingMode) => void;
   update: (
     dt: number,
     elapsedTime: number,
@@ -184,9 +186,29 @@ export function computeSignalStopFactor(
   return factor;
 }
 
+function createGlowDotTexture(hexColor: string): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, hexColor);
+  grad.addColorStop(0.32, hexColor);
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createAiTrafficSystem(
   map: CityMapData,
-  isMobile: boolean
+  isMobile: boolean,
+  initialLighting: LightingMode = 'night'
 ): AiTrafficSystem {
   const group = new THREE.Group();
   const routes = buildTrafficRoutes(map);
@@ -203,8 +225,40 @@ export function createAiTrafficSystem(
     color: 0x1a1d22,
     roughness: 0.9,
   });
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xfff0c8 });
-  const taxiSignMat = new THREE.MeshBasicMaterial({ color: 0xffe46b });
+  const headMat = new THREE.MeshStandardMaterial({
+    color: 0xfff8e0,
+    emissive: new THREE.Color(0xffeec2),
+    emissiveIntensity: 2.8,
+    roughness: 0.15,
+    metalness: 0.0,
+  });
+  const taxiSignMat = new THREE.MeshStandardMaterial({
+    color: 0xffe46b,
+    emissive: new THREE.Color(0xffd23f),
+    emissiveIntensity: 1.8,
+    roughness: 0.25,
+    metalness: 0.0,
+  });
+  const headGlowTex = createGlowDotTexture('rgba(255, 240, 195, 0.92)');
+  const tailGlowTex = createGlowDotTexture('rgba(255, 58, 42, 0.85)');
+  const headGlowMat = new THREE.SpriteMaterial({
+    map: headGlowTex ?? undefined,
+    color: 0xfff0c4,
+    transparent: true,
+    opacity: 0.85,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const tailGlowMat = new THREE.SpriteMaterial({
+    map: tailGlowTex ?? undefined,
+    color: 0xff3b30,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const glowSprites: THREE.Sprite[] = [];
+
   const taxiPaintMat = new THREE.MeshStandardMaterial({
     color: TAXI_YELLOW,
     roughness: 0.38,
@@ -235,9 +289,9 @@ export function createAiTrafficSystem(
   const carCabGeo = new THREE.BoxGeometry(1.52, 0.52, 2.05);
   const carWheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10);
   carWheelGeo.rotateZ(Math.PI / 2);
-  const carHeadGeo = new THREE.BoxGeometry(0.36, 0.14, 0.08);
-  const carTailGeo = new THREE.BoxGeometry(1.42, 0.12, 0.08);
-  const taxiSignGeo = new THREE.BoxGeometry(0.56, 0.18, 0.24);
+  const carHeadGeo = new THREE.BoxGeometry(0.42, 0.16, 0.1);
+  const carTailGeo = new THREE.BoxGeometry(1.48, 0.16, 0.1);
+  const taxiSignGeo = new THREE.BoxGeometry(0.58, 0.2, 0.26);
 
   // Bus shared geos (facing -Z)
   const busBaseGeo = new THREE.BoxGeometry(2.38, 1.95, 8.6);
@@ -245,14 +299,18 @@ export function createAiTrafficSystem(
   const busCapGeo = new THREE.BoxGeometry(2.26, 0.36, 8.2);
   const busWheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.32, 10);
   busWheelGeo.rotateZ(Math.PI / 2);
-  const busHeadGeo = new THREE.BoxGeometry(0.44, 0.22, 0.1);
-  const busTailGeo = new THREE.BoxGeometry(2.05, 0.18, 0.1);
+  const busHeadGeo = new THREE.BoxGeometry(0.48, 0.24, 0.12);
+  const busTailGeo = new THREE.BoxGeometry(2.12, 0.22, 0.12);
 
+  if (headGlowTex) disposables.push(headGlowTex);
+  if (tailGlowTex) disposables.push(tailGlowTex);
   disposables.push(
     glassMat,
     tireMat,
     headMat,
     taxiSignMat,
+    headGlowMat,
+    tailGlowMat,
     taxiPaintMat,
     busBodyMat,
     busRoofMat,
@@ -271,9 +329,23 @@ export function createAiTrafficSystem(
     busTailGeo
   );
 
+  const makeGlowSprite = (mat: THREE.SpriteMaterial, x: number, y: number, z: number, scale: number) => {
+    const s = new THREE.Sprite(mat);
+    s.position.set(x, y, z);
+    s.scale.set(scale, scale, 1);
+    glowSprites.push(s);
+    return s;
+  };
+
   const makeVehicleMesh = (archetype: TrafficArchetype, seed: number) => {
     const g = new THREE.Group();
-    const brakeMat = new THREE.MeshBasicMaterial({ color: 0x8f1a18 });
+    const brakeMat = new THREE.MeshStandardMaterial({
+      color: 0xff2b22,
+      emissive: new THREE.Color(0xff261b),
+      emissiveIntensity: 2.2,
+      roughness: 0.25,
+      metalness: 0.0,
+    });
     disposables.push(brakeMat);
 
     if (archetype === 'bus') {
@@ -286,12 +358,20 @@ export function createAiTrafficSystem(
       g.add(body, win, cap);
 
       const hlL = new THREE.Mesh(busHeadGeo, headMat);
-      hlL.position.set(-0.82, 0.72, -4.31);
+      hlL.position.set(-0.82, 0.72, -4.32);
       const hlR = new THREE.Mesh(busHeadGeo, headMat);
-      hlR.position.set(0.82, 0.72, -4.31);
+      hlR.position.set(0.82, 0.72, -4.32);
       const tl = new THREE.Mesh(busTailGeo, brakeMat);
-      tl.position.set(0, 0.78, 4.31);
-      g.add(hlL, hlR, tl);
+      tl.position.set(0, 0.78, 4.32);
+      g.add(
+        hlL,
+        hlR,
+        tl,
+        makeGlowSprite(headGlowMat, -0.82, 0.72, -4.52, 2.2),
+        makeGlowSprite(headGlowMat, 0.82, 0.72, -4.52, 2.2),
+        makeGlowSprite(tailGlowMat, -0.78, 0.78, 4.5, 1.8),
+        makeGlowSprite(tailGlowMat, 0.78, 0.78, 4.5, 1.8)
+      );
 
       for (const [wx, wz] of [
         [-1.16, -2.7],
@@ -321,12 +401,20 @@ export function createAiTrafficSystem(
       }
 
       const hlL = new THREE.Mesh(carHeadGeo, headMat);
-      hlL.position.set(-0.62, 0.66, -2.08);
+      hlL.position.set(-0.62, 0.66, -2.1);
       const hlR = new THREE.Mesh(carHeadGeo, headMat);
-      hlR.position.set(0.62, 0.66, -2.08);
+      hlR.position.set(0.62, 0.66, -2.1);
       const tl = new THREE.Mesh(carTailGeo, brakeMat);
-      tl.position.set(0, 0.7, 2.08);
-      g.add(tl, hlL, hlR);
+      tl.position.set(0, 0.7, 2.1);
+      g.add(
+        tl,
+        hlL,
+        hlR,
+        makeGlowSprite(headGlowMat, -0.62, 0.66, -2.28, 1.85),
+        makeGlowSprite(headGlowMat, 0.62, 0.66, -2.28, 1.85),
+        makeGlowSprite(tailGlowMat, -0.52, 0.7, 2.26, 1.45),
+        makeGlowSprite(tailGlowMat, 0.52, 0.7, 2.26, 1.45)
+      );
 
       for (const [wx, wz] of [
         [-0.86, -1.32],
@@ -408,8 +496,26 @@ export function createAiTrafficSystem(
     });
   }
 
-  const cBrakeOn = new THREE.Color(0xff3028);
-  const cBrakeOff = new THREE.Color(0x6e1513);
+  const cBrakeOn = new THREE.Color(0xff382b);
+  const cBrakeOff = new THREE.Color(0xc42018);
+
+  let activeLighting: LightingMode = initialLighting;
+  const setLightingMode = (mode: LightingMode) => {
+    activeLighting = mode;
+    const isNight = mode === 'night';
+    const isDay = mode === 'day';
+
+    headMat.emissiveIntensity = isNight ? 3.5 : isDay ? 0.35 : 1.9;
+    taxiSignMat.emissiveIntensity = isNight ? 2.4 : isDay ? 0.25 : 1.25;
+    headGlowMat.opacity = isNight ? 0.92 : isDay ? 0.0 : 0.48;
+    tailGlowMat.opacity = isNight ? 0.78 : isDay ? 0.0 : 0.38;
+
+    const showGlow = !isDay;
+    for (let i = 0; i < glowSprites.length; i++) {
+      glowSprites[i].visible = showGlow;
+    }
+  };
+  setLightingMode(initialLighting);
 
   const update = (
     dt: number,
@@ -506,6 +612,15 @@ export function createAiTrafficSystem(
       a.mesh.position.set(a.x, a.y, a.z);
       a.mesh.rotation.y = a.yaw;
       a.brakeMat.color.copy(a.braking ? cBrakeOn : cBrakeOff);
+      a.brakeMat.emissiveIntensity = a.braking
+        ? activeLighting === 'day'
+          ? 2.2
+          : 4.8
+        : activeLighting === 'night'
+        ? 2.4
+        : activeLighting === 'dusk'
+        ? 1.3
+        : 0.35;
 
       // 3. Arcade elastic bounce collision with player (never traps/sticks)
       if (allowCollision && Math.abs(playerState.y - a.y) < 2.2) {
@@ -552,6 +667,7 @@ export function createAiTrafficSystem(
   return {
     group,
     count: agents.length,
+    setLightingMode,
     update,
     dispose: () => {
       for (const d of disposables) d.dispose();

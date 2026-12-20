@@ -1,4 +1,8 @@
 import {
+  collectElevatedJointCaps,
+  DeckJointCap,
+} from './elevatedGeometry';
+import {
   CarInput,
   CarState,
   CityMapData,
@@ -6,6 +10,17 @@ import {
   NormalizedRoad,
   VehicleType,
 } from './types';
+
+const jointCapsCache = new WeakMap<CityMapData, DeckJointCap[]>();
+
+export function getMapJointCaps(map: CityMapData): DeckJointCap[] {
+  let cached = jointCapsCache.get(map);
+  if (!cached) {
+    cached = collectElevatedJointCaps(map.roads);
+    jointCapsCache.set(map, cached);
+  }
+  return cached;
+}
 
 export const CAR_RADIUS = 1.65;
 export const SCOOTER_RADIUS = 0.9;
@@ -280,6 +295,8 @@ export function createInitialCarState(
     guardrailHitIntensity: 0,
     aiHit: false,
     driftIntensity: 0,
+    brakeStopTimer: 0,
+    reverseArmed: false,
     vehicleType,
   };
 }
@@ -304,7 +321,8 @@ export function queryRoadElevation(
   let foundElevated = false;
 
   for (const road of map.roads) {
-    const halfW = road.width * 0.65;
+    const isElev = Boolean(road.isBridge || road.isRamp);
+    const halfW = isElev ? road.width * 0.5 + 2.2 : road.width * 0.65;
     const halfWSq = halfW * halfW;
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
@@ -353,6 +371,31 @@ export function queryRoadElevation(
           foundGround = true;
           if (segY > fallbackGroundY) fallbackGroundY = segY;
         }
+      }
+    }
+  }
+
+  // Treat V-notch deck joint caps between adjacent elevated ramps/bridges as smooth flat deck
+  // without overriding closer real road segments (keeps ramp descents flush to ground)
+  const jointCaps = getMapJointCaps(map);
+  for (const cap of jointCaps) {
+    if (cap.y < 0.9) continue;
+    const dx = x - cap.x;
+    const dz = z - cap.z;
+    const lim = cap.radius + 0.6;
+    if (dx * dx + dz * dz <= lim * lim) {
+      if (currentY !== undefined) {
+        if (currentY < 0.9) continue;
+        const diff = Math.abs(cap.y - currentY);
+        if (diff <= 2.4 && (!hasMatch || diff < bestDistDiff - 0.05)) {
+          hasMatch = true;
+          bestDistDiff = diff;
+          bestY = cap.y;
+          bestOnBridge = cap.y > 1.2;
+        }
+      } else if (!foundElevated) {
+        foundElevated = true;
+        highestElevatedY = cap.y;
       }
     }
   }
@@ -489,14 +532,28 @@ export function enforceElevatedGuardrails(
   let insideAny = false;
   let nearGroundedExit = false;
 
-  for (const road of map.roads) {
-    if (!road.isBridge && !road.isRamp) continue;
-    const isLink = road.t.endsWith('_link');
-    // Generous half-width margin so forks/splits remain seamlessly navigable
-    const effHalfW = Math.max(
-      2.6,
-      road.width * 0.5 - radius * 0.35 + (isLink ? 0.85 : 0.45)
-    );
+  // Treat V-notch junction caps between merging elevated bridges/ramps as fully connected
+  const jointCaps = getMapJointCaps(map);
+  for (const cap of jointCaps) {
+    if (Math.abs(cap.y - state.y) > 2.6) continue;
+    const dx = state.x - cap.x;
+    const dz = state.z - cap.z;
+    const lim = cap.radius + 0.8;
+    if (dx * dx + dz * dz <= lim * lim) {
+      insideAny = true;
+      break;
+    }
+  }
+
+  if (!insideAny) {
+    for (const road of map.roads) {
+      if (!road.isBridge && !road.isRamp) continue;
+      const isLink = road.t.endsWith('_link');
+      // Smooth widened union margin (+1.8m bridges, +2.5m ramps/links) so V-notches never push back
+      const effHalfW = Math.max(
+        3.5,
+        road.width * 0.5 - radius * 0.2 + (isLink ? 2.5 : 1.8)
+      );
 
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
@@ -549,7 +606,8 @@ export function enforceElevatedGuardrails(
         bestUz = uz;
       }
     }
-    if (insideAny) break;
+      if (insideAny) break;
+    }
   }
 
   if (insideAny || nearGroundedExit || !Number.isFinite(bestGap)) {
@@ -649,6 +707,8 @@ export function stepCarPhysics(
   let isReversing = false;
 
   if (input.throttle || isBoosting) {
+    state.brakeStopTimer = 0;
+    state.reverseArmed = false;
     if (forwardVel < -1) {
       forwardVel += BRAKE_DECEL * dt;
       isBraking = true;
@@ -658,14 +718,32 @@ export function stepCarPhysics(
       forwardVel += (BASE_ACCEL * accelCurve + (isBoosting ? BOOST_ACCEL : 0)) * dt;
     }
   } else if (input.brake) {
-    if (forwardVel > 1.2) {
-      forwardVel -= BRAKE_DECEL * dt;
+    if (forwardVel > 0.35) {
+      // Pure arcade braking down to 0 km/h first — never reverse prematurely
+      forwardVel = Math.max(0, forwardVel - BRAKE_DECEL * dt);
       isBraking = true;
+      state.brakeStopTimer = 0;
+      state.reverseArmed = false;
+    } else if (!state.reverseArmed) {
+      // Require holding S paused at standstill for ~0.45s (or releasing & pressing again) before reversing
+      forwardVel = 0;
+      isBraking = true;
+      state.brakeStopTimer += dt;
+      if (state.brakeStopTimer >= 0.45) {
+        state.reverseArmed = true;
+      }
     } else {
       forwardVel -= REVERSE_ACCEL * dt;
       isReversing = true;
     }
   } else {
+    // Releasing S while stopped arms reverse so a fresh tap starts backing up right away
+    state.brakeStopTimer = 0;
+    if (Math.abs(forwardVel) < 0.8) {
+      state.reverseArmed = true;
+    } else {
+      state.reverseArmed = false;
+    }
     // Natural rolling friction
     const coast = Math.exp(-0.72 * dt);
     forwardVel *= coast;
@@ -768,7 +846,7 @@ export function stepCarPhysics(
 
   // Smooth elevation tracking along sloped bridge decks and ramps
   const elev = queryRoadElevation(map, state.x, state.z, state.y);
-  state.y += (elev.y - state.y) * (1 - Math.exp(-22 * dt));
+  state.y += (elev.y - state.y) * (1 - Math.exp(-16 * dt));
   state.onBridge = elev.onBridge;
 
   // Update derived readouts
@@ -809,11 +887,46 @@ export function resetCarToNearestRoad(
   const match = findNearestRoad(map, state.x, state.z, false);
   let rx = match.x;
   let rz = match.z;
+  let ryaw = match.yaw;
   const radius = getVehicleCollisionRadius(state.vehicleType);
+
+  // If snapping onto an elevated road near a V-notch/ramp fork seam, gently shift to
+  // the midpoint of a straight segment away from joint caps so launch stays unobstructed.
+  if (match.road.isBridge || match.road.isRamp) {
+    const caps = getMapJointCaps(map);
+    const isNearCap = (px: number, pz: number, pad = 12) =>
+      caps.some((c) => Math.hypot(px - c.x, pz - c.z) < c.radius + pad);
+
+    if (isNearCap(rx, rz, 10) && match.road.p.length >= 2) {
+      let bestScore = Infinity;
+      for (let i = 0; i < match.road.p.length - 1; i++) {
+        const [ax, az] = match.road.p[i];
+        const [bx, bz] = match.road.p[i + 1];
+        const segLen = Math.hypot(bx - ax, bz - az);
+        if (segLen < 8) continue;
+        // Try midpoint and 30%/70% along long straight spans
+        const fracs = segLen >= 40 ? [0.5, 0.3, 0.7] : [0.5];
+        for (const t of fracs) {
+          const cx = ax + (bx - ax) * t;
+          const cz = az + (bz - az) * t;
+          if (isNearCap(cx, cz, 8)) continue;
+          const d = Math.hypot(cx - match.x, cz - match.z);
+          if (d < bestScore) {
+            bestScore = d;
+            rx = cx;
+            rz = cz;
+            ryaw = Math.atan2(-(bx - ax), -(bz - az));
+          }
+        }
+      }
+    }
+  }
+
   if (isPointInsideAnyBuilding(grid, rx, rz, radius)) {
     const safeSpawn = findSpawnTransform(map, grid);
     rx = safeSpawn.x;
     rz = safeSpawn.z;
+    ryaw = safeSpawn.yaw;
   }
   const limit = Math.max(100, map.halfSize - 19);
   rx = Math.max(-limit, Math.min(limit, rx));
@@ -822,7 +935,7 @@ export function resetCarToNearestRoad(
   state.x = rx;
   state.y = resetElev.y;
   state.z = rz;
-  state.yaw = match.yaw;
+  state.yaw = ryaw;
   state.vx = 0;
   state.vz = 0;
   state.speed = 0;
@@ -839,6 +952,8 @@ export function resetCarToNearestRoad(
   state.guardrailHitIntensity = 0;
   state.aiHit = false;
   state.driftIntensity = 0;
+  state.brakeStopTimer = 0;
+  state.reverseArmed = false;
   return match;
 }
 

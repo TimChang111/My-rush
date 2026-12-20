@@ -114,6 +114,8 @@ export interface CarState {
   guardrailHitIntensity: number;
   aiHit: boolean;
   driftIntensity: number;
+  brakeStopTimer: number;
+  reverseArmed: boolean;
   vehicleType: VehicleType;
 }
 

@@ -1,12 +1,28 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  collectElevatedJointCaps,
+  collectElevatedSegments,
+  DeckJointCap,
+  ElevatedSegmentInfo,
+  isPointInsideJointCap,
+  isPointInsideOtherElevatedDeck,
+} from './elevatedGeometry';
+import {
   CityMapData,
   getSignalLightState,
   LightingMode,
   NormalizedBuilding,
   NormalizedRoad,
 } from './types';
+
+export {
+  collectElevatedJointCaps,
+  collectElevatedSegments,
+  isPointInsideJointCap,
+  isPointInsideOtherElevatedDeck,
+};
+export type { DeckJointCap, ElevatedSegmentInfo };
 
 export interface LightingPresetConfig {
   skyTop: number;
@@ -647,84 +663,10 @@ function pushSlopedPrism(
   pushQuad(pos, norm, uv, ...bRB, ...bLB, ...bLT, ...bRT, 0, 0, 1, 1);
 }
 
-export interface ElevatedSegmentInfo {
-  roadIdx: number;
-  ax: number;
-  az: number;
-  bx: number;
-  bz: number;
-  ya: number;
-  yb: number;
-  halfWidth: number;
-}
-
-export function collectElevatedSegments(
-  roads: NormalizedRoad[]
-): ElevatedSegmentInfo[] {
-  const segs: ElevatedSegmentInfo[] = [];
-  for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
-    const road = roads[roadIdx];
-    if (!road.isBridge && !road.isRamp) continue;
-    const halfWidth = road.width * 0.5;
-    for (let i = 0; i < road.p.length - 1; i++) {
-      const [ax, az] = road.p[i];
-      const [bx, bz] = road.p[i + 1];
-      if (Math.hypot(bx - ax, bz - az) < 0.25) continue;
-      const ya = road.py ? road.py[i] : road.yOffset;
-      const yb = road.py ? road.py[i + 1] : road.yOffset;
-      segs.push({ roadIdx, ax, az, bx, bz, ya, yb, halfWidth });
-    }
-  }
-  return segs;
-}
-
-/**
- * Returns true when a world point (px, py, pz) lies inside the effective carriageway
- * width of ANY OTHER elevated bridge or ramp segment at a compatible vertical level.
- * Used to suppress interior guardrails and reflectors at interchanges/merges so they
- * never form raised wedge dividers cutting across lanes.
- */
-export function isPointInsideOtherElevatedDeck(
-  px: number,
-  py: number,
-  pz: number,
-  selfRoadIdx: number,
-  elevatedSegs: ElevatedSegmentInfo[],
-  padding = 0.55,
-  verticalTol = 2.6
-): boolean {
-  for (const s of elevatedSegs) {
-    if (s.roadIdx === selfRoadIdx) continue;
-    const dx = s.bx - s.ax;
-    const dz = s.bz - s.az;
-    const lenSq = dx * dx + dz * dz;
-    if (lenSq < 1e-6) continue;
-    const lim = s.halfWidth + padding;
-    if (
-      px < Math.min(s.ax, s.bx) - lim ||
-      px > Math.max(s.ax, s.bx) + lim ||
-      pz < Math.min(s.az, s.bz) - lim ||
-      pz > Math.max(s.az, s.bz) + lim
-    ) {
-      continue;
-    }
-    let t = ((px - s.ax) * dx + (pz - s.az) * dz) / lenSq;
-    if (t < 0) t = 0;
-    else if (t > 1) t = 1;
-    const segY = s.ya + (s.yb - s.ya) * t;
-    if (Math.abs(segY - py) > verticalTol) continue;
-    const ox = px - (s.ax + dx * t);
-    const oz = pz - (s.az + dz * t);
-    if (ox * ox + oz * oz <= lim * lim) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function buildRoadGeometries(
   roads: NormalizedRoad[],
-  elevatedSegs: ElevatedSegmentInfo[]
+  elevatedSegs: ElevatedSegmentInfo[],
+  jointCaps: DeckJointCap[]
 ): {
   roadGeo: THREE.BufferGeometry | null;
   markingGeo: THREE.BufferGeometry | null;
@@ -846,7 +788,10 @@ function buildRoadGeometries(
             if (
               isPointInsideOtherElevatedDeck(mx, my, mz, roadIdx, elevatedSegs) ||
               isPointInsideOtherElevatedDeck(sx, sy, sz, roadIdx, elevatedSegs) ||
-              isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs)
+              isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs) ||
+              isPointInsideJointCap(mx, my, mz, jointCaps, 0.2) ||
+              isPointInsideJointCap(sx, sy, sz, jointCaps, 0.2) ||
+              isPointInsideJointCap(ex, ey, ez, jointCaps, 0.2)
             ) {
               continue;
             }
@@ -894,6 +839,15 @@ function buildRoadGeometries(
           }
         }
       }
+    }
+  }
+
+  // Smooth circular asphalt deck joint caps sealing V-shaped notch gaps where
+  // elevated bridges and ramps meet or merge at an angle.
+  for (const cap of jointCaps) {
+    pushDisc(rPos, rNorm, rUv, cap.x, cap.y + 0.01, cap.z, cap.radius, 16);
+    if (cap.y > 0.6) {
+      pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 0.16), cap.z, cap.radius + 0.15, 16);
     }
   }
 
@@ -1158,7 +1112,8 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
  */
 function buildBridgeReflectors(
   roads: NormalizedRoad[],
-  elevatedSegs: ElevatedSegmentInfo[]
+  elevatedSegs: ElevatedSegmentInfo[],
+  jointCaps: DeckJointCap[]
 ): {
   mesh: THREE.InstancedMesh;
   material: THREE.MeshBasicMaterial;
@@ -1198,13 +1153,19 @@ function buildBridgeReflectors(
 
         const lx = cx - uz * rOff;
         const lz = cz + ux * rOff;
-        if (!isPointInsideOtherElevatedDeck(lx, baseY, lz, roadIdx, elevatedSegs)) {
+        if (
+          !isPointInsideOtherElevatedDeck(lx, baseY, lz, roadIdx, elevatedSegs) &&
+          !isPointInsideJointCap(lx, baseY, lz, jointCaps, 0.2)
+        ) {
           positions.push([lx, cy, lz]);
         }
 
         const rx = cx + uz * rOff;
         const rz = cz - ux * rOff;
-        if (!isPointInsideOtherElevatedDeck(rx, baseY, rz, roadIdx, elevatedSegs)) {
+        if (
+          !isPointInsideOtherElevatedDeck(rx, baseY, rz, roadIdx, elevatedSegs) &&
+          !isPointInsideJointCap(rx, baseY, rz, jointCaps, 0.2)
+        ) {
           positions.push([rx, cy, rz]);
         }
       }
@@ -1414,7 +1375,8 @@ export function buildCityWorld(
   disposables.push(bridgeMat);
 
   const elevatedSegs = collectElevatedSegments(map.roads);
-  const roadGeos = buildRoadGeometries(map.roads, elevatedSegs);
+  const jointCaps = collectElevatedJointCaps(map.roads, elevatedSegs);
+  const roadGeos = buildRoadGeometries(map.roads, elevatedSegs, jointCaps);
   if (roadGeos.roadGeo) {
     const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
     root.add(roadMesh);
@@ -1475,7 +1437,7 @@ export function buildCityWorld(
   }
 
   // Amber cat's-eye reflector markers along elevated bridge & ramp guardrails
-  const bridgeReflectors = buildBridgeReflectors(map.roads, elevatedSegs);
+  const bridgeReflectors = buildBridgeReflectors(map.roads, elevatedSegs, jointCaps);
   if (bridgeReflectors) {
     root.add(bridgeReflectors.mesh);
     disposables.push(bridgeReflectors.geometry, bridgeReflectors.material);

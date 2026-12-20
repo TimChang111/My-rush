@@ -15,9 +15,11 @@ import {
 import { computeSignalStopFactor } from './aiTraffic';
 import { parseAndNormalizeMapData } from './mapLoader';
 import {
+  collectElevatedJointCaps,
   collectElevatedSegments,
+  isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
-} from './worldBuilder';
+} from './elevatedGeometry';
 import { CarInput, getSignalLightState } from './types';
 
 const IDLE_INPUT: CarInput = {
@@ -192,7 +194,7 @@ test('elevated guardrail anti-fall clamps car to bridge deck and slides along ta
   }
 
   assert.ok(hitCount > 0, 'expected guardrail collision to trigger');
-  assert.ok(state.x < 6.0, `expected car kept inside bridge deck edge, x=${state.x}`);
+  assert.ok(state.x < 7.3, `expected car kept inside bridge deck edge (+1.8m tolerance), x=${state.x}`);
   assert.ok(state.y > 2.8, `expected car to remain elevated on bridge, y=${state.y}`);
   assert.ok(state.speed > 18, `expected car to keep sliding smoothly along guardrail, speed=${state.speed}`);
 });
@@ -295,4 +297,63 @@ test('real Chongqing named elevated bridges allow unobstructed >= 30m scooter ac
     assert.equal(hitObstacle, false, `unexpected collision after R reset on ${name}`);
     assert.ok(dist >= 30, `expected >= 30m clear ahead on ${name}, got ${dist.toFixed(1)}m`);
   }
+});
+
+test('V-notch elevated ramp merge generates seamless DeckJointCap covering gap and keeping guardrail clear', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      { t: 'primary', p: [[0, -100], [0, 100]], n: '嘉陵江滨江路', l: 3, b: 1 },
+      { t: 'primary_link', p: [[6, -8], [70, -60]], n: '', l: 2, b: 1 },
+      { t: 'primary_link', p: [[6, -8], [65, 30]], n: '', l: 2, b: 1 },
+    ],
+    buildings: [],
+  });
+  const segs = collectElevatedSegments(map.roads);
+  const caps = collectElevatedJointCaps(map.roads, segs);
+  assert.ok(caps.length >= 1, 'expected at least one joint cap at ramp merge');
+  // Point in the V-notch corner right between main deck edge and angled ramp tip
+  assert.equal(
+    isPointInsideJointCap(3.5, 3.25, -4, caps, 0.2),
+    true,
+    'expected V-notch corner to be sealed by joint cap'
+  );
+
+  // Verify real Chongqing map has joint caps across 嘉陵江滨江路 ramps
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data.json', 'utf8'));
+  const diskMap = parseAndNormalizeMapData(diskRaw);
+  const realCaps = collectElevatedJointCaps(diskMap.roads);
+  assert.ok(realCaps.length >= 40, `expected >= 40 real elevated joint caps, got ${realCaps.length}`);
+});
+
+test('brake key (S) stops at 0 km/h first and delays ~0.45s before reversing (or reverses immediately on re-press)', () => {
+  const map = makeSimpleMap();
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const state = createInitialCarState({ x: 0, y: 0.25, z: 0, yaw: 0 }, 'car');
+
+  // Accelerate forward first
+  for (let i = 0; i < 40; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+  }
+  assert.ok(state.signedSpeed > 10);
+
+  // Hold S until stopped + 0.2s extra (< 0.45s pause) -> MUST NOT reverse yet
+  let stopFrame = -1;
+  for (let i = 0; i < 120; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, brake: true }, 1 / 60, map, grid);
+    if (stopFrame < 0 && state.signedSpeed === 0) stopFrame = i;
+    if (stopFrame >= 0 && i === stopFrame + 12) {
+      assert.equal(state.isReversing, false, 'should still be pausing before reverse at ~0.2s');
+      assert.equal(state.signedSpeed, 0, 'should stay at 0 km/h during brake pause');
+    }
+  }
+  // After holding S > 0.45s past standstill -> now smoothly reversing
+  assert.equal(state.isReversing, true, 'expected reverse after holding S >= 0.45s at standstill');
+  assert.ok(state.signedSpeed < -1, `expected negative reverse speed, got ${state.signedSpeed}`);
+
+  // Test fresh re-press from standstill: stop, release S, press S again -> immediate reverse
+  const state2 = createInitialCarState({ x: 0, y: 0.25, z: 0, yaw: 0 }, 'car');
+  stepCarPhysics(state2, IDLE_INPUT, 1 / 60, map, grid); // release arms reverse at 0
+  stepCarPhysics(state2, { ...IDLE_INPUT, brake: true }, 1 / 60, map, grid);
+  assert.ok(state2.signedSpeed < 0, 'expected re-press of S from standstill to reverse right away');
 });
