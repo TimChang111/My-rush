@@ -57,7 +57,7 @@ export function computeBuildingHeight(
   halfSize: number
 ): number {
   if (typeof raw.h === 'number' && Number.isFinite(raw.h) && raw.h > 0) {
-    return Math.max(4, Math.min(350, raw.h));
+    return Math.max(4, Math.min(380, raw.h));
   }
   const distNorm = Math.min(1, Math.hypot(cx, cz) / Math.max(400, halfSize * 0.9));
   const centerBias = (1 - distNorm) * (1 - distNorm);
@@ -87,6 +87,259 @@ function stripClosingDuplicate(pts: Vec2Tuple[]): Vec2Tuple[] {
     }
   }
   return pts;
+}
+
+const BRIDGE_CONNECT_EPS = 8; // m: bridge endpoints closer than this to another b:1 endpoint count as connected
+const BRIDGE_GROUND_LINK_DIST = 20; // m: max gap to generate a sloped connector ramp to a normal road
+const BRIDGE_TAPER_LEN = 30; // m: smooth descent distance when tapering a bridge end down to ground
+
+function closestPointOnSeg2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): { x: number; z: number; dist: number } {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  let t = 0;
+  if (lenSq > 1e-9) {
+    t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  }
+  const cx = ax + dx * t;
+  const cz = az + dz * t;
+  return { x: cx, z: cz, dist: Math.hypot(px - cx, pz - cz) };
+}
+
+function polylineLength(pts: Vec2Tuple[]): number {
+  let total = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    total += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  }
+  return total;
+}
+
+/**
+ * Splits a bridge polyline if needed and linearly tapers the elevation `py`
+ * over `taperLen` meters from either the start or end down to `targetY`.
+ */
+function taperBridgeEnd(
+  pts: Vec2Tuple[],
+  py: number[],
+  fromStart: boolean,
+  taperLen: number,
+  targetY: number
+): { p: Vec2Tuple[]; py: number[] } {
+  if (pts.length < 2 || taperLen <= 0.1) return { p: pts, py };
+
+  const workP = fromStart ? [...pts] : [...pts].reverse();
+  const workY = fromStart ? [...py] : [...py].reverse();
+
+  // First ensure there is an exact cut vertex at distance `taperLen` from index 0
+  let accum = 0;
+  for (let i = 0; i < workP.length - 1; i++) {
+    const [ax, az] = workP[i];
+    const [bx, bz] = workP[i + 1];
+    const segLen = Math.hypot(bx - ax, bz - az);
+    if (accum + segLen > taperLen + 0.05) {
+      const remain = taperLen - accum;
+      if (remain > 0.05 && segLen > 1e-5) {
+        const t = remain / segLen;
+        const cutX = ax + (bx - ax) * t;
+        const cutZ = az + (bz - az) * t;
+        const cutY = workY[i] + (workY[i + 1] - workY[i]) * t;
+        workP.splice(i + 1, 0, [cutX, cutZ]);
+        workY.splice(i + 1, 0, cutY);
+      }
+      break;
+    }
+    accum += segLen;
+  }
+
+  // Apply linear slope from targetY at index 0 up to bridge deck height at taperLen
+  const totalLen = Math.max(taperLen, 0.001);
+  let d = 0;
+  const startBaseY = workY[0];
+  workY[0] = Math.min(workY[0], targetY);
+  for (let i = 0; i < workP.length - 1; i++) {
+    const segLen = Math.hypot(
+      workP[i + 1][0] - workP[i][0],
+      workP[i + 1][1] - workP[i][1]
+    );
+    d += segLen;
+    if (d <= taperLen + 0.05) {
+      const ratio = Math.min(1, d / totalLen);
+      const slopeY = targetY + (startBaseY - targetY) * ratio;
+      workY[i + 1] = Math.min(workY[i + 1], slopeY);
+    } else {
+      break;
+    }
+  }
+
+  if (!fromStart) {
+    workP.reverse();
+    workY.reverse();
+  }
+  return { p: workP, py: workY };
+}
+
+/**
+ * Detects isolated b:1 bridge endpoints (> 8m from any other b:1 endpoint).
+ * - Within 20m of a non-bridge road: adds a sloped asphalt connector ramp with low guardrails
+ *   (and tapers the bridge tip slightly if the gap is very short so the slope stays smooth).
+ * - Otherwise: smoothly tapers the final 30m of the bridge down to ground level.
+ */
+export function connectBridgeEndpointsAndRamps(
+  roads: NormalizedRoad[]
+): NormalizedRoad[] {
+  const bridgeIndices: number[] = [];
+  const groundRoads: NormalizedRoad[] = [];
+
+  for (let i = 0; i < roads.length; i++) {
+    if (roads[i].isBridge) {
+      bridgeIndices.push(i);
+    } else {
+      groundRoads.push(roads[i]);
+    }
+  }
+
+  if (bridgeIndices.length === 0) return roads;
+
+  const isEndpointConnected = (
+    selfIdx: number,
+    ex: number,
+    ez: number
+  ): boolean => {
+    const selfRoad = roads[selfIdx];
+    const pFirst = selfRoad.p[0];
+    const pLast = selfRoad.p[selfRoad.p.length - 1];
+    // Self-loop check
+    if (
+      Math.hypot(pFirst[0] - pLast[0], pFirst[1] - pLast[1]) <= BRIDGE_CONNECT_EPS &&
+      (Math.hypot(ex - pFirst[0], ez - pFirst[1]) < 0.01 ||
+        Math.hypot(ex - pLast[0], ez - pLast[1]) < 0.01)
+    ) {
+      return true;
+    }
+
+    for (const otherIdx of bridgeIndices) {
+      if (otherIdx === selfIdx) continue;
+      const other = roads[otherIdx];
+      const o0 = other.p[0];
+      const o1 = other.p[other.p.length - 1];
+      if (
+        Math.hypot(ex - o0[0], ez - o0[1]) <= BRIDGE_CONNECT_EPS ||
+        Math.hypot(ex - o1[0], ez - o1[1]) <= BRIDGE_CONNECT_EPS
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const findNearestGroundRoad = (
+    ex: number,
+    ez: number
+  ): { x: number; z: number; dist: number; road: NormalizedRoad } | null => {
+    let best: { x: number; z: number; dist: number; road: NormalizedRoad } | null = null;
+    for (const gr of groundRoads) {
+      for (let i = 0; i < gr.p.length - 1; i++) {
+        const cp = closestPointOnSeg2D(
+          ex,
+          ez,
+          gr.p[i][0],
+          gr.p[i][1],
+          gr.p[i + 1][0],
+          gr.p[i + 1][1]
+        );
+        if (!best || cp.dist < best.dist) {
+          best = { x: cp.x, z: cp.z, dist: cp.dist, road: gr };
+        }
+      }
+    }
+    return best;
+  };
+
+  const generatedRamps: NormalizedRoad[] = [];
+
+  for (const bIdx of bridgeIndices) {
+    const road = roads[bIdx];
+    const baseY = road.yOffset;
+    let pts = road.p;
+    let py = road.p.map(() => baseY);
+
+    const startIsolated = !isEndpointConnected(bIdx, pts[0][0], pts[0][1]);
+    const endIsolated = !isEndpointConnected(
+      bIdx,
+      pts[pts.length - 1][0],
+      pts[pts.length - 1][1]
+    );
+
+    const totalLen = polylineLength(pts);
+    const maxPerEnd =
+      startIsolated && endIsolated
+        ? Math.min(BRIDGE_TAPER_LEN, totalLen * 0.45)
+        : Math.min(BRIDGE_TAPER_LEN, totalLen * 0.9);
+
+    const handleEnd = (fromStart: boolean) => {
+      const endPt = fromStart ? pts[0] : pts[pts.length - 1];
+      const [ex, ez] = endPt;
+      const near = findNearestGroundRoad(ex, ez);
+
+      if (near && near.dist <= BRIDGE_GROUND_LINK_DIST) {
+        const targetY = near.road.yOffset;
+        const gap = near.dist;
+        let rampStartY = baseY;
+
+        if (gap <= 0.35) {
+          // Endpoint essentially sits on the normal road: taper the bridge deck directly down
+          const tapered = taperBridgeEnd(pts, py, fromStart, maxPerEnd, targetY);
+          pts = tapered.p;
+          py = tapered.py;
+        } else {
+          // Keep total descent run smooth (~30m): if gap is short, share slope with bridge end
+          const bridgeShareLen = Math.min(maxPerEnd, Math.max(0, BRIDGE_TAPER_LEN - gap));
+          if (bridgeShareLen > 0.5) {
+            const totalRun = gap + bridgeShareLen;
+            rampStartY = targetY + (baseY - targetY) * (gap / totalRun);
+            const tapered = taperBridgeEnd(pts, py, fromStart, bridgeShareLen, rampStartY);
+            pts = tapered.p;
+            py = tapered.py;
+          }
+
+          generatedRamps.push({
+            t: road.t,
+            p: [
+              [ex, ez],
+              [near.x, near.z],
+            ],
+            py: [rampStartY, targetY],
+            n: road.n || near.road.n,
+            width: Math.max(5.5, Math.min(road.width, Math.max(road.width * 0.92, near.road.width))),
+            isBridge: false,
+            isRamp: true,
+            priority: Math.max(road.priority, near.road.priority),
+            yOffset: targetY,
+          });
+        }
+      } else {
+        // No normal road within 20m: smoothly taper final 30m down to ground level
+        const tapered = taperBridgeEnd(pts, py, fromStart, maxPerEnd, 0.08);
+        pts = tapered.p;
+        py = tapered.py;
+      }
+    };
+
+    if (startIsolated) handleEnd(true);
+    if (endIsolated) handleEnd(false);
+
+    road.p = pts;
+    road.py = py;
+  }
+
+  return generatedRamps.length > 0 ? [...roads, ...generatedRamps] : roads;
 }
 
 export function parseAndNormalizeMapData(
@@ -216,10 +469,12 @@ export function parseAndNormalizeMapData(
     ? [raw.meta.center[0], raw.meta.center[1]]
     : [106.577, 29.558];
 
+  const connectedRoads = connectBridgeEndpointsAndRamps(roads);
+
   return {
     halfSize,
     center,
-    roads,
+    roads: connectedRoads,
     buildings,
     signals,
     sourceLabel,

@@ -270,14 +270,24 @@ export function createInitialCarState(
   };
 }
 
-export function queryRoadElevation(map: CityMapData, x: number, z: number): {
+export function queryRoadElevation(
+  map: CityMapData,
+  x: number,
+  z: number,
+  currentY?: number
+): {
   y: number;
   onBridge: boolean;
 } {
-  let onBridge = false;
-  let bridgeY = 0;
-  let groundRoadY = 0.24;
-  let foundGroundRoad = false;
+  let hasMatch = false;
+  let bestDistDiff = Infinity;
+  let bestY = 0.24;
+  let bestOnBridge = false;
+
+  let fallbackGroundY = 0.24;
+  let foundGround = false;
+  let highestElevatedY = -Infinity;
+  let foundElevated = false;
 
   for (const road of map.roads) {
     const halfW = road.width * 0.65;
@@ -290,19 +300,56 @@ export function queryRoadElevation(map: CityMapData, x: number, z: number): {
       const minZ = Math.min(az, bz) - halfW;
       const maxZ = Math.max(az, bz) + halfW;
       if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
-      const cp = closestPointOnSegment(x, z, ax, az, bx, bz);
-      if (cp.distSq <= halfWSq) {
-        if (road.isBridge) {
-          onBridge = true;
-          bridgeY = Math.max(bridgeY, road.yOffset);
+
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      let t = 0;
+      if (lenSq > 1e-9) {
+        t = ((x - ax) * dx + (z - az) * dz) / lenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+      const cx = ax + dx * t;
+      const cz = az + dz * t;
+      const ox = x - cx;
+      const oz = z - cz;
+      const distSq = ox * ox + oz * oz;
+
+      if (distSq <= halfWSq) {
+        const yA = road.py ? road.py[i] : road.yOffset;
+        const yB = road.py ? road.py[i + 1] : road.yOffset;
+        const segY = yA + (yB - yA) * t;
+        const elevated = Boolean(road.isBridge || road.isRamp);
+
+        if (currentY !== undefined) {
+          const diff = Math.abs(segY - currentY);
+          if (!hasMatch || diff < bestDistDiff - 0.01 || (Math.abs(diff - bestDistDiff) <= 0.01 && segY > bestY)) {
+            hasMatch = true;
+            bestDistDiff = diff;
+            bestY = segY;
+            bestOnBridge = road.isBridge && segY > 1.2;
+          }
+        }
+
+        if (elevated) {
+          foundElevated = true;
+          if (segY > highestElevatedY) highestElevatedY = segY;
         } else {
-          foundGroundRoad = true;
-          groundRoadY = Math.max(groundRoadY, road.yOffset);
+          foundGround = true;
+          if (segY > fallbackGroundY) fallbackGroundY = segY;
         }
       }
     }
   }
-  return { y: onBridge ? bridgeY : foundGroundRoad ? groundRoadY : 0.24, onBridge };
+
+  if (currentY !== undefined && hasMatch) {
+    return { y: bestY, onBridge: bestOnBridge };
+  }
+  if (foundElevated) {
+    return { y: highestElevatedY, onBridge: highestElevatedY > 1.2 };
+  }
+  return { y: foundGround ? fallbackGroundY : 0.24, onBridge: false };
 }
 
 function resolveBuildingCollisions(
@@ -532,9 +579,9 @@ export function stepCarPhysics(
   // Building collision push-out & slide
   const buildingHit = resolveBuildingCollisions(state, grid);
 
-  // Smooth elevation onto elevated bridge decks
-  const elev = queryRoadElevation(map, state.x, state.z);
-  state.y += (elev.y - state.y) * (1 - Math.exp(-10 * dt));
+  // Smooth elevation tracking along sloped bridge decks and ramps
+  const elev = queryRoadElevation(map, state.x, state.z, state.y);
+  state.y += (elev.y - state.y) * (1 - Math.exp(-22 * dt));
   state.onBridge = elev.onBridge;
 
   // Update derived readouts
@@ -567,8 +614,9 @@ export function resetCarToNearestRoad(
     rx = safeSpawn.x;
     rz = safeSpawn.z;
   }
+  const resetElev = queryRoadElevation(map, rx, rz);
   state.x = rx;
-  state.y = match.road.yOffset;
+  state.y = resetElev.y;
   state.z = rz;
   state.yaw = match.yaw;
   state.vx = 0;

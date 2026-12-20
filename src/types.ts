@@ -44,11 +44,13 @@ export interface RawMapData {
 export interface NormalizedRoad {
   t: RoadType;
   p: Vec2Tuple[];
+  py?: number[];
   n: string;
   o?: 1 | -1;
   lanes?: number;
   width: number;
   isBridge: boolean;
+  isRamp?: boolean;
   priority: number;
   yOffset: number;
 }

@@ -135,3 +135,30 @@ test('bridge detection raises car smoothly and reset snaps back to nearest road'
   assert.equal(state.speed, 0);
   assert.equal(match.road.n, ''); // unnamed residential street
 });
+
+test('driving along a sloped bridge ramp transitions Y smoothly with no sudden drop', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      { t: 'trunk', p: [[0, -120], [0, 0]], n: '嘉陵江滨江路', l: 3, b: 1 },
+      { t: 'secondary', p: [[-60, 14], [60, 14]], n: '朝千路', l: 2 },
+    ],
+    buildings: [],
+  });
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  // Start on elevated bridge deck facing South (+Z -> yaw = Math.PI)
+  const state = createInitialCarState({ x: 0, y: 3.3, z: -60, yaw: Math.PI, onBridge: true });
+
+  let prevY = state.y;
+  let maxDeltaY = 0;
+  for (let i = 0; i < 160; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+    const dy = Math.abs(state.y - prevY);
+    if (dy > maxDeltaY) maxDeltaY = dy;
+    prevY = state.y;
+  }
+
+  assert.ok(state.z > 10, `expected car to descend ramp past z=10, got z=${state.z}`);
+  assert.ok(state.y < 0.6, `expected car near ground road height at bottom of ramp, got y=${state.y}`);
+  assert.ok(maxDeltaY < 0.25, `expected smooth descent with no abrupt jump, maxDeltaY=${maxDeltaY}`);
+});

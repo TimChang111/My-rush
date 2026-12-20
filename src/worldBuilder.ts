@@ -584,6 +584,52 @@ function pushBox(
   pushQuad(pos, norm, uv, ...p0, ...p3, ...p7, ...p4, 0, 0, 1, 1);
 }
 
+/**
+ * Builds an exact sloped prism (e.g. guardrail or bridge deck apron) between
+ * (ax, ay, az) and (bx, by, bz) so sloped bridge tapers and ramps never twist or gap.
+ */
+function pushSlopedPrism(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  ax: number,
+  ayBottom: number,
+  ayTop: number,
+  az: number,
+  bx: number,
+  byBottom: number,
+  byTop: number,
+  bz: number,
+  halfWidth: number,
+  ux: number,
+  uz: number
+) {
+  const px = -uz * halfWidth;
+  const pz = ux * halfWidth;
+
+  // 8 corners: start(A) left/right bottom/top, end(B) left/right bottom/top
+  const aLB: [number, number, number] = [ax - px, ayBottom, az - pz];
+  const aRB: [number, number, number] = [ax + px, ayBottom, az + pz];
+  const aLT: [number, number, number] = [ax - px, ayTop, az - pz];
+  const aRT: [number, number, number] = [ax + px, ayTop, az + pz];
+
+  const bLB: [number, number, number] = [bx - px, byBottom, bz - pz];
+  const bRB: [number, number, number] = [bx + px, byBottom, bz + pz];
+  const bLT: [number, number, number] = [bx - px, byTop, bz - pz];
+  const bRT: [number, number, number] = [bx + px, byTop, bz + pz];
+
+  // Top face
+  pushQuad(pos, norm, uv, ...aLT, ...aRT, ...bRT, ...bLT, 0, 0, 1, 1);
+  // Left side
+  pushQuad(pos, norm, uv, ...bLB, ...aLB, ...aLT, ...bLT, 0, 0, 1, 1);
+  // Right side
+  pushQuad(pos, norm, uv, ...aRB, ...bRB, ...bRT, ...aRT, 0, 0, 1, 1);
+  // Start cap
+  pushQuad(pos, norm, uv, ...aLB, ...aRB, ...aRT, ...aLT, 0, 0, 1, 1);
+  // End cap
+  pushQuad(pos, norm, uv, ...bRB, ...bLB, ...bLT, ...bRT, 0, 0, 1, 1);
+}
+
 function buildRoadGeometries(roads: NormalizedRoad[]): {
   roadGeo: THREE.BufferGeometry | null;
   markingGeo: THREE.BufferGeometry | null;
@@ -603,12 +649,13 @@ function buildRoadGeometries(roads: NormalizedRoad[]): {
 
   for (const road of roads) {
     const hw = road.width * 0.5;
-    const y = road.yOffset;
-    const hasDash = road.priority >= 3; // motorway, trunk, primary, secondary
+    const hasDash = road.priority >= 3 && !road.isRamp; // motorway, trunk, primary, secondary
 
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
       const [bx, bz] = road.p[i + 1];
+      const yA = road.py ? road.py[i] : road.yOffset;
+      const yB = road.py ? road.py[i + 1] : road.yOffset;
       const dx = bx - ax;
       const dz = bz - az;
       const len = Math.hypot(dx, dz);
@@ -621,20 +668,20 @@ function buildRoadGeometries(roads: NormalizedRoad[]): {
       const pz = ux * hw;
 
       const vScale = len / 18;
-      // Top asphalt quad facing +Y
+      // Top asphalt quad facing +Y (supports smooth slope when yA !== yB)
       pushQuad(
         rPos, rNorm, rUv,
-        ax - px, y, az - pz,
-        ax + px, y, az + pz,
-        bx + px, y, bz + pz,
-        bx - px, y, bz - pz,
+        ax - px, yA, az - pz,
+        ax + px, yA, az + pz,
+        bx + px, yB, bz + pz,
+        bx - px, yB, bz - pz,
         0, 0, 1, vScale
       );
 
       // Intersection round caps so bends look seamless
-      pushDisc(rPos, rNorm, rUv, ax, y, az, hw, 8);
+      pushDisc(rPos, rNorm, rUv, ax, yA, az, hw, 8);
       if (i === road.p.length - 2) {
-        pushDisc(rPos, rNorm, rUv, bx, y, bz, hw, 8);
+        pushDisc(rPos, rNorm, rUv, bx, yB, bz, hw, 8);
       }
 
       // Dashed center markings on main roads
@@ -643,64 +690,80 @@ function buildRoadGeometries(roads: NormalizedRoad[]): {
         const gapLen = 5.4;
         const step = dashLen + gapLen;
         const mh = 0.16;
-        const my = y + 0.06;
         const mpx = -uz * mh;
         const mpz = ux * mh;
         for (let d = 2.0; d + dashLen * 0.4 < len - 1.5; d += step) {
           const dEnd = Math.min(len - 1.0, d + dashLen);
-          const sx = ax + ux * d;
-          const sz = az + uz * d;
-          const ex = ax + ux * dEnd;
-          const ez = az + uz * dEnd;
+          const t0 = d / len;
+          const t1 = dEnd / len;
+          const sx = ax + dx * t0;
+          const sz = az + dz * t0;
+          const sy = yA + (yB - yA) * t0 + 0.06;
+          const ex = ax + dx * t1;
+          const ez = az + dz * t1;
+          const ey = yA + (yB - yA) * t1 + 0.06;
           pushQuad(
             mPos, mNorm, mUv,
-            sx - mpx, my, sz - mpz,
-            sx + mpx, my, sz + mpz,
-            ex + mpx, my, ez + mpz,
-            ex - mpx, my, ez - mpz,
+            sx - mpx, sy, sz - mpz,
+            sx + mpx, sy, sz + mpz,
+            ex + mpx, ey, ez + mpz,
+            ex - mpx, ey, ez - mpz,
             0, 0, 1, 1
           );
         }
       }
 
-      // Bridge slab underside, side guardrails, and support piers
-      if (road.isBridge) {
-        const slabThick = 0.8;
-        const railH = 1.05;
+      // Bridge / ramp deck underside, sloped side guardrails, and support piers where elevated
+      if (road.isBridge || road.isRamp) {
+        const slabThick = road.isRamp ? 0.55 : 0.8;
+        const railH = road.isRamp ? 0.72 : 1.05;
         const railW = 0.42;
         const yaw = Math.atan2(ux, uz);
-        const midX = (ax + bx) * 0.5;
-        const midZ = (az + bz) * 0.5;
-        // Left & right guardrails
         const rOff = hw + railW * 0.35;
-        pushBox(
+
+        const aBottom = Math.max(-0.05, yA - slabThick - 0.02);
+        const bBottom = Math.max(-0.05, yB - slabThick - 0.02);
+
+        // Left sloped guardrail
+        pushSlopedPrism(
           bPos, bNorm, bUv,
-          midX - uz * rOff, y + railH * 0.5 - 0.1, midZ + ux * rOff,
-          railW, railH, len, yaw
+          ax - uz * rOff, Math.max(0, yA - 0.12), yA + railH - 0.1, az + ux * rOff,
+          bx - uz * rOff, Math.max(0, yB - 0.12), yB + railH - 0.1, bz + ux * rOff,
+          railW * 0.5, ux, uz
         );
-        pushBox(
+        // Right sloped guardrail
+        pushSlopedPrism(
           bPos, bNorm, bUv,
-          midX + uz * rOff, y + railH * 0.5 - 0.1, midZ - ux * rOff,
-          railW, railH, len, yaw
+          ax + uz * rOff, Math.max(0, yA - 0.12), yA + railH - 0.1, az - ux * rOff,
+          bx + uz * rOff, Math.max(0, yB - 0.12), yB + railH - 0.1, bz - ux * rOff,
+          railW * 0.5, ux, uz
         );
-        // Deck girder apron
-        pushBox(
-          bPos, bNorm, bUv,
-          midX, y - slabThick * 0.5 - 0.02, midZ,
-          road.width + 0.6, slabThick, len, yaw
-        );
-        // Support piers every ~65m
-        const pierCount = Math.max(1, Math.floor(len / 65));
-        for (let pi = 0; pi <= pierCount; pi++) {
-          const t = pierCount === 0 ? 0.5 : pi / pierCount;
-          if (pi === 0 && i > 0) continue;
-          const ppx = ax + dx * t;
-          const ppz = az + dz * t;
-          pushBox(
+        // Sloped deck girder apron
+        if (yA > 0.25 || yB > 0.25) {
+          pushSlopedPrism(
             bPos, bNorm, bUv,
-            ppx, (y - slabThick) * 0.5, ppz,
-            Math.max(1.8, road.width * 0.34), Math.max(0.5, y - slabThick), 2.4, yaw
+            ax, aBottom, yA - 0.03, az,
+            bx, bBottom, yB - 0.03, bz,
+            hw + 0.3, ux, uz
           );
+        }
+
+        // Support piers only under elevated sections (> 0.65m above ground)
+        if (road.isBridge) {
+          const pierCount = Math.max(1, Math.floor(len / 65));
+          for (let pi = 0; pi <= pierCount; pi++) {
+            const t = pierCount === 0 ? 0.5 : pi / pierCount;
+            if (pi === 0 && i > 0) continue;
+            const pierTop = yA + (yB - yA) * t - slabThick;
+            if (pierTop < 0.65) continue;
+            const ppx = ax + dx * t;
+            const ppz = az + dz * t;
+            pushBox(
+              bPos, bNorm, bUv,
+              ppx, pierTop * 0.5, ppz,
+              Math.max(1.8, road.width * 0.34), pierTop, 2.4, yaw
+            );
+          }
         }
       }
     }

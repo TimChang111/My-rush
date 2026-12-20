@@ -27,6 +27,9 @@ test('computeBuildingHeight is deterministic and clamps missing heights to 10-65
   assert.ok(edgeH >= 10 && edgeH <= 65);
   assert.ok(centerH1 > edgeH, `expected center height ${centerH1} > edge height ${edgeH}`);
   assert.equal(computeBuildingHeight({ p: [], h: 120 }, 0, 0, 100, 1500), 120);
+  assert.equal(computeBuildingHeight({ p: [], h: 285 }, 0, 0, 100, 1500), 285);
+  assert.equal(computeBuildingHeight({ p: [], h: 358 }, 0, 0, 100, 1500), 358);
+  assert.equal(computeBuildingHeight({ p: [], h: 520 }, 0, 0, 100, 1500), 380);
 });
 
 test('parseAndNormalizeMapData rejects invalid or empty payloads cleanly', () => {
@@ -34,6 +37,44 @@ test('parseAndNormalizeMapData rejects invalid or empty payloads cleanly', () =>
   assert.throws(() => parseAndNormalizeMapData({ roads: [], buildings: [] }));
   assert.throws(() => parseAndNormalizeMapData({ roads: [{ t: 'primary', p: [[0, 0]] }], buildings: [] }));
   assert.throws(() => parseAndNormalizeMapData({ roads: [{ t: 'primary', p: [[0, 0], [10, 0]] }] }));
+});
+
+test('parseAndNormalizeMapData connects isolated bridge endpoints via sloped ramp or 30m taper', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1500 },
+    roads: [
+      // Two connected b:1 bridges (join within 4m at (100, 0))
+      { t: 'trunk', p: [[0, 0], [100, 0]], n: '黃花園大橋北', l: 4, b: 1 },
+      { t: 'trunk', p: [[103, 0], [240, 0]], n: '黃花園大橋南', l: 4, b: 1 },
+      // Normal surface street 12m past (240, 0) -> should generate sloped connector ramp
+      { t: 'primary', p: [[252, -80], [252, 80]], n: '朝千路', l: 3 },
+      // Bridge ending at (707.6, -761.0) just 1.5m from a normal road -> shared taper + ramp
+      { t: 'trunk', p: [[707.6, -880.0], [707.6, -761.0]], n: '嘉陵江滨江路', l: 3, b: 1 },
+      { t: 'secondary', p: [[660, -759.5], [760, -759.5]], n: '朝千路', l: 2 },
+      // Completely isolated bridge end at (0, 0) with no nearby ground road -> 30m taper to 0.08
+    ],
+    buildings: [],
+  });
+
+  const bridgeA = map.roads.find((r) => r.n === '黃花園大橋北')!;
+  const bridgeB = map.roads.find((r) => r.n === '黃花園大橋南')!;
+  const ramps = map.roads.filter((r) => r.isRamp);
+
+  // Connected interior joint at x=100 / x=103 remains flat at full bridge height (> 3.2m)
+  assert.ok(bridgeA.py![bridgeA.py!.length - 1] > 3.2);
+  assert.ok(bridgeB.py![0] > 3.2);
+
+  // Isolated end at (0, 0) with no nearby ground road tapers to ~0.08m over 30m
+  assert.ok(bridgeA.py![0] <= 0.1, `expected isolated tip tapered to ground, got ${bridgeA.py![0]}`);
+  // Flat section 40m inward stays at full height
+  assert.ok(bridgeA.py![bridgeA.py!.length - 2] > 3.2);
+
+  // Two connector ramps generated (one for (240,0)->(252,0), one for (707.6,-761)->(707.6,-759.5))
+  assert.equal(ramps.length, 2);
+  for (const ramp of ramps) {
+    assert.ok(ramp.py![0] > ramp.py![1], 'ramp should slope down from bridge toward ground road');
+    assert.ok(ramp.py![1] < 0.4, `ramp bottom should match ground road height, got ${ramp.py![1]}`);
+  }
 });
 
 test('parseAndNormalizeMapData strips closing duplicate vertices and parses starter public/map_data.json', () => {
