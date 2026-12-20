@@ -15,6 +15,8 @@ test('getRoadWidth prefers lanes * 3.6 and falls back to road type defaults', ()
   assert.equal(getRoadWidth({ t: 'secondary' }), 9);
   assert.equal(getRoadWidth({ t: 'tertiary' }), 7);
   assert.equal(getRoadWidth({ t: 'residential' }), 5.5);
+  assert.ok(getRoadWidth({ t: 'trunk_link', l: 1 }) >= 9.0);
+  assert.ok(getRoadWidth({ t: 'residential', l: 1, b: 1 }) >= 9.0);
 });
 
 test('computeBuildingHeight is deterministic and clamps missing heights to 10-65m with center bias', () => {

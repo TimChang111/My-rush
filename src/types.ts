@@ -80,6 +80,7 @@ export interface CityMapData {
 export type LightingMode = 'dusk' | 'day' | 'night';
 export type CameraMode = 'chase' | 'topdown' | 'hood';
 export type GamePhase = 'loading' | 'missing_map' | 'title' | 'playing';
+export type VehicleType = 'car' | 'scooter';
 
 export interface CarInput {
   throttle: boolean;
@@ -87,6 +88,7 @@ export interface CarInput {
   left: boolean;
   right: boolean;
   drift: boolean;
+  boost: boolean;
 }
 
 export interface CarState {
@@ -100,12 +102,19 @@ export interface CarState {
   signedSpeed: number;
   steerAngle: number;
   wheelSpin: number;
+  leanAngle: number;
   isDrifting: boolean;
   isBraking: boolean;
   isReversing: boolean;
+  isBoosting: boolean;
+  nitro: number; // 0..100
   onBridge: boolean;
   collided: boolean;
+  guardrailHit: boolean;
+  guardrailHitIntensity: number;
+  aiHit: boolean;
   driftIntensity: number;
+  vehicleType: VehicleType;
 }
 
 export interface HudTelemetry {
@@ -113,7 +122,10 @@ export interface HudTelemetry {
   roadName: string;
   isDrifting: boolean;
   isReversing: boolean;
+  isBoosting: boolean;
+  nitro: number;
   onBridge: boolean;
+  vehicleType: VehicleType;
   x: number;
   z: number;
   yaw: number;
@@ -133,6 +145,22 @@ export const ROAD_PRIORITY: Record<string, number> = {
 
 export const BRIDGE_DECK_Y = 3.2;
 
+export const SIGNAL_CYCLE_DURATION = 12;
+export const SIGNAL_GREEN_END = 5.0;
+export const SIGNAL_YELLOW_END = 6.5;
+
+export type SignalLightState = 'green' | 'yellow' | 'red';
+
+export function getSignalLightState(
+  elapsedTime: number,
+  phaseOffset: number
+): SignalLightState {
+  const t = ((elapsedTime + phaseOffset) % SIGNAL_CYCLE_DURATION + SIGNAL_CYCLE_DURATION) % SIGNAL_CYCLE_DURATION;
+  if (t < SIGNAL_GREEN_END) return 'green';
+  if (t < SIGNAL_YELLOW_END) return 'yellow';
+  return 'red';
+}
+
 export const LIGHTING_LABELS: Record<LightingMode, string> = {
   dusk: '黃昏',
   day: '白天',
@@ -143,4 +171,9 @@ export const CAMERA_LABELS: Record<CameraMode, string> = {
   chase: '追尾視角',
   topdown: '俯視視角',
   hood: '車頭視角',
+};
+
+export const VEHICLE_LABELS: Record<VehicleType, string> = {
+  car: '跑車',
+  scooter: '機車',
 };

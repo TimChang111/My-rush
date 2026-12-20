@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
-  BRIDGE_DECK_Y,
   CityMapData,
+  getSignalLightState,
   LightingMode,
   NormalizedBuilding,
   NormalizedRoad,
@@ -149,6 +149,23 @@ export interface CarRig {
   headlightBeamMat: THREE.MeshBasicMaterial;
   headlightLampMat: THREE.MeshStandardMaterial;
   headlightSpot: THREE.PointLight;
+  nitroFlames: THREE.Mesh[];
+  nitroFlameMat: THREE.MeshBasicMaterial;
+  contactShadow: THREE.Mesh;
+  dispose: () => void;
+}
+
+export interface ScooterRig {
+  group: THREE.Group;
+  bodyTilt: THREE.Group;
+  frontPivot: THREE.Group;
+  wheelMeshes: THREE.Object3D[];
+  tailLightMat: THREE.MeshStandardMaterial;
+  headlightBeamMat: THREE.MeshBasicMaterial;
+  headlightLampMat: THREE.MeshStandardMaterial;
+  headlightSpot: THREE.PointLight;
+  nitroFlames: THREE.Mesh[];
+  nitroFlameMat: THREE.MeshBasicMaterial;
   contactShadow: THREE.Mesh;
   dispose: () => void;
 }
@@ -999,12 +1016,12 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
 
   const update = (elapsedTime: number) => {
     for (let i = 0; i < count; i++) {
-      const t = (elapsedTime + phases[i]) % 12;
-      if (t < 5.0) {
+      const state = getSignalLightState(elapsedTime, phases[i]);
+      if (state === 'green') {
         redMesh.setColorAt(i, cRedOff);
         yellowMesh.setColorAt(i, cYelOff);
         greenMesh.setColorAt(i, cGrnOn);
-      } else if (t < 6.5) {
+      } else if (state === 'yellow') {
         redMesh.setColorAt(i, cRedOff);
         yellowMesh.setColorAt(i, cYelOn);
         greenMesh.setColorAt(i, cGrnOff);
@@ -1022,6 +1039,76 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
   update(0);
 
   return { group, redMesh, yellowMesh, greenMesh, count, phases, update };
+}
+
+/**
+ * Lightweight glowing amber cat's-eye reflectors along both guardrails of
+ * elevated bridges and ramps to dramatically boost night interchange readability.
+ */
+function buildBridgeReflectors(roads: NormalizedRoad[]): {
+  mesh: THREE.InstancedMesh;
+  material: THREE.MeshBasicMaterial;
+  geometry: THREE.BufferGeometry;
+} | null {
+  const positions: Array<[number, number, number]> = [];
+  const spacing = 16;
+
+  for (const road of roads) {
+    if (!road.isBridge && !road.isRamp) continue;
+    const hw = road.width * 0.5;
+    const railH = road.isRamp ? 0.72 : 1.05;
+    const rOff = hw + 0.08;
+
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      const yA = road.py ? road.py[i] : road.yOffset;
+      const yB = road.py ? road.py[i + 1] : road.yOffset;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 3) continue;
+
+      const ux = dx / len;
+      const uz = dz / len;
+      const steps = Math.max(1, Math.floor(len / spacing));
+      for (let s = 0; s <= steps; s++) {
+        if (s === 0 && i > 0) continue;
+        const t = steps === 0 ? 0.5 : s / steps;
+        const cx = ax + dx * t;
+        const cz = az + dz * t;
+        const cy = yA + (yB - yA) * t + railH - 0.02;
+        if (cy < 0.85) continue;
+
+        positions.push([cx - uz * rOff, cy, cz + ux * rOff]);
+        positions.push([cx + uz * rOff, cy, cz - ux * rOff]);
+      }
+    }
+  }
+
+  if (positions.length === 0) return null;
+
+  const geometry = new THREE.BoxGeometry(0.28, 0.2, 0.65);
+  const material = new THREE.MeshBasicMaterial({
+    color: 0xffaa2b,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const mesh = new THREE.InstancedMesh(geometry, material, positions.length);
+  const dummy = new THREE.Object3D();
+
+  for (let i = 0; i < positions.length; i++) {
+    const [x, y, z] = positions[i];
+    dummy.position.set(x, y, z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+
+  return { mesh, material, geometry };
 }
 
 /**
@@ -1261,6 +1348,13 @@ export function buildCityWorld(
     root.add(signalRig.group);
   }
 
+  // Amber cat's-eye reflector markers along elevated bridge & ramp guardrails
+  const bridgeReflectors = buildBridgeReflectors(map.roads);
+  if (bridgeReflectors) {
+    root.add(bridgeReflectors.mesh);
+    disposables.push(bridgeReflectors.geometry, bridgeReflectors.material);
+  }
+
   const applyLighting = (
     mode: LightingMode,
     scene: THREE.Scene,
@@ -1291,6 +1385,20 @@ export function buildCityWorld(
     buildingWallMat.emissiveIntensity = cfg.windowEmissiveIntensity;
     mountainMat.color.setHex(cfg.mountainColor);
     markingMat.color.setHex(cfg.markingColor);
+
+    if (bridgeReflectors) {
+      if (mode === 'night') {
+        bridgeReflectors.mesh.visible = true;
+        bridgeReflectors.material.color.setHex(0xffb838);
+        bridgeReflectors.material.opacity = 1.0;
+      } else if (mode === 'dusk') {
+        bridgeReflectors.mesh.visible = true;
+        bridgeReflectors.material.color.setHex(0xffa430);
+        bridgeReflectors.material.opacity = 0.65;
+      } else {
+        bridgeReflectors.mesh.visible = false;
+      }
+    }
 
     r.toneMappingExposure = cfg.exposure;
   };
@@ -1577,7 +1685,26 @@ export function buildSportsCar(): CarRig {
 
   group.add(frontLeftPivot, frontRightPivot, rlWheel, rrWheel);
 
-  // 11. Soft radial contact shadow grounded underneath the car
+  // 11. Twin blue-cyan nitro exhaust flames (hidden unless boosting)
+  const flameGeo = new THREE.ConeGeometry(0.11, 1.15, 8);
+  flameGeo.rotateX(Math.PI / 2); // Point cone tip toward +Z rear
+  const nitroFlameMat = new THREE.MeshBasicMaterial({
+    color: 0x3be6ff,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flameL = new THREE.Mesh(flameGeo, nitroFlameMat);
+  flameL.position.set(-0.46, 0.34, 2.86);
+  const flameR = new THREE.Mesh(flameGeo, nitroFlameMat);
+  flameR.position.set(0.46, 0.34, 2.86);
+  flameL.visible = false;
+  flameR.visible = false;
+  group.add(flameL, flameR);
+  disposables.push(flameGeo, nitroFlameMat);
+
+  // 12. Soft radial contact shadow grounded underneath the car
   const shadowTex = createContactShadowTexture();
   const shadowGeo = new THREE.PlaneGeometry(3.2, 5.4);
   shadowGeo.rotateX(-Math.PI / 2);
@@ -1604,6 +1731,249 @@ export function buildSportsCar(): CarRig {
     headlightBeamMat,
     headlightLampMat,
     headlightSpot,
+    nitroFlames: [flameL, flameR],
+    nitroFlameMat,
+    contactShadow,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/**
+ * Builds a nimble Chongqing-style urban scooter / motorbike with rider silhouette,
+ * lean-enabled bodyTilt group, steering fork, spinning wheels, LED headlamp + beam,
+ * brake light, and blue-cyan nitro exhaust flame. Faces -Z at yaw = 0.
+ */
+export function buildScooterRig(): ScooterRig {
+  const group = new THREE.Group();
+  const bodyTilt = new THREE.Group();
+  group.add(bodyTilt);
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const bodyPaintMat = new THREE.MeshPhysicalMaterial({
+    color: 0x20d6c2, // Electric Chongqing teal-cyan
+    metalness: 0.55,
+    roughness: 0.28,
+    clearcoat: 0.9,
+  });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: 0x1b2028,
+    roughness: 0.72,
+    metalness: 0.25,
+  });
+  const riderJacketMat = new THREE.MeshStandardMaterial({
+    color: 0xff6b35, // High-contrast vermilion courier/rider jacket
+    roughness: 0.78,
+  });
+  const helmetMat = new THREE.MeshPhysicalMaterial({
+    color: 0xf4f6f8,
+    roughness: 0.2,
+    metalness: 0.15,
+    clearcoat: 1.0,
+  });
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xdce4ee,
+    metalness: 0.9,
+    roughness: 0.2,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({
+    color: 0x181a1f,
+    roughness: 0.92,
+  });
+  const headlightLampMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: new THREE.Color(0xfff1cc),
+    emissiveIntensity: 2.2,
+  });
+  const tailLightMat = new THREE.MeshStandardMaterial({
+    color: 0xff2b20,
+    emissive: new THREE.Color(0xff2318),
+    emissiveIntensity: 0.9,
+  });
+  const beamTex = createHeadlightBeamTexture();
+  const headlightBeamMat = new THREE.MeshBasicMaterial({
+    map: beamTex,
+    color: 0xffe8b8,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  disposables.push(
+    bodyPaintMat,
+    darkMat,
+    riderJacketMat,
+    helmetMat,
+    chromeMat,
+    tireMat,
+    headlightLampMat,
+    tailLightMat,
+    beamTex,
+    headlightBeamMat
+  );
+
+  // Step-through deck + rear body shell
+  const deckGeo = new THREE.BoxGeometry(0.46, 0.16, 1.35);
+  const deck = new THREE.Mesh(deckGeo, darkMat);
+  deck.position.set(0, 0.34, 0.02);
+  const rearShellGeo = new THREE.BoxGeometry(0.54, 0.42, 0.95);
+  const rearShell = new THREE.Mesh(rearShellGeo, bodyPaintMat);
+  rearShell.position.set(0, 0.62, 0.56);
+  const saddleGeo = new THREE.BoxGeometry(0.42, 0.14, 0.78);
+  const saddle = new THREE.Mesh(saddleGeo, darkMat);
+  saddle.position.set(0, 0.86, 0.48);
+  bodyTilt.add(deck, rearShell, saddle);
+  disposables.push(deckGeo, rearShellGeo, saddleGeo);
+
+  // Front fairing shield
+  const fairingGeo = new THREE.BoxGeometry(0.52, 0.72, 0.28);
+  const fairing = new THREE.Mesh(fairingGeo, bodyPaintMat);
+  fairing.position.set(0, 0.76, -0.58);
+  fairing.rotation.x = 0.22;
+  bodyTilt.add(fairing);
+  disposables.push(fairingGeo);
+
+  // Rider silhouette (legs, torso, arms, helmet + visor)
+  const legGeo = new THREE.BoxGeometry(0.16, 0.5, 0.22);
+  const legL = new THREE.Mesh(legGeo, darkMat);
+  legL.position.set(-0.18, 0.62, -0.14);
+  const legR = new THREE.Mesh(legGeo, darkMat);
+  legR.position.set(0.18, 0.62, -0.14);
+  const torsoGeo = new THREE.BoxGeometry(0.44, 0.58, 0.26);
+  const torso = new THREE.Mesh(torsoGeo, riderJacketMat);
+  torso.position.set(0, 1.24, 0.22);
+  torso.rotation.x = 0.26;
+  const armGeo = new THREE.BoxGeometry(0.13, 0.14, 0.52);
+  const armL = new THREE.Mesh(armGeo, riderJacketMat);
+  armL.position.set(-0.26, 1.26, -0.18);
+  armL.rotation.x = -0.22;
+  const armR = new THREE.Mesh(armGeo, riderJacketMat);
+  armR.position.set(0.26, 1.26, -0.18);
+  armR.rotation.x = -0.22;
+  const helmetGeo = new THREE.SphereGeometry(0.21, 12, 10);
+  const helmet = new THREE.Mesh(helmetGeo, helmetMat);
+  helmet.position.set(0, 1.66, 0.12);
+  const visorGeo = new THREE.BoxGeometry(0.28, 0.12, 0.14);
+  const visor = new THREE.Mesh(visorGeo, darkMat);
+  visor.position.set(0, 1.65, -0.05);
+  bodyTilt.add(legL, legR, torso, armL, armR, helmet, visor);
+  disposables.push(legGeo, torsoGeo, armGeo, helmetGeo, visorGeo);
+
+  // Rear tail rack & continuous LED brake lamp
+  const rackGeo = new THREE.BoxGeometry(0.38, 0.08, 0.32);
+  const rack = new THREE.Mesh(rackGeo, darkMat);
+  rack.position.set(0, 0.86, 1.05);
+  const tailGeo = new THREE.BoxGeometry(0.4, 0.12, 0.08);
+  const tailBar = new THREE.Mesh(tailGeo, tailLightMat);
+  tailBar.position.set(0, 0.72, 1.06);
+  bodyTilt.add(rack, tailBar);
+  disposables.push(rackGeo, tailGeo);
+
+  // Front steering pivot (handlebars, mirrors, fork, lamp, front wheel)
+  const frontPivot = new THREE.Group();
+  frontPivot.position.set(0, 0.32, -0.78);
+  bodyTilt.add(frontPivot);
+
+  const forkGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.86, 8);
+  const forkL = new THREE.Mesh(forkGeo, chromeMat);
+  forkL.position.set(-0.11, 0.42, 0.04);
+  forkL.rotation.x = 0.2;
+  const forkR = new THREE.Mesh(forkGeo, chromeMat);
+  forkR.position.set(0.11, 0.42, 0.04);
+  forkR.rotation.x = 0.2;
+  const barGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.82, 8);
+  barGeo.rotateZ(Math.PI / 2);
+  const handlebar = new THREE.Mesh(barGeo, darkMat);
+  handlebar.position.set(0, 0.86, 0.12);
+  const mirrorGeo = new THREE.BoxGeometry(0.12, 0.08, 0.06);
+  const mirL = new THREE.Mesh(mirrorGeo, chromeMat);
+  mirL.position.set(-0.42, 1.0, 0.1);
+  const mirR = new THREE.Mesh(mirrorGeo, chromeMat);
+  mirR.position.set(0.42, 1.0, 0.1);
+  const lampGeo = new THREE.BoxGeometry(0.28, 0.16, 0.12);
+  const lamp = new THREE.Mesh(lampGeo, headlightLampMat);
+  lamp.position.set(0, 0.62, -0.06);
+  frontPivot.add(forkL, forkR, handlebar, mirL, mirR, lamp);
+  disposables.push(forkGeo, barGeo, mirrorGeo, lampGeo);
+
+  // Wheels
+  const tireGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.16, 14);
+  tireGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.18, 10);
+  rimGeo.rotateZ(Math.PI / 2);
+  const makeWheel = () => {
+    const wg = new THREE.Group();
+    wg.add(new THREE.Mesh(tireGeo, tireMat), new THREE.Mesh(rimGeo, chromeMat));
+    return wg;
+  };
+  const fWheel = makeWheel();
+  frontPivot.add(fWheel);
+  const rWheel = makeWheel();
+  rWheel.position.set(0, 0.28, 0.72);
+  bodyTilt.add(rWheel);
+  disposables.push(tireGeo, rimGeo);
+
+  // Soft headlight projection beam & point light
+  const beamGeo = new THREE.PlaneGeometry(2.6, 13.5);
+  beamGeo.rotateX(-Math.PI / 2);
+  const beam = new THREE.Mesh(beamGeo, headlightBeamMat);
+  beam.position.set(0, 0.09, -7.8);
+  group.add(beam);
+  disposables.push(beamGeo);
+
+  const headlightSpot = new THREE.PointLight(0xffeac0, 1.2, 22, 1.5);
+  headlightSpot.position.set(0, 0.9, -3.5);
+  group.add(headlightSpot);
+
+  // Blue-cyan nitro exhaust flame
+  const flameGeo = new THREE.ConeGeometry(0.09, 0.95, 8);
+  flameGeo.rotateX(Math.PI / 2);
+  const nitroFlameMat = new THREE.MeshBasicMaterial({
+    color: 0x3be6ff,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flame = new THREE.Mesh(flameGeo, nitroFlameMat);
+  flame.position.set(0.22, 0.34, 1.38);
+  flame.visible = false;
+  bodyTilt.add(flame);
+  disposables.push(flameGeo, nitroFlameMat);
+
+  // Contact shadow disc
+  const shadowTex = createContactShadowTexture();
+  const shadowGeo = new THREE.PlaneGeometry(1.45, 2.9);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.68,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+  contactShadow.position.y = 0.04;
+  group.add(contactShadow);
+  disposables.push(shadowTex, shadowGeo, shadowMat);
+
+  return {
+    group,
+    bodyTilt,
+    frontPivot,
+    wheelMeshes: [fWheel, rWheel],
+    tailLightMat,
+    headlightBeamMat,
+    headlightLampMat,
+    headlightSpot,
+    nitroFlames: [flame],
+    nitroFlameMat,
     contactShadow,
     dispose: () => {
       for (const d of disposables) d.dispose();

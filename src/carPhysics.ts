@@ -4,9 +4,15 @@ import {
   CityMapData,
   NormalizedBuilding,
   NormalizedRoad,
+  VehicleType,
 } from './types';
 
 export const CAR_RADIUS = 1.65;
+export const SCOOTER_RADIUS = 0.9;
+
+export function getVehicleCollisionRadius(type: VehicleType): number {
+  return type === 'scooter' ? SCOOTER_RADIUS : CAR_RADIUS;
+}
 
 const CELL_SIZE = 100;
 
@@ -248,7 +254,8 @@ export function findSpawnTransform(
 }
 
 export function createInitialCarState(
-  spawn: { x: number; y: number; z: number; yaw: number; onBridge?: boolean }
+  spawn: { x: number; y: number; z: number; yaw: number; onBridge?: boolean },
+  vehicleType: VehicleType = 'car'
 ): CarState {
   return {
     x: spawn.x,
@@ -261,12 +268,19 @@ export function createInitialCarState(
     signedSpeed: 0,
     steerAngle: 0,
     wheelSpin: 0,
+    leanAngle: 0,
     isDrifting: false,
     isBraking: false,
     isReversing: false,
+    isBoosting: false,
+    nitro: 100,
     onBridge: Boolean(spawn.onBridge),
     collided: false,
+    guardrailHit: false,
+    guardrailHitIntensity: 0,
+    aiHit: false,
     driftIntensity: 0,
+    vehicleType,
   };
 }
 
@@ -354,10 +368,10 @@ export function queryRoadElevation(
 
 function resolveBuildingCollisions(
   state: CarState,
-  grid: BuildingSpatialGrid
+  grid: BuildingSpatialGrid,
+  radius: number
 ): boolean {
   let hit = false;
-  const radius = CAR_RADIUS;
   const radiusSq = radius * radius;
   const seen = new Set<NormalizedBuilding>();
 
@@ -445,6 +459,148 @@ function resolveBuildingCollisions(
   return hit;
 }
 
+/**
+ * Physical guardrail anti-fall containment for elevated bridge decks & ramps.
+ * Tests against the UNION of all elevated (isBridge || isRamp) road segments with
+ * generous link/fork clearance so interchanges like 魁星桥 / *_link stay open
+ * and wedge dividers never trap the vehicle.
+ * If the next position leaves all elevated segments, clamps back inside the
+ * closest valid deck edge and projects velocity along the guardrail tangent
+ * retaining ~87% tangential speed (13% scrape loss).
+ */
+export function enforceElevatedGuardrails(
+  state: CarState,
+  map: CityMapData,
+  radius: number
+): { hit: boolean; intensity: number } {
+  // Only enforce when meaningfully above ground (not at grounded ramp tips)
+  if (state.y <= 0.65) {
+    return { hit: false, intensity: 0 };
+  }
+
+  let bestGap = Infinity;
+  let bestClampedX = state.x;
+  let bestClampedZ = state.z;
+  let bestUx = 0;
+  let bestUz = -1;
+  let bestOutNx = 0;
+  let bestOutNz = 0;
+
+  let insideAny = false;
+  let nearGroundedExit = false;
+
+  for (const road of map.roads) {
+    if (!road.isBridge && !road.isRamp) continue;
+    const isLink = road.t.endsWith('_link');
+    // Generous half-width margin so forks/splits remain seamlessly navigable
+    const effHalfW = Math.max(
+      2.6,
+      road.width * 0.5 - radius * 0.35 + (isLink ? 0.85 : 0.45)
+    );
+
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq < 1e-6) continue;
+      const len = Math.sqrt(lenSq);
+      const ux = dx / len;
+      const uz = dz / len;
+
+      let t = ((state.x - ax) * dx + (state.z - az) * dz) / lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+
+      const cx = ax + dx * t;
+      const cz = az + dz * t;
+      const yA = road.py ? road.py[i] : road.yOffset;
+      const yB = road.py ? road.py[i + 1] : road.yOffset;
+      const segY = yA + (yB - yA) * t;
+
+      // Ignore decks at wildly different vertical levels (e.g. stacked viaducts)
+      if (Math.abs(segY - state.y) > 2.4) continue;
+
+      const ox = state.x - cx;
+      const oz = state.z - cz;
+      const dist = Math.hypot(ox, oz);
+
+      if (dist <= effHalfW + 0.05) {
+        insideAny = true;
+        break;
+      }
+
+      // If near the grounded end of a ramp, allow smooth exit onto ground street
+      if (segY <= 0.9 && dist <= effHalfW + 3.5) {
+        nearGroundedExit = true;
+      }
+
+      const gap = dist - effHalfW;
+      if (gap < bestGap) {
+        bestGap = gap;
+        const nx = dist > 1e-5 ? ox / dist : -uz;
+        const nz = dist > 1e-5 ? oz / dist : ux;
+        bestOutNx = nx;
+        bestOutNz = nz;
+        bestClampedX = cx + nx * (effHalfW - 0.08);
+        bestClampedZ = cz + nz * (effHalfW - 0.08);
+        bestUx = ux;
+        bestUz = uz;
+      }
+    }
+    if (insideAny) break;
+  }
+
+  if (insideAny || nearGroundedExit || !Number.isFinite(bestGap)) {
+    return { hit: false, intensity: 0 };
+  }
+
+  // Only clamp if we're within reasonable proximity of a bridge/ramp edge
+  // (avoids pulling cars unexpectedly if teleported far away)
+  if (bestGap > 18) {
+    return { hit: false, intensity: 0 };
+  }
+
+  state.x = bestClampedX;
+  state.z = bestClampedZ;
+
+  // Project velocity onto guardrail tangent with smooth arcade scrape physics:
+  // Apply ~13% speed loss only on genuine angled impact (outSpeed > 2.5),
+  // and tiny rubbing drag during continuous scraping so speed never collapses.
+  const outSpeed = state.vx * bestOutNx + state.vz * bestOutNz;
+  const tangentDot = state.vx * bestUx + state.vz * bestUz;
+
+  if (outSpeed > 0.05) {
+    const origSpeed = Math.hypot(state.vx, state.vz);
+    const tangentSign = tangentDot >= 0 ? 1 : -1;
+    const isHardImpact = outSpeed > 3.5;
+    const retainedFactor = isHardImpact ? 0.87 : 0.992;
+    const slideSpeed = Math.max(
+      Math.abs(tangentDot) * retainedFactor,
+      origSpeed * (isHardImpact ? 0.82 : 0.97)
+    );
+    state.vx = bestUx * tangentSign * slideSpeed;
+    state.vz = bestUz * tangentSign * slideSpeed;
+
+    // Gently nudge nose yaw toward the guardrail tangent so player never digs in
+    const tFx = bestUx * tangentSign;
+    const tFz = bestUz * tangentSign;
+    const tangentYaw = Math.atan2(-tFx, -tFz);
+    let dyaw = tangentYaw - state.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    if (Math.abs(dyaw) < Math.PI * 0.45) {
+      state.yaw += dyaw * 0.14;
+    }
+
+    const intensity = Math.min(1, outSpeed / 12 + 0.18);
+    return { hit: true, intensity };
+  }
+
+  return { hit: false, intensity: 0 };
+}
+
 export function stepCarPhysics(
   state: CarState,
   input: CarInput,
@@ -455,12 +611,21 @@ export function stepCarPhysics(
   const dt = Math.min(Math.max(dtRaw, 0), 0.05);
   if (dt <= 0) return state;
 
-  const MAX_FORWARD = 46; // ~165 km/h arcade feel
-  const MAX_REVERSE = 16;
-  const ACCEL = 29;
-  const BRAKE_DECEL = 42;
-  const REVERSE_ACCEL = 18;
-  const MAX_STEER = 0.62;
+  const isScooter = state.vehicleType === 'scooter';
+  const radius = getVehicleCollisionRadius(state.vehicleType);
+
+  // Distinct handling profiles: Sports Car (fast, wide drift) vs Scooter (nimble, leans, narrow)
+  const BASE_MAX_FORWARD = isScooter ? 38 : 48;
+  const BOOST_MAX_FORWARD = isScooter ? 53 : 64;
+  const MAX_REVERSE = isScooter ? 12 : 16;
+  const BASE_ACCEL = isScooter ? 34 : 30;
+  const BOOST_ACCEL = isScooter ? 24 : 26;
+  const BRAKE_DECEL = isScooter ? 46 : 42;
+  const REVERSE_ACCEL = isScooter ? 16 : 18;
+  const MAX_STEER = isScooter ? 0.72 : 0.62;
+  const TURN_RATE_BASE = isScooter ? 3.55 : 2.55;
+  const NORMAL_GRIP = isScooter ? 10.5 : 8.2;
+  const DRIFT_GRIP = isScooter ? 2.8 : 1.65;
 
   // Forward & Right basis vectors matching Three.js -Z nose at yaw = 0
   const fx = -Math.sin(state.yaw);
@@ -472,17 +637,25 @@ export function stepCarPhysics(
   let forwardVel = state.vx * fx + state.vz * fz;
   let lateralVel = state.vx * rx + state.vz * rz;
 
+  // Nitro boost state & energy economy (drains while active, recharges driving & faster drifting)
+  const isBoosting = input.boost && state.nitro > 1 && (input.throttle || forwardVel > 2);
+  const activeMaxForward = isBoosting ? BOOST_MAX_FORWARD : BASE_MAX_FORWARD;
+
+  if (isBoosting) {
+    state.nitro = Math.max(0, state.nitro - 32 * dt);
+  }
+
   let isBraking = false;
   let isReversing = false;
 
-  if (input.throttle) {
+  if (input.throttle || isBoosting) {
     if (forwardVel < -1) {
       forwardVel += BRAKE_DECEL * dt;
       isBraking = true;
     } else {
-      const speedRatio = Math.min(1, Math.abs(forwardVel) / MAX_FORWARD);
-      const accelCurve = 1 - speedRatio * 0.42;
-      forwardVel += ACCEL * accelCurve * dt;
+      const speedRatio = Math.min(1, Math.abs(forwardVel) / activeMaxForward);
+      const accelCurve = 1 - speedRatio * 0.4;
+      forwardVel += (BASE_ACCEL * accelCurve + (isBoosting ? BOOST_ACCEL : 0)) * dt;
     }
   } else if (input.brake) {
     if (forwardVel > 1.2) {
@@ -502,30 +675,41 @@ export function stepCarPhysics(
   // Handbrake drift deceleration slightly reduces forward speed
   const handbrakeActive = input.drift && Math.abs(forwardVel) > 5;
   if (input.drift) {
-    forwardVel *= Math.exp((handbrakeActive ? -0.45 : -2.2) * dt);
+    forwardVel *= Math.exp((handbrakeActive ? -0.42 : -2.2) * dt);
     if (Math.abs(forwardVel) > 2) isBraking = true;
   }
 
-  // Clamp speed
-  if (forwardVel > MAX_FORWARD) forwardVel = MAX_FORWARD;
+  // Clamp speed smoothly (don't snap harshly when boost ends)
+  if (forwardVel > activeMaxForward) {
+    if (isBoosting) {
+      forwardVel = activeMaxForward;
+    } else {
+      forwardVel += (activeMaxForward - forwardVel) * (1 - Math.exp(-2.8 * dt));
+    }
+  }
   if (forwardVel < -MAX_REVERSE) forwardVel = -MAX_REVERSE;
 
   // Steering input (smoothed)
   const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
   const targetSteer = steerInput * MAX_STEER;
-  state.steerAngle += (targetSteer - state.steerAngle) * (1 - Math.exp(-12 * dt));
+  state.steerAngle += (targetSteer - state.steerAngle) * (1 - Math.exp((isScooter ? -16 : -12) * dt));
 
   const speedAbs = Math.abs(forwardVel);
   if (speedAbs > 0.25) {
     const dirSign = forwardVel >= 0 ? 1 : -1;
-    // Speed-sensitive steering response so high-speed driving stays planted yet nimble
-    const lowSpeedRamp = Math.min(1, speedAbs / 6.5);
-    const highSpeedTrim = 1 / (1 + speedAbs * 0.024);
-    const driftTurnBoost = handbrakeActive ? 1.48 : 1.0;
+    const lowSpeedRamp = Math.min(1, speedAbs / (isScooter ? 4.8 : 6.5));
+    const highSpeedTrim = 1 / (1 + speedAbs * (isScooter ? 0.018 : 0.024));
+    const driftTurnBoost = handbrakeActive ? (isScooter ? 1.32 : 1.48) : 1.0;
     const turnRate =
-      steerInput * 2.55 * lowSpeedRamp * highSpeedTrim * driftTurnBoost * dirSign;
+      steerInput * TURN_RATE_BASE * lowSpeedRamp * highSpeedTrim * driftTurnBoost * dirSign;
     state.yaw += turnRate * dt;
   }
+
+  // Smooth scooter lean into corners
+  const leanTarget = isScooter
+    ? steerInput * Math.min(1, speedAbs / 18) * 0.42
+    : 0;
+  state.leanAngle += (leanTarget - state.leanAngle) * (1 - Math.exp(-10 * dt));
 
   // Recompute basis after yaw update
   const nfx = -Math.sin(state.yaw);
@@ -534,12 +718,12 @@ export function stepCarPhysics(
   const nrz = -Math.sin(state.yaw);
 
   // Lateral grip: tight normally, loose & fun when handbrake drifting
-  const lateralGrip = handbrakeActive ? 1.65 : input.drift ? 3.5 : 8.2;
+  const lateralGrip = handbrakeActive ? DRIFT_GRIP : input.drift ? 3.5 : NORMAL_GRIP;
   lateralVel *= Math.exp(-lateralGrip * dt);
 
   // Slight slip kick during sharp drift turns
   if (handbrakeActive && steerInput !== 0 && speedAbs > 8) {
-    lateralVel += -steerInput * Math.min(10, speedAbs * 0.28) * dt * 2.4;
+    lateralVel += -steerInput * Math.min(10, speedAbs * (isScooter ? 0.2 : 0.28)) * dt * 2.4;
   }
 
   state.vx = nfx * forwardVel + nrx * lateralVel;
@@ -576,8 +760,11 @@ export function stepCarPhysics(
     boundaryHit = true;
   }
 
-  // Building collision push-out & slide
-  const buildingHit = resolveBuildingCollisions(state, grid);
+  // Building collision push-out & slide (narrower radius for scooter)
+  const buildingHit = resolveBuildingCollisions(state, grid, radius);
+
+  // Elevated bridge/ramp physical guardrail containment & tangent slide
+  const guardResult = enforceElevatedGuardrails(state, map, radius);
 
   // Smooth elevation tracking along sloped bridge decks and ramps
   const elev = queryRoadElevation(map, state.x, state.z, state.y);
@@ -587,16 +774,29 @@ export function stepCarPhysics(
   // Update derived readouts
   state.signedSpeed = state.vx * nfx + state.vz * nfz;
   state.speed = Math.hypot(state.vx, state.vz);
-  state.wheelSpin += (state.signedSpeed / 0.36) * dt;
+  state.wheelSpin += (state.signedSpeed / (isScooter ? 0.28 : 0.36)) * dt;
   state.isBraking = isBraking;
   state.isReversing = isReversing && state.signedSpeed < -0.5;
+  state.isBoosting = isBoosting;
   state.collided = boundaryHit || buildingHit;
+  state.guardrailHit = guardResult.hit;
+  state.guardrailHitIntensity = guardResult.intensity;
+  state.aiHit = false;
 
   const slip = Math.abs(lateralVel);
   state.isDrifting = handbrakeActive || (slip > 4.2 && state.speed > 10);
   state.driftIntensity = state.isDrifting
     ? Math.min(1, slip / 9 + (handbrakeActive ? 0.35 : 0))
     : 0;
+
+  // Recharge nitro automatically while driving, faster while drifting
+  if (!isBoosting) {
+    if (state.isDrifting && state.speed > 7) {
+      state.nitro = Math.min(100, state.nitro + 22 * dt);
+    } else if (state.speed > 4) {
+      state.nitro = Math.min(100, state.nitro + 8 * dt);
+    }
+  }
 
   return state;
 }
@@ -609,7 +809,8 @@ export function resetCarToNearestRoad(
   const match = findNearestRoad(map, state.x, state.z, false);
   let rx = match.x;
   let rz = match.z;
-  if (isPointInsideAnyBuilding(grid, rx, rz, CAR_RADIUS)) {
+  const radius = getVehicleCollisionRadius(state.vehicleType);
+  if (isPointInsideAnyBuilding(grid, rx, rz, radius)) {
     const safeSpawn = findSpawnTransform(map, grid);
     rx = safeSpawn.x;
     rz = safeSpawn.z;
@@ -624,11 +825,16 @@ export function resetCarToNearestRoad(
   state.speed = 0;
   state.signedSpeed = 0;
   state.steerAngle = 0;
+  state.leanAngle = 0;
   state.isDrifting = false;
   state.isBraking = false;
   state.isReversing = false;
+  state.isBoosting = false;
   state.onBridge = match.onBridge;
   state.collided = false;
+  state.guardrailHit = false;
+  state.guardrailHitIntensity = 0;
+  state.aiHit = false;
   state.driftIntensity = 0;
   return match;
 }

@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Bike,
   Camera,
+  Car,
   FileUp,
   Gamepad2,
+  Megaphone,
   Moon,
   RotateCcw,
   Sun,
   Sunrise,
-  AlertTriangle,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { GameCanvas } from './components/GameCanvas';
 import { MiniMap, PlayerPoseRef } from './components/MiniMap';
@@ -22,6 +27,8 @@ import {
   HudTelemetry,
   LIGHTING_LABELS,
   LightingMode,
+  VEHICLE_LABELS,
+  VehicleType,
 } from './types';
 
 const CAMERA_ORDER: CameraMode[] = ['chase', 'topdown', 'hood'];
@@ -41,7 +48,10 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   roadName: '解放碑大道',
   isDrifting: false,
   isReversing: false,
+  isBoosting: false,
+  nitro: 100,
   onBridge: false,
+  vehicleType: 'car',
   x: 0,
   z: 0,
   yaw: 0,
@@ -55,9 +65,13 @@ export default function App() {
   const [importError, setImportError] = useState<string | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
 
-  const [lightingMode, setLightingMode] = useState<LightingMode>('dusk');
+  // Default startup lighting: Night Neon (夜晚霓虹)
+  const [lightingMode, setLightingMode] = useState<LightingMode>('night');
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [vehicleType, setVehicleType] = useState<VehicleType>('car');
+  const [isMuted, setIsMuted] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState(0);
+  const [hornSignal, setHornSignal] = useState(0);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() =>
     detectTouchDevice()
   );
@@ -70,6 +84,7 @@ export default function App() {
     left: false,
     right: false,
     drift: false,
+    boost: false,
   });
   const playerPoseRef = useRef<PlayerPoseRef>({ x: 0, z: 0, yaw: 0, speed: 0 });
   const autostartRef = useRef<boolean>(
@@ -120,6 +135,14 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleVehicle = useCallback(() => {
+    setVehicleType((prev) => (prev === 'car' ? 'scooter' : 'car'));
+  }, []);
+
+  const handleHorn = useCallback(() => {
+    setHornSignal((n) => n + 1);
+  }, []);
+
   const handleReset = useCallback(() => {
     setResetSignal((n) => n + 1);
   }, []);
@@ -151,7 +174,7 @@ export default function App() {
     []
   );
 
-  // Global keyboard shortcuts (Enter/Space to start on title, C camera, R reset)
+  // Global keyboard shortcuts (Enter/Space start, C camera, R reset, V vehicle, H horn)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -169,27 +192,35 @@ export default function App() {
         } else if (e.code === 'KeyR') {
           e.preventDefault();
           handleReset();
+        } else if (e.code === 'KeyV') {
+          e.preventDefault();
+          handleToggleVehicle();
+        } else if (e.code === 'KeyH') {
+          e.preventDefault();
+          handleHorn();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, handleStart, handleCycleCamera, handleReset]);
+  }, [phase, handleStart, handleCycleCamera, handleReset, handleToggleVehicle, handleHorn]);
 
   const isDay = lightingMode === 'day';
   const hudPanelStyle = isDay
-    ? 'bg-white/82 text-slate-900 border-slate-900/18'
-    : 'bg-[#14121d]/82 text-white border-white/18';
+    ? 'bg-white/84 text-slate-900 border-slate-900/18'
+    : 'bg-[#12111d]/84 text-white border-white/18';
   const hudBtnIdle = isDay
-    ? 'bg-white/80 text-slate-800 border-slate-900/15 hover:bg-white'
-    : 'bg-[#14121d]/80 text-white/90 border-white/18 hover:bg-[#221d30]/90';
+    ? 'bg-white/82 text-slate-800 border-slate-900/15 hover:bg-white'
+    : 'bg-[#12111d]/82 text-white/90 border-white/18 hover:bg-[#221d32]/92';
 
   return (
     <div
-      className="relative h-[100dvh] w-full overflow-hidden bg-[#18141c]"
+      className="relative h-[100dvh] w-full overflow-hidden bg-[#0e101c]"
       data-lighting={lightingMode}
       data-camera={cameraMode}
+      data-vehicle={vehicleType}
       data-speed={telemetry.speedKmh}
+      data-nitro={telemetry.nitro}
       data-road={telemetry.roadName}
     >
       {/* Hidden file picker for manual map_data.json import */}
@@ -209,7 +240,10 @@ export default function App() {
           phase={phase}
           lightingMode={lightingMode}
           cameraMode={cameraMode}
+          vehicleType={vehicleType}
+          isMuted={isMuted}
           resetSignal={resetSignal}
+          hornSignal={hornSignal}
           touchInputRef={touchInputRef}
           playerPoseRef={playerPoseRef}
           onTelemetry={setTelemetry}
@@ -237,7 +271,7 @@ export default function App() {
 
       {/* Loading State */}
       {phase === 'loading' && (
-        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#1a1522] p-6 text-white">
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#0f1326] p-6 text-white">
           <div className="font-display text-3xl font-bold tracking-wider sm:text-4xl">
             重慶狂飆
           </div>
@@ -247,8 +281,8 @@ export default function App() {
 
       {/* Missing map_data.json Fallback Screen (no white-screen crash) */}
       {phase === 'missing_map' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#18141c] p-6">
-          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#211c2b] p-7 shadow-2xl">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#0f1326] p-6">
+          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#1b192c] p-7 shadow-2xl">
             <div className="flex items-center gap-3 text-amber-400">
               <AlertTriangle className="h-6 w-6 shrink-0" />
               <h1 className="text-xl font-bold text-white">
@@ -292,9 +326,9 @@ export default function App() {
       {/* Title Screen Overlay over Live 3D City Camera Tour */}
       {phase === 'title' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 sm:p-10">
-          {/* Top-left lighting switch preview + top-right map badge */}
+          {/* Top-left lighting switch preview */}
           <div className="flex items-start justify-between gap-4">
-            <div className="pointer-events-auto inline-flex items-center gap-1 rounded-xl border border-white/20 bg-[#14121d]/78 p-1 shadow-lg">
+            <div className="pointer-events-auto inline-flex items-center gap-1 rounded-xl border border-white/20 bg-[#12111d]/80 p-1 shadow-lg">
               {LIGHTING_ORDER.map((mode) => {
                 const active = lightingMode === mode;
                 const Icon =
@@ -321,7 +355,6 @@ export default function App() {
 
           {/* Center-left Title Lockup & Primary Actions */}
           <div className="flex flex-col items-start gap-5 pb-4 sm:pb-6">
-            {/* Custom Inline SVG Emblem Lockup */}
             <div className="title-emblem-shadow flex flex-col items-start">
               <svg
                 viewBox="0 0 360 76"
@@ -334,7 +367,6 @@ export default function App() {
                     <feDropShadow dx="0" dy="4" stdDeviation="4" floodColor="#000" floodOpacity="0.65" />
                   </filter>
                 </defs>
-                {/* Racing stripe emblem mark */}
                 <polygon points="4,12 22,12 10,64 0,64" fill="#ff5733" />
                 <polygon points="28,12 38,12 26,64 16,64" fill="#f5b041" />
                 <text
@@ -352,7 +384,7 @@ export default function App() {
                 <text
                   x="50"
                   y="69"
-                  fill="#ffd29d"
+                  fill="#78e8ff"
                   fontSize="14"
                   fontWeight="700"
                   letterSpacing="6"
@@ -362,7 +394,6 @@ export default function App() {
                 </text>
               </svg>
 
-              {/* Clean unboxed map stats readout */}
               <div className="hud-text-shadow mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm font-medium text-white/90">
                 <span className="font-speed">
                   已載入 {mapData.roads.length} 條道路
@@ -400,7 +431,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleOpenImport}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-[#14121d]/82 px-4 py-3.5 text-sm font-bold text-white transition-colors hover:bg-[#241f33] cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/25 bg-[#12111d]/82 px-4 py-3.5 text-sm font-bold text-white transition-colors hover:bg-[#241f36] cursor-pointer"
               >
                 <FileUp className="h-4 w-4 text-orange-300" />
                 <span>匯入 map_data.json</span>
@@ -411,18 +442,18 @@ export default function App() {
           {/* Flat borderless bottom control hint line */}
           <div className="hud-text-shadow flex flex-wrap items-center gap-x-2 text-xs font-medium text-white/85">
             <span>WASD / 方向鍵駕駛</span>
-            <span aria-hidden="true" className="text-white/50">
-              ·
-            </span>
+            <span aria-hidden="true" className="text-white/50">·</span>
             <span>Space 甩尾</span>
-            <span aria-hidden="true" className="text-white/50">
-              ·
-            </span>
-            <span>C 切換視角</span>
-            <span aria-hidden="true" className="text-white/50">
-              ·
-            </span>
-            <span>R 重設回道路</span>
+            <span aria-hidden="true" className="text-white/50">·</span>
+            <span>Shift 氮氣</span>
+            <span aria-hidden="true" className="text-white/50">·</span>
+            <span>V 換車</span>
+            <span aria-hidden="true" className="text-white/50">·</span>
+            <span>H 喇叭</span>
+            <span aria-hidden="true" className="text-white/50">·</span>
+            <span>C 視角</span>
+            <span aria-hidden="true" className="text-white/50">·</span>
+            <span>R 重設</span>
           </div>
         </div>
       )}
@@ -433,14 +464,16 @@ export default function App() {
           {/* Top-Center (desktop) / Top-Left (mobile) Street Name */}
           <div
             className={`fixed top-3 z-20 sm:left-1/2 sm:top-4 sm:-translate-x-1/2 ${
-              showTouchControls ? 'left-3 max-w-[44vw] sm:max-w-none' : 'left-1/2 -translate-x-1/2'
+              showTouchControls
+                ? 'left-3 max-w-[44vw] sm:max-w-none'
+                : 'left-1/2 -translate-x-1/2'
             }`}
           >
             <div
-              className={`flex items-center gap-2 rounded-xl border px-3.5 py-1.5 shadow-lg sm:px-5 sm:py-2 ${hudPanelStyle}`}
+              className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 shadow-lg sm:px-5 sm:py-2 ${hudPanelStyle}`}
             >
               <span
-                className="max-w-[38vw] truncate text-sm font-bold tracking-wide sm:max-w-[300px] sm:text-base"
+                className="max-w-[34vw] truncate text-sm font-bold tracking-wide sm:max-w-[300px] sm:text-base"
                 data-testid="street-name"
               >
                 {telemetry.roadName}
@@ -468,9 +501,66 @@ export default function App() {
             />
           </div>
 
-          {/* Top-Right: Compact Lighting Switcher + Camera / Reset / Touch Toggle */}
-          <div className="pointer-events-auto fixed right-3 top-3 z-20 flex flex-col items-end gap-2 sm:right-5 sm:top-4">
+          {/* Top-Right: Utility Actions + 3-mode Lighting Switcher */}
+          <div className="pointer-events-auto fixed right-3 top-3 z-20 flex flex-col items-end gap-1.5 sm:right-5 sm:top-4 sm:gap-2">
             <div className="flex items-center gap-1.5">
+              {/* Vehicle Switch (Desktop row; on touch mobile it lives above steering) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleVehicle();
+                }}
+                aria-label={`切換載具（目前：${VEHICLE_LABELS[vehicleType]}）`}
+                title="切換載具：跑車 / 機車 (V)"
+                className={`hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-bold shadow-md transition-colors cursor-pointer sm:inline-flex sm:h-10 sm:px-3 ${
+                  vehicleType === 'scooter'
+                    ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                    : hudBtnIdle
+                }`}
+              >
+                {vehicleType === 'car' ? (
+                  <Car className="h-4 w-4" />
+                ) : (
+                  <Bike className="h-4 w-4" />
+                )}
+                <span>{VEHICLE_LABELS[vehicleType]}</span>
+              </button>
+
+              {/* Horn Button (Desktop row) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleHorn();
+                }}
+                aria-label="喇叭"
+                title="喇叭 (H)"
+                className={`hidden h-9 w-9 items-center justify-center rounded-lg border shadow-md transition-colors cursor-pointer sm:inline-flex sm:h-10 sm:w-10 ${hudBtnIdle}`}
+              >
+                <Megaphone className="h-4 w-4" />
+              </button>
+
+              {/* Mute Toggle */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setIsMuted((m) => !m);
+                }}
+                aria-label={isMuted ? '開啟音效' : '靜音'}
+                aria-pressed={isMuted}
+                title={isMuted ? '開啟音效' : '靜音'}
+                className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border shadow-md transition-colors cursor-pointer sm:h-10 sm:w-10 ${
+                  isMuted ? 'border-amber-400/60 bg-amber-500/20 text-amber-300' : hudBtnIdle
+                }`}
+              >
+                {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+
               {/* Camera Switch */}
               <button
                 type="button"
@@ -484,9 +574,7 @@ export default function App() {
                 className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-bold shadow-md transition-colors cursor-pointer sm:h-10 sm:px-3 ${hudBtnIdle}`}
               >
                 <Camera className="h-4 w-4" />
-                <span className="hidden sm:inline">
-                  {CAMERA_LABELS[cameraMode]}
-                </span>
+                <span className="hidden sm:inline">{CAMERA_LABELS[cameraMode]}</span>
               </button>
 
               {/* Reset Car */}
@@ -560,46 +648,74 @@ export default function App() {
             </div>
           </div>
 
-          {/* Speedometer Readout */}
+          {/* Speedometer + Compact Nitro Bar */}
           <div
             className={`fixed z-20 ${
               showTouchControls
-                ? 'bottom-[116px] left-1/2 -translate-x-1/2 sm:bottom-6'
+                ? 'right-3 top-[98px] sm:bottom-6 sm:left-1/2 sm:right-auto sm:top-auto sm:-translate-x-1/2'
                 : 'bottom-4 right-4 sm:bottom-6 sm:right-6'
             }`}
           >
             <div
-              className={`flex items-baseline gap-1.5 rounded-xl border px-4 py-1.5 shadow-lg sm:px-5 sm:py-2.5 ${hudPanelStyle}`}
+              className={`flex flex-col gap-1 rounded-xl border px-3 py-1.5 shadow-lg sm:gap-1.5 sm:px-5 sm:py-2.5 ${hudPanelStyle}`}
               data-testid="speedometer"
             >
-              <span className="font-speed text-3xl font-bold leading-none tracking-tight sm:text-5xl">
-                {telemetry.speedKmh}
-              </span>
-              <div className="flex flex-col items-start">
-                <span className="font-display text-[11px] font-bold tracking-wider opacity-75">
-                  km/h
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-speed text-3xl font-bold leading-none tracking-tight sm:text-5xl">
+                  {telemetry.speedKmh}
                 </span>
-                <span
-                  className={`text-[10px] font-bold leading-none ${
-                    telemetry.isDrifting
-                      ? 'text-amber-400'
+                <div className="flex flex-col items-start">
+                  <span className="font-display text-[11px] font-bold tracking-wider opacity-75">
+                    km/h
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold leading-none ${
+                      telemetry.isBoosting
+                        ? 'text-cyan-400'
+                        : telemetry.isDrifting
+                        ? 'text-amber-400'
+                        : telemetry.isReversing
+                        ? 'text-red-400'
+                        : 'opacity-60'
+                    }`}
+                  >
+                    {telemetry.isBoosting
+                      ? '氮氣'
+                      : telemetry.isDrifting
+                      ? '甩尾'
                       : telemetry.isReversing
-                      ? 'text-red-400'
-                      : 'opacity-60'
-                  }`}
-                >
-                  {telemetry.isDrifting
-                    ? '甩尾'
-                    : telemetry.isReversing
-                    ? '倒車'
-                    : 'D'}
+                      ? '倒車'
+                      : VEHICLE_LABELS[telemetry.vehicleType]}
+                  </span>
+                </div>
+              </div>
+
+              {/* Compact Nitro energy bar */}
+              <div className="flex items-center gap-1.5">
+                <span className="font-display text-[9px] font-bold tracking-widest text-cyan-400">
+                  N2O
                 </span>
+                <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/15 sm:w-28">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-75 ${
+                      telemetry.isBoosting ? 'bg-cyan-300' : 'bg-cyan-500'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, telemetry.nitro))}%` }}
+                  />
+                </div>
               </div>
             </div>
           </div>
 
           {/* Virtual Touch Controls for Mobile / Tablet */}
-          {showTouchControls && <TouchControls inputRef={touchInputRef} />}
+          {showTouchControls && (
+            <TouchControls
+              inputRef={touchInputRef}
+              vehicleType={vehicleType}
+              onToggleVehicle={handleToggleVehicle}
+              onHorn={handleHorn}
+            />
+          )}
         </div>
       )}
     </div>

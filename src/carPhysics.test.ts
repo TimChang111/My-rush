@@ -6,13 +6,15 @@ import {
   createInitialCarState,
   findNearestRoad,
   findSpawnTransform,
+  getVehicleCollisionRadius,
   isPointInsideAnyBuilding,
   resetCarToNearestRoad,
   speedToKmh,
   stepCarPhysics,
 } from './carPhysics';
+import { computeSignalStopFactor } from './aiTraffic';
 import { parseAndNormalizeMapData } from './mapLoader';
-import { CarInput } from './types';
+import { CarInput, getSignalLightState } from './types';
 
 const IDLE_INPUT: CarInput = {
   throttle: false,
@@ -20,6 +22,7 @@ const IDLE_INPUT: CarInput = {
   left: false,
   right: false,
   drift: false,
+  boost: false,
 };
 
 function makeSimpleMap() {
@@ -161,4 +164,78 @@ test('driving along a sloped bridge ramp transitions Y smoothly with no sudden d
   assert.ok(state.z > 10, `expected car to descend ramp past z=10, got z=${state.z}`);
   assert.ok(state.y < 0.6, `expected car near ground road height at bottom of ramp, got y=${state.y}`);
   assert.ok(maxDeltaY < 0.25, `expected smooth descent with no abrupt jump, maxDeltaY=${maxDeltaY}`);
+});
+
+test('elevated guardrail anti-fall clamps car to bridge deck and slides along tangent without stopping dead', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      { t: 'trunk', p: [[0, -200], [0, 200]], n: '黃花園大橋', l: 3, b: 1 },
+    ],
+    buildings: [],
+  });
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  // Start on bridge deck moving diagonally NE toward the +X guardrail
+  const state = createInitialCarState({ x: 3.5, y: 3.4, z: 0, yaw: -0.6, onBridge: true });
+  state.vx = 18;
+  state.vz = -24;
+  state.speed = Math.hypot(state.vx, state.vz);
+
+  let hitCount = 0;
+  for (let i = 0; i < 40; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+    if (state.guardrailHit) hitCount++;
+  }
+
+  assert.ok(hitCount > 0, 'expected guardrail collision to trigger');
+  assert.ok(state.x < 6.0, `expected car kept inside bridge deck edge, x=${state.x}`);
+  assert.ok(state.y > 2.8, `expected car to remain elevated on bridge, y=${state.y}`);
+  assert.ok(state.speed > 18, `expected car to keep sliding smoothly along guardrail, speed=${state.speed}`);
+});
+
+test('scooter mode is narrower, turns sharper, and leans naturally', () => {
+  const map = makeSimpleMap();
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const car = createInitialCarState({ x: 0, y: 0.25, z: 0, yaw: 0 }, 'car');
+  const scooter = createInitialCarState({ x: 0, y: 0.25, z: 0, yaw: 0 }, 'scooter');
+
+  assert.ok(getVehicleCollisionRadius('scooter') < getVehicleCollisionRadius('car'));
+
+  for (let i = 0; i < 50; i++) {
+    stepCarPhysics(car, { ...IDLE_INPUT, throttle: true, left: true }, 1 / 60, map, grid);
+    stepCarPhysics(scooter, { ...IDLE_INPUT, throttle: true, left: true }, 1 / 60, map, grid);
+  }
+  assert.ok(scooter.yaw > car.yaw, `expected scooter to turn sharper than sports car`);
+  assert.ok(Math.abs(scooter.leanAngle) > 0.1, `expected scooter to lean during turns, lean=${scooter.leanAngle}`);
+});
+
+test('nitro boost drains energy, pushes past base top speed, and recharges while driving', () => {
+  const map = makeSimpleMap();
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const state = createInitialCarState({ x: 0, y: 0.25, z: 0, yaw: 0 }, 'car');
+
+  for (let i = 0; i < 160; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, throttle: true, boost: true }, 1 / 60, map, grid);
+  }
+  assert.ok(state.nitro < 95, `expected nitro to drain while boosting, nitro=${state.nitro}`);
+  assert.ok(state.speed > 48, `expected boost speed above base 48 m/s max, speed=${state.speed}`);
+
+  const drainedNitro = state.nitro;
+  for (let i = 0; i < 60; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, throttle: true, boost: false }, 1 / 60, map, grid);
+  }
+  assert.ok(state.nitro > drainedNitro, `expected nitro to recharge automatically while driving`);
+});
+
+test('traffic signal helper cycles green-yellow-red and AI slows before red light ahead', () => {
+  assert.equal(getSignalLightState(1.0, 0), 'green');
+  assert.equal(getSignalLightState(5.5, 0), 'yellow');
+  assert.equal(getSignalLightState(8.0, 0), 'red');
+
+  // Vehicle at (0, 20) heading -Z toward signal at (0, 0) while light is red (t=8.0)
+  const stopFactor = computeSignalStopFactor(0, 12, 0, -1, [[0, 0]], 8.0);
+  assert.equal(stopFactor, 0, 'expected full stop ~12m before red signal');
+
+  const greenFactor = computeSignalStopFactor(0, 12, 0, -1, [[0, 0]], 1.0);
+  assert.equal(greenFactor, 1.0, 'expected full cruise speed on green signal');
 });

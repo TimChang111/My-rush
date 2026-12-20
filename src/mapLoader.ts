@@ -14,9 +14,13 @@ export function getRoadPriority(type: string): number {
   return ROAD_PRIORITY[type] ?? 1;
 }
 
-export function getRoadWidth(road: Pick<RawRoad, 't' | 'l'>): number {
+export function getRoadWidth(road: Pick<RawRoad, 't' | 'l' | 'b'>): number {
+  const isElevatedOrLink =
+    road.b === 1 || (typeof road.t === 'string' && road.t.endsWith('_link'));
+  const minElevatedWidth = isElevatedOrLink ? 9.0 : 4.5;
+
   if (typeof road.l === 'number' && Number.isFinite(road.l) && road.l > 0) {
-    return Math.max(4.5, Math.min(28, road.l * 3.6));
+    return Math.max(minElevatedWidth, Math.min(28, road.l * 3.6));
   }
   switch (road.t) {
     case 'motorway':
@@ -25,11 +29,11 @@ export function getRoadWidth(road: Pick<RawRoad, 't' | 'l'>): number {
     case 'primary':
       return 11;
     case 'secondary':
-      return 9;
+      return Math.max(minElevatedWidth, 9);
     case 'tertiary':
-      return 7;
+      return Math.max(minElevatedWidth, 7);
     default:
-      return 5.5;
+      return isElevatedOrLink ? 9.0 : 5.5;
   }
 }
 
@@ -317,7 +321,7 @@ export function connectBridgeEndpointsAndRamps(
             ],
             py: [rampStartY, targetY],
             n: road.n || near.road.n,
-            width: Math.max(5.5, Math.min(road.width, Math.max(road.width * 0.92, near.road.width))),
+            width: Math.max(8.8, Math.min(road.width, Math.max(road.width * 0.94, near.road.width))),
             isBridge: false,
             isRamp: true,
             priority: Math.max(road.priority, near.road.priority),
@@ -381,7 +385,7 @@ export function parseAndNormalizeMapData(
     const type = typeof r.t === 'string' && r.t.trim() ? r.t.trim() : 'unclassified';
     const isBridge = r.b === 1;
     const priority = getRoadPriority(type);
-    const width = getRoadWidth({ t: type, l: r.l });
+    const width = getRoadWidth({ t: type, l: r.l, b: r.b });
     // Layer roads delicately on Y so intersections never Z-fight
     const baseY = 0.08 + priority * 0.035;
     const yOffset = isBridge ? BRIDGE_DECK_Y + priority * 0.02 : baseY;

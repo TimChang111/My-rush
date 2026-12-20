@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { createAiTrafficSystem } from '../aiTraffic';
+import { SoundEngine } from '../audioEngine';
 import {
   buildBuildingSpatialGrid,
   createInitialCarState,
@@ -17,8 +19,14 @@ import {
   GamePhase,
   HudTelemetry,
   LightingMode,
+  VehicleType,
 } from '../types';
-import { buildCityWorld, buildSportsCar, LIGHTING_PRESETS } from '../worldBuilder';
+import {
+  buildCityWorld,
+  buildScooterRig,
+  buildSportsCar,
+  LIGHTING_PRESETS,
+} from '../worldBuilder';
 import { PlayerPoseRef } from './MiniMap';
 
 interface GameCanvasProps {
@@ -26,7 +34,10 @@ interface GameCanvasProps {
   phase: GamePhase;
   lightingMode: LightingMode;
   cameraMode: CameraMode;
+  vehicleType: VehicleType;
+  isMuted: boolean;
   resetSignal: number;
+  hornSignal: number;
   touchInputRef: React.MutableRefObject<CarInput>;
   playerPoseRef: React.MutableRefObject<PlayerPoseRef>;
   onTelemetry: (t: HudTelemetry) => void;
@@ -37,9 +48,13 @@ interface GameCanvasProps {
 const _camTargetPos = new THREE.Vector3();
 const _camLookTarget = new THREE.Vector3();
 const _dummy = new THREE.Object3D();
+const _smokeColor = new THREE.Color(0xe6e8ee);
+const _sparkColor = new THREE.Color(0xffb830);
+const _nitroSparkColor = new THREE.Color(0x4be8ff);
 
-interface SmokeParticle {
+interface FxParticle {
   active: boolean;
+  kind: 'smoke' | 'spark';
   x: number;
   y: number;
   z: number;
@@ -51,7 +66,7 @@ interface SmokeParticle {
   size: number;
 }
 
-const SMOKE_POOL_SIZE = 72;
+const FX_POOL_SIZE = 108;
 
 function detectSoftwareGl(): boolean {
   try {
@@ -73,7 +88,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   phase,
   lightingMode,
   cameraMode,
+  vehicleType,
+  isMuted,
   resetSignal,
+  hornSignal,
   touchInputRef,
   playerPoseRef,
   onTelemetry,
@@ -85,16 +103,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const phaseRef = useRef<GamePhase>(phase);
   const lightingRef = useRef<LightingMode>(lightingMode);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
+  const vehicleTypeRef = useRef<VehicleType>(vehicleType);
+  const isMutedRef = useRef<boolean>(isMuted);
   const onTelemetryRef = useRef(onTelemetry);
   const onErrorRef = useRef(onWebGLContextError);
   const resetCountRef = useRef(resetSignal);
+  const hornCountRef = useRef(hornSignal);
   const pendingResetRef = useRef(false);
+  const pendingHornRef = useRef(false);
 
   phaseRef.current = phase;
   lightingRef.current = lightingMode;
   cameraModeRef.current = cameraMode;
+  vehicleTypeRef.current = vehicleType;
+  isMutedRef.current = isMuted;
   onTelemetryRef.current = onTelemetry;
   onErrorRef.current = onWebGLContextError;
+
+  const soundRef = useRef<SoundEngine | null>(null);
+
+  useEffect(() => {
+    soundRef.current?.setMuted(isMuted);
+  }, [isMuted]);
 
   useEffect(() => {
     if (resetSignal !== resetCountRef.current) {
@@ -102,6 +132,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       pendingResetRef.current = true;
     }
   }, [resetSignal]);
+
+  useEffect(() => {
+    if (hornSignal !== hornCountRef.current) {
+      hornCountRef.current = hornSignal;
+      pendingHornRef.current = true;
+    }
+  }, [hornSignal]);
 
   // Trigger lighting changes seamlessly inside existing scene without remount
   const applyLightingCallbackRef = useRef<((mode: LightingMode) => void) | null>(null);
@@ -114,6 +151,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareGl();
+    const isNarrowMobile = window.innerWidth < 768;
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -147,6 +185,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
 
+    // Zero-external-file Web Audio synthesizer
+    const sound = new SoundEngine();
+    sound.setMuted(isMutedRef.current);
+    soundRef.current = sound;
+    const unlockAudio = () => sound.unlock();
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+
     const scene = new THREE.Scene();
 
     // Procedural RoomEnvironment reflections for metallic sports car paint & glass skyscrapers
@@ -162,40 +207,56 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     scene.add(world.root);
     world.applyLighting(lightingRef.current, scene, renderer);
 
-    // Build spatial collision grid & spawn sports car safely on main road
+    // Build spatial collision grid & spawn vehicle safely on main road
     const grid = buildBuildingSpatialGrid(mapData.buildings);
     const spawn = findSpawnTransform(mapData, grid);
-    const carState = createInitialCarState(spawn);
+    const carState = createInitialCarState(spawn, vehicleTypeRef.current);
+
     const carRig = buildSportsCar();
     carRig.group.position.set(carState.x, carState.y, carState.z);
     carRig.group.rotation.y = carState.yaw;
     scene.add(carRig.group);
 
-    // Sync car headlight intensity with active lighting preset
+    const scooterRig = buildScooterRig();
+    scooterRig.group.position.set(carState.x, carState.y, carState.z);
+    scooterRig.group.rotation.y = carState.yaw;
+    scooterRig.group.visible = carState.vehicleType === 'scooter';
+    carRig.group.visible = carState.vehicleType === 'car';
+    scene.add(scooterRig.group);
+
+    // AI traffic system synced to real traffic signals
+    const aiTraffic = createAiTrafficSystem(mapData, isNarrowMobile);
+    scene.add(aiTraffic.group);
+
+    // Sync headlight & reflector intensity with active lighting preset
     const syncLighting = (mode: LightingMode) => {
       world.applyLighting(mode, scene, renderer);
       const cfg = LIGHTING_PRESETS[mode];
       carRig.headlightBeamMat.opacity = cfg.headlightOpacity;
       carRig.headlightSpot.intensity = cfg.headlightIntensity;
       carRig.headlightLampMat.emissiveIntensity = mode === 'day' ? 0.5 : 2.6;
+      scooterRig.headlightBeamMat.opacity = cfg.headlightOpacity;
+      scooterRig.headlightSpot.intensity = cfg.headlightIntensity * 0.9;
+      scooterRig.headlightLampMat.emissiveIntensity = mode === 'day' ? 0.5 : 2.6;
     };
     syncLighting(lightingRef.current);
     applyLightingCallbackRef.current = syncLighting;
 
-    // Zero-GC pooled drift tire smoke InstancedMesh
-    const smokeGeo = new THREE.DodecahedronGeometry(0.45, 0);
-    const smokeMat = new THREE.MeshBasicMaterial({
-      color: 0xe6e8ee,
+    // Zero-GC pooled InstancedMesh for drift smoke + guardrail/drift/bump sparks
+    const fxGeo = new THREE.DodecahedronGeometry(0.42, 0);
+    const fxMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.72,
       depthWrite: false,
     });
-    const smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, SMOKE_POOL_SIZE);
-    smokeMesh.frustumCulled = false;
-    scene.add(smokeMesh);
+    const fxMesh = new THREE.InstancedMesh(fxGeo, fxMat, FX_POOL_SIZE);
+    fxMesh.frustumCulled = false;
+    scene.add(fxMesh);
 
-    const smokePool: SmokeParticle[] = Array.from({ length: SMOKE_POOL_SIZE }, () => ({
+    const fxPool: FxParticle[] = Array.from({ length: FX_POOL_SIZE }, () => ({
       active: false,
+      kind: 'smoke',
       x: 0,
       y: -100,
       z: 0,
@@ -203,34 +264,61 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       vy: 0,
       vz: 0,
       life: 0,
-      maxLife: 0.55,
+      maxLife: 0.5,
       size: 0.1,
     }));
-    let smokeCursor = 0;
+    let fxCursor = 0;
     let smokeSpawnAcc = 0;
 
-    // Hide all smoke initially
+    // Hide all FX particles initially
     _dummy.position.set(0, -500, 0);
     _dummy.scale.set(0.001, 0.001, 0.001);
     _dummy.updateMatrix();
-    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
-      smokeMesh.setMatrixAt(i, _dummy.matrix);
+    for (let i = 0; i < FX_POOL_SIZE; i++) {
+      fxMesh.setMatrixAt(i, _dummy.matrix);
+      fxMesh.setColorAt(i, _smokeColor);
     }
-    smokeMesh.instanceMatrix.needsUpdate = true;
+    fxMesh.instanceMatrix.needsUpdate = true;
+    if (fxMesh.instanceColor) fxMesh.instanceColor.needsUpdate = true;
 
     const spawnSmoke = (wx: number, wy: number, wz: number, intensity: number) => {
-      const p = smokePool[smokeCursor];
-      smokeCursor = (smokeCursor + 1) % SMOKE_POOL_SIZE;
+      const p = fxPool[fxCursor];
+      fxCursor = (fxCursor + 1) % FX_POOL_SIZE;
       p.active = true;
+      p.kind = 'smoke';
       p.x = wx + (Math.random() - 0.5) * 0.35;
-      p.y = wy + 0.25;
+      p.y = wy + 0.24;
       p.z = wz + (Math.random() - 0.5) * 0.35;
       p.vx = (Math.random() - 0.5) * 1.8;
       p.vy = 0.8 + Math.random() * 1.1;
       p.vz = (Math.random() - 0.5) * 1.8;
       p.life = 0;
-      p.maxLife = 0.38 + Math.random() * 0.28;
-      p.size = 0.45 + intensity * 0.7;
+      p.maxLife = 0.36 + Math.random() * 0.26;
+      p.size = 0.42 + intensity * 0.65;
+      fxMesh.setColorAt(fxCursor === 0 ? FX_POOL_SIZE - 1 : fxCursor - 1, _smokeColor);
+    };
+
+    const spawnSpark = (
+      wx: number,
+      wy: number,
+      wz: number,
+      nitroTint = false
+    ) => {
+      const idx = fxCursor;
+      const p = fxPool[idx];
+      fxCursor = (fxCursor + 1) % FX_POOL_SIZE;
+      p.active = true;
+      p.kind = 'spark';
+      p.x = wx + (Math.random() - 0.5) * 0.25;
+      p.y = wy + 0.28;
+      p.z = wz + (Math.random() - 0.5) * 0.25;
+      p.vx = (Math.random() - 0.5) * 9.5;
+      p.vy = 2.4 + Math.random() * 4.2;
+      p.vz = (Math.random() - 0.5) * 9.5;
+      p.life = 0;
+      p.maxLife = 0.18 + Math.random() * 0.16;
+      p.size = nitroTint ? 0.24 : 0.2 + Math.random() * 0.16;
+      fxMesh.setColorAt(idx, nitroTint ? _nitroSparkColor : _sparkColor);
     };
 
     // Initial camera placement for Title tour
@@ -246,6 +334,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     // Keyboard input state
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
+      sound.unlock();
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
@@ -261,6 +350,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       touchInputRef.current.left = false;
       touchInputRef.current.right = false;
       touchInputRef.current.drift = false;
+      touchInputRef.current.boost = false;
     };
     const onVisibility = () => {
       if (document.hidden) clearKeys();
@@ -305,7 +395,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         roadName: currentRoadName,
         isDrifting: carState.isDrifting,
         isReversing: carState.isReversing,
+        isBoosting: carState.isBoosting,
+        nitro: Math.round(carState.nitro),
         onBridge: carState.onBridge,
+        vehicleType: carState.vehicleType,
         x: carState.x,
         z: carState.z,
         yaw: carState.yaw,
@@ -324,9 +417,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     // Software WebGL loop pacer using fenceSync so main thread & screenshots never starve
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
-      const sync = typeof gl.fenceSync === 'function'
-        ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
-        : null;
+      const sync =
+        typeof gl.fenceSync === 'function'
+          ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+          : null;
       if (sync) {
         gl.flush();
         const poll = () => {
@@ -361,6 +455,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         world.signals.update(elapsed);
       }
 
+      // Sync vehicle switching immediately
+      if (carState.vehicleType !== vehicleTypeRef.current) {
+        carState.vehicleType = vehicleTypeRef.current;
+        carState.leanAngle = 0;
+        carRig.group.visible = carState.vehicleType === 'car';
+        scooterRig.group.visible = carState.vehicleType === 'scooter';
+        emitTelemetry(true);
+      }
+
       // Handle reset request
       if (pendingResetRef.current) {
         pendingResetRef.current = false;
@@ -368,9 +471,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         emitTelemetry(true);
       }
 
-      const activePhase = phaseRef.current;
+      // Handle horn request
+      if (pendingHornRef.current) {
+        pendingHornRef.current = false;
+        sound.unlock();
+        sound.playHorn(carState.vehicleType);
+      }
 
-      if (activePhase === 'playing') {
+      const activePhase = phaseRef.current;
+      const isPlaying = activePhase === 'playing';
+
+      if (isPlaying) {
         const ti = touchInputRef.current;
         const input: CarInput = {
           throttle: keys.has('KeyW') || keys.has('ArrowUp') || ti.throttle,
@@ -378,34 +489,78 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           left: keys.has('KeyA') || keys.has('ArrowLeft') || ti.left,
           right: keys.has('KeyD') || keys.has('ArrowRight') || ti.right,
           drift: keys.has('Space') || ti.drift,
+          boost: keys.has('ShiftLeft') || keys.has('ShiftRight') || ti.boost,
         };
 
         stepCarPhysics(carState, input, dt, mapData, grid);
 
-        // Emit drift tire smoke particles from rear tires
+        // Guardrail scrape sparks + audio feedback
+        if (carState.guardrailHit) {
+          sound.playGuardrailScrape(carState.guardrailHitIntensity);
+          for (let s = 0; s < 3; s++) {
+            spawnSpark(carState.x, carState.y + 0.35, carState.z, false);
+          }
+        }
+
+        // Emit drift tire smoke + amber sparks from rear wheel(s)
         if (carState.isDrifting && carState.speed > 7) {
-          smokeSpawnAcc += dt * (18 + carState.driftIntensity * 22);
+          smokeSpawnAcc += dt * (20 + carState.driftIntensity * 24);
           while (smokeSpawnAcc >= 1) {
             smokeSpawnAcc -= 1;
             const sin = Math.sin(carState.yaw);
             const cos = Math.cos(carState.yaw);
-            // Rear wheel offsets: (+-0.96, 0, +1.34)
-            const rlX = carState.x - 0.96 * cos + 1.34 * sin;
-            const rlZ = carState.z + 0.96 * sin + 1.34 * cos;
-            const rrX = carState.x + 0.96 * cos + 1.34 * sin;
-            const rrZ = carState.z - 0.96 * sin + 1.34 * cos;
-            spawnSmoke(rlX, carState.y, rlZ, carState.driftIntensity);
-            spawnSmoke(rrX, carState.y, rrZ, carState.driftIntensity);
+            if (carState.vehicleType === 'scooter') {
+              const rx = carState.x + 0.78 * sin;
+              const rz = carState.z + 0.78 * cos;
+              spawnSmoke(rx, carState.y, rz, carState.driftIntensity * 0.75);
+              if (Math.random() < 0.45) spawnSpark(rx, carState.y, rz, false);
+            } else {
+              const rlX = carState.x - 0.96 * cos + 1.34 * sin;
+              const rlZ = carState.z + 0.96 * sin + 1.34 * cos;
+              const rrX = carState.x + 0.96 * cos + 1.34 * sin;
+              const rrZ = carState.z - 0.96 * sin + 1.34 * cos;
+              spawnSmoke(rlX, carState.y, rlZ, carState.driftIntensity);
+              spawnSmoke(rrX, carState.y, rrZ, carState.driftIntensity);
+              if (Math.random() < 0.35) spawnSpark(rlX, carState.y, rlZ, false);
+              if (Math.random() < 0.35) spawnSpark(rrX, carState.y, rrZ, false);
+            }
           }
         }
+
+        // Occasional cyan nitro spark trail
+        if (carState.isBoosting && Math.random() < 0.55) {
+          const sin = Math.sin(carState.yaw);
+          const cos = Math.cos(carState.yaw);
+          const rearDist = carState.vehicleType === 'scooter' ? 1.3 : 2.4;
+          spawnSpark(carState.x + rearDist * sin, carState.y + 0.15, carState.z + rearDist * cos, true);
+        }
       } else {
-        // Gentle idle tour motion while on Title screen
         tourAngle += dt * 0.14;
       }
 
-      // Update smoke pool
-      for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
-        const p = smokePool[i];
+      // Update AI traffic (runs on Title screen too so city feels alive!)
+      const aiRes = aiTraffic.update(dt, elapsed, carState, isPlaying);
+      if (aiRes.aiHit) {
+        sound.playBump();
+        for (let s = 0; s < 5; s++) {
+          spawnSpark(aiRes.hitX, aiRes.hitY, aiRes.hitZ, false);
+        }
+      }
+
+      // Update procedural Web Audio engine/drift/nitro mix
+      sound.update({
+        active: isPlaying,
+        speedRatio: carState.speed / (carState.vehicleType === 'scooter' ? 38 : 48),
+        isDrifting: carState.isDrifting,
+        driftIntensity: carState.driftIntensity,
+        isBoosting: carState.isBoosting,
+        vehicleType: carState.vehicleType,
+      });
+
+      // Update smoke + spark particle pool
+      let colorsDirty = false;
+      for (let i = 0; i < FX_POOL_SIZE; i++) {
+        const p = fxPool[i];
         if (!p.active) continue;
         p.life += dt;
         if (p.life >= p.maxLife) {
@@ -413,55 +568,97 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           _dummy.position.set(0, -500, 0);
           _dummy.scale.set(0.001, 0.001, 0.001);
           _dummy.updateMatrix();
-          smokeMesh.setMatrixAt(i, _dummy.matrix);
+          fxMesh.setMatrixAt(i, _dummy.matrix);
         } else {
           const progress = p.life / p.maxLife;
+          if (p.kind === 'spark') {
+            p.vy -= 14 * dt;
+          }
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.z += p.vz * dt;
-          const sc = p.size * (0.65 + progress * 1.35) * (1 - progress * 0.6);
+          const sc =
+            p.kind === 'spark'
+              ? p.size * (1 - progress * 0.75)
+              : p.size * (0.65 + progress * 1.35) * (1 - progress * 0.6);
           _dummy.position.set(p.x, p.y, p.z);
-          _dummy.rotation.set(progress * 2, progress * 1.5, 0);
+          _dummy.rotation.set(progress * 4, progress * 2.5, 0);
           _dummy.scale.setScalar(Math.max(0.01, sc));
           _dummy.updateMatrix();
-          smokeMesh.setMatrixAt(i, _dummy.matrix);
+          fxMesh.setMatrixAt(i, _dummy.matrix);
+          colorsDirty = true;
         }
       }
-      smokeMesh.instanceMatrix.needsUpdate = true;
-
-      // Sync 3D sports car rig with physics state
-      carRig.group.position.set(carState.x, carState.y, carState.z);
-      carRig.group.rotation.y = carState.yaw;
-
-      // Subtle body pitch/roll feel during accel/braking/turns
-      const targetRoll = -carState.steerAngle * Math.min(1, carState.speed / 22) * 0.065;
-      carRig.group.rotation.z += (targetRoll - carRig.group.rotation.z) * (1 - Math.exp(-10 * dt));
-
-      carRig.frontLeftPivot.rotation.y = carState.steerAngle;
-      carRig.frontRightPivot.rotation.y = carState.steerAngle;
-      for (let i = 0; i < carRig.wheelMeshes.length; i++) {
-        carRig.wheelMeshes[i].rotation.x = -carState.wheelSpin;
+      fxMesh.instanceMatrix.needsUpdate = true;
+      if (colorsDirty && fxMesh.instanceColor) {
+        fxMesh.instanceColor.needsUpdate = true;
       }
 
-      // Dynamic brake light intensity
-      carRig.tailLightMat.emissiveIntensity = carState.isBraking
+      // Sync active 3D vehicle rig (sports car or scooter)
+      const isScooter = carState.vehicleType === 'scooter';
+      const flamePulse = 0.85 + Math.sin(elapsed * 48) * 0.25;
+      const tailIntensity = carState.isBraking
         ? 3.2
         : lightingRef.current === 'day'
         ? 0.45
         : 1.05;
 
-      // Camera choreography (exponentially damped, zero snapping)
+      if (isScooter) {
+        scooterRig.group.position.set(carState.x, carState.y, carState.z);
+        scooterRig.group.rotation.y = carState.yaw;
+        scooterRig.bodyTilt.rotation.z = carState.leanAngle;
+        scooterRig.frontPivot.rotation.y = carState.steerAngle * 0.65;
+        for (let i = 0; i < scooterRig.wheelMeshes.length; i++) {
+          scooterRig.wheelMeshes[i].rotation.x = -carState.wheelSpin;
+        }
+        scooterRig.tailLightMat.emissiveIntensity = tailIntensity;
+        scooterRig.nitroFlameMat.opacity = carState.isBoosting ? 0.9 : 0;
+        for (const f of scooterRig.nitroFlames) {
+          f.visible = carState.isBoosting;
+          f.scale.set(1, 1, flamePulse);
+        }
+      } else {
+        carRig.group.position.set(carState.x, carState.y, carState.z);
+        carRig.group.rotation.y = carState.yaw;
+        const targetRoll = -carState.steerAngle * Math.min(1, carState.speed / 22) * 0.065;
+        carRig.group.rotation.z += (targetRoll - carRig.group.rotation.z) * (1 - Math.exp(-10 * dt));
+        carRig.frontLeftPivot.rotation.y = carState.steerAngle;
+        carRig.frontRightPivot.rotation.y = carState.steerAngle;
+        for (let i = 0; i < carRig.wheelMeshes.length; i++) {
+          carRig.wheelMeshes[i].rotation.x = -carState.wheelSpin;
+        }
+        carRig.tailLightMat.emissiveIntensity = tailIntensity;
+        carRig.nitroFlameMat.opacity = carState.isBoosting ? 0.92 : 0;
+        for (const f of carRig.nitroFlames) {
+          f.visible = carState.isBoosting;
+          f.scale.set(1, 1, flamePulse);
+        }
+      }
+
+      // Camera choreography (exponentially damped + dynamic speed/nitro FOV)
       const fx = -Math.sin(carState.yaw);
       const fz = -Math.cos(carState.yaw);
 
       if (activePhase === 'title') {
-        const radius = 15.5;
+        const radius = 17.5;
+        const camX = carState.x + Math.cos(tourAngle) * radius;
+        const camZ = carState.z + Math.sin(tourAngle) * radius;
+        // Compute screen-left offset so the hero sports car frames right of the title buttons
+        const viewDx = carState.x - camX;
+        const viewDz = carState.z - camZ;
+        const viewLen = Math.hypot(viewDx, viewDz) || 1;
+        const leftX = viewDz / viewLen;
+        const leftZ = -viewDx / viewLen;
         _camTargetPos.set(
-          carState.x + Math.cos(tourAngle) * radius,
-          carState.y + 4.8 + Math.sin(tourAngle * 0.65) * 1.1,
-          carState.z + Math.sin(tourAngle) * radius
+          camX,
+          carState.y + 5.2 + Math.sin(tourAngle * 0.65) * 1.1,
+          camZ
         );
-        _camLookTarget.set(carState.x + fx * 6, carState.y + 3.4, carState.z + fz * 6);
+        _camLookTarget.set(
+          carState.x + leftX * 4.2 + fx * 3.5,
+          carState.y + 2.8,
+          carState.z + leftZ * 4.2 + fz * 3.5
+        );
         const damp = 1 - Math.exp(-4.5 * dt);
         camera.position.lerp(_camTargetPos, damp);
         camera.lookAt(_camLookTarget);
@@ -469,11 +666,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         camera.updateProjectionMatrix();
       } else {
         const mode = cameraModeRef.current;
-        const speedRatio = Math.min(1, carState.speed / 44);
+        const speedRatio = Math.min(1.25, carState.speed / 44);
+        const boostFovBonus = carState.isBoosting ? 4.5 : 0;
 
         if (mode === 'chase') {
-          const dist = 10.6 + speedRatio * 2.2;
-          const height = 4.6 + speedRatio * 0.6;
+          const dist = (isScooter ? 7.8 : 10.6) + speedRatio * 2.1 + (carState.isBoosting ? 1.1 : 0);
+          const height = (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
           _camTargetPos.set(
             carState.x - fx * dist,
             carState.y + height,
@@ -487,8 +685,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const posDamp = 1 - Math.exp(-9.0 * dt);
           camera.position.lerp(_camTargetPos, posDamp);
           camera.lookAt(_camLookTarget);
-          const targetFov = 60 + speedRatio * 14;
-          camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.5 * dt));
+          const targetFov = Math.min(76, 60 + speedRatio * 14 + boostFovBonus);
+          camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.8 * dt));
           camera.updateProjectionMatrix();
         } else if (mode === 'topdown') {
           const topHeight = 52 + speedRatio * 16;
@@ -503,11 +701,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           camera.fov += (54 - camera.fov) * (1 - Math.exp(-6 * dt));
           camera.updateProjectionMatrix();
         } else {
-          // Hood / bumper cam
+          // Hood / handlebar cam
+          const fwdOff = isScooter ? 0.35 : 0.65;
+          const camH = isScooter ? 1.72 : 1.62;
           _camTargetPos.set(
-            carState.x + fx * 0.65,
-            carState.y + 1.62,
-            carState.z + fz * 0.65
+            carState.x + fx * fwdOff,
+            carState.y + camH,
+            carState.z + fz * fwdOff
           );
           _camLookTarget.set(
             carState.x + fx * 28,
@@ -516,7 +716,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           );
           camera.position.copy(_camTargetPos);
           camera.lookAt(_camLookTarget);
-          const targetFov = 70 + speedRatio * 12;
+          const targetFov = Math.min(84, 70 + speedRatio * 11 + boostFovBonus);
           camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
           camera.updateProjectionMatrix();
         }
@@ -555,14 +755,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       window.clearTimeout(frameId);
       applyLightingCallbackRef.current = null;
       resizeObserver.disconnect();
+      window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearKeys);
       document.removeEventListener('visibilitychange', onVisibility);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
-      smokeGeo.dispose();
-      smokeMat.dispose();
+      sound.dispose();
+      soundRef.current = null;
+      aiTraffic.dispose();
+      fxGeo.dispose();
+      fxMat.dispose();
       carRig.dispose();
+      scooterRig.dispose();
       world.dispose();
       envTarget.dispose();
       renderer.dispose();
