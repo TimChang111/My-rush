@@ -1,0 +1,6 @@
+{
+  "name": "重慶狂飆 (Chongqing Rush)",
+  "description": "Cross-device 3D open-world arcade driving game built with Three.js and real road/building map data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

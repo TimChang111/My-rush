@@ -1,0 +1,1549 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  BRIDGE_DECK_Y,
+  CityMapData,
+  LightingMode,
+  NormalizedBuilding,
+  NormalizedRoad,
+} from './types';
+
+export interface LightingPresetConfig {
+  skyTop: number;
+  skyHorizon: number;
+  skyBottom: number;
+  fogColor: number;
+  fogDensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  sunColor: number;
+  sunIntensity: number;
+  sunPos: [number, number, number];
+  rimColor: number;
+  rimIntensity: number;
+  exposure: number;
+  groundColor: number;
+  roadColor: number;
+  buildingTint: number;
+  windowEmissiveIntensity: number;
+  headlightOpacity: number;
+  headlightIntensity: number;
+  mountainColor: number;
+  markingColor: number;
+}
+
+export const LIGHTING_PRESETS: Record<LightingMode, LightingPresetConfig> = {
+  dusk: {
+    skyTop: 0x1b2447,
+    skyHorizon: 0xf09367,
+    skyBottom: 0x3b2a36,
+    fogColor: 0x7c5762,
+    fogDensity: 0.00068,
+    hemiSky: 0x95afe0,
+    hemiGround: 0x2c2226,
+    hemiIntensity: 0.85,
+    sunColor: 0xffb87d,
+    sunIntensity: 2.45,
+    sunPos: [420, 195, -340],
+    rimColor: 0x6ea0f5,
+    rimIntensity: 0.75,
+    exposure: 1.08,
+    groundColor: 0x3a3742,
+    roadColor: 0x242730,
+    buildingTint: 0xdbe2ee,
+    windowEmissiveIntensity: 0.68,
+    headlightOpacity: 0.28,
+    headlightIntensity: 1.8,
+    mountainColor: 0x3d3548,
+    markingColor: 0xf5cb76,
+  },
+  day: {
+    skyTop: 0x3a82d6,
+    skyHorizon: 0xdcebf7,
+    skyBottom: 0xc2d4e2,
+    fogColor: 0xd2e3f0,
+    fogDensity: 0.00048,
+    hemiSky: 0xcce4ff,
+    hemiGround: 0x5c5b55,
+    hemiIntensity: 1.25,
+    sunColor: 0xfff5de,
+    sunIntensity: 2.75,
+    sunPos: [380, 520, 260],
+    rimColor: 0x8ec5ff,
+    rimIntensity: 0.45,
+    exposure: 1.02,
+    groundColor: 0x848b92,
+    roadColor: 0x353a44,
+    buildingTint: 0xf4f7fb,
+    windowEmissiveIntensity: 0.05,
+    headlightOpacity: 0.0,
+    headlightIntensity: 0.0,
+    mountainColor: 0x8aa1b5,
+    markingColor: 0xfaf5e6,
+  },
+  night: {
+    skyTop: 0x050711,
+    skyHorizon: 0x1a2042,
+    skyBottom: 0x070914,
+    fogColor: 0x0f1328,
+    fogDensity: 0.00084,
+    hemiSky: 0x3b529c,
+    hemiGround: 0x0e0f18,
+    hemiIntensity: 0.62,
+    sunColor: 0x99b8ff,
+    sunIntensity: 1.15,
+    sunPos: [-280, 320, -240],
+    rimColor: 0xff6e4a,
+    rimIntensity: 0.65,
+    exposure: 1.18,
+    groundColor: 0x181c28,
+    roadColor: 0x161922,
+    buildingTint: 0x9fb0d4,
+    windowEmissiveIntensity: 1.32,
+    headlightOpacity: 0.42,
+    headlightIntensity: 3.4,
+    mountainColor: 0x101426,
+    markingColor: 0xffbf59,
+  },
+};
+
+export interface TrafficSignalRig {
+  group: THREE.Group;
+  redMesh: THREE.InstancedMesh;
+  yellowMesh: THREE.InstancedMesh;
+  greenMesh: THREE.InstancedMesh;
+  count: number;
+  phases: Float32Array;
+  update: (elapsedTime: number) => void;
+}
+
+export interface WorldHandles {
+  root: THREE.Group;
+  skyMesh: THREE.Mesh;
+  skyUniforms: {
+    uTopColor: { value: THREE.Color };
+    uHorizonColor: { value: THREE.Color };
+    uBottomColor: { value: THREE.Color };
+  };
+  hemiLight: THREE.HemisphereLight;
+  sunLight: THREE.DirectionalLight;
+  rimLight: THREE.DirectionalLight;
+  groundMat: THREE.MeshStandardMaterial;
+  roadMat: THREE.MeshStandardMaterial;
+  buildingWallMat: THREE.MeshStandardMaterial;
+  buildingRoofMat: THREE.MeshStandardMaterial;
+  mountainMat: THREE.MeshStandardMaterial;
+  markingMat: THREE.MeshBasicMaterial;
+  signals: TrafficSignalRig | null;
+  applyLighting: (mode: LightingMode, scene: THREE.Scene, renderer: THREE.WebGLRenderer) => void;
+  dispose: () => void;
+}
+
+export interface CarRig {
+  group: THREE.Group;
+  frontLeftPivot: THREE.Group;
+  frontRightPivot: THREE.Group;
+  wheelMeshes: THREE.Object3D[];
+  tailLightMat: THREE.MeshStandardMaterial;
+  headlightBeamMat: THREE.MeshBasicMaterial;
+  headlightLampMat: THREE.MeshStandardMaterial;
+  headlightSpot: THREE.PointLight;
+  contactShadow: THREE.Mesh;
+  dispose: () => void;
+}
+
+/**
+ * Ensures geometry is non-indexed and contains strictly position, normal, uv
+ * (and optional color) so mergeGeometries never fails across mixed inputs.
+ */
+function normalizeGeo(
+  raw: THREE.BufferGeometry,
+  withColor = false,
+  fillColor?: THREE.Color
+): THREE.BufferGeometry {
+  const g = raw.index ? raw.toNonIndexed() : raw.clone();
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  const posCount = g.attributes.position.count;
+  if (!g.attributes.uv) {
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+  }
+  for (const key of Object.keys(g.attributes)) {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv' && key !== 'color') {
+      g.deleteAttribute(key);
+    }
+  }
+  if (withColor) {
+    if (!g.attributes.color) {
+      const cols = new Float32Array(posCount * 3);
+      const r = fillColor ? fillColor.r : 1;
+      const gr = fillColor ? fillColor.g : 1;
+      const b = fillColor ? fillColor.b : 1;
+      for (let i = 0; i < posCount; i++) {
+        cols[i * 3] = r;
+        cols[i * 3 + 1] = gr;
+        cols[i * 3 + 2] = b;
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    }
+  } else if (g.attributes.color) {
+    g.deleteAttribute('color');
+  }
+  g.clearGroups();
+  return g;
+}
+
+function safeMerge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
+  if (geos.length === 0) return null;
+  if (geos.length === 1) return geos[0];
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  return merged;
+}
+
+/**
+ * Procedural Chongqing glass curtain-wall facade & night/dusk emissive window texture.
+ */
+function createBuildingFacadeTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const cCtx = colorCanvas.getContext('2d')!;
+
+  const emCanvas = document.createElement('canvas');
+  emCanvas.width = size;
+  emCanvas.height = size;
+  const eCtx = emCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rCtx = roughCanvas.getContext('2d')!;
+
+  // Base mullion concrete/steel frame
+  cCtx.fillStyle = '#252a34';
+  cCtx.fillRect(0, 0, size, size);
+
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, size, size);
+
+  // Rough frame (matte steel/concrete)
+  rCtx.fillStyle = '#dcdcdc';
+  rCtx.fillRect(0, 0, size, size);
+
+  const cols = 12;
+  const rows = 18;
+  const cw = size / cols;
+  const rh = size / rows;
+
+  // Deterministic pseudo-random for crisp repeatable skyscraper window lights
+  let seed = 918273;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  for (let row = 0; row < rows; row++) {
+    // Sleek architectural spandrel band between floors
+    cCtx.fillStyle = '#1f242e';
+    cCtx.fillRect(0, row * rh, size, 5);
+    rCtx.fillStyle = '#c8c8c8';
+    rCtx.fillRect(0, row * rh, size, 5);
+
+    const floorBias = rnd() < 0.26 ? 0.52 : 0.16;
+    for (let col = 0; col < cols; col++) {
+      const px = col * cw + 4;
+      const py = row * rh + 6;
+      const pw = cw - 8;
+      const ph = rh - 8;
+
+      // Glass panel base tint
+      const v = Math.floor(62 + rnd() * 28);
+      const b = Math.floor(v + 18 + rnd() * 14);
+      cCtx.fillStyle = `rgb(${v - 8}, ${v + 4}, ${b})`;
+      cCtx.fillRect(px, py, pw, ph);
+
+      // Glossy glass roughness
+      rCtx.fillStyle = '#2a2a2a';
+      rCtx.fillRect(px, py, pw, ph);
+
+      // Lit window mask (Chongqing warm amber/gold + crisp office white/cyan mix)
+      if (rnd() < floorBias) {
+        const huePick = rnd();
+        if (huePick < 0.68) {
+          const lum = 0.62 + rnd() * 0.34;
+          eCtx.fillStyle = `rgb(${Math.round(255 * lum)}, ${Math.round(190 * lum)}, ${Math.round(108 * lum)})`;
+        } else if (huePick < 0.92) {
+          const lum = 0.58 + rnd() * 0.28;
+          eCtx.fillStyle = `rgb(${Math.round(186 * lum)}, ${Math.round(218 * lum)}, ${Math.round(255 * lum)})`;
+        } else {
+          eCtx.fillStyle = rnd() < 0.5 ? '#ff7d52' : '#4ce0ff';
+        }
+        eCtx.fillRect(px + 1, py + 1, pw - 2, ph - 2);
+      }
+    }
+  }
+
+  // Subtle horizontal neon trim line along top of texture tile for skyline rhythm
+  eCtx.fillStyle = 'rgba(255, 175, 92, 0.28)';
+  eCtx.fillRect(0, 0, size, 3);
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = maxAniso;
+
+  const emissiveMap = new THREE.CanvasTexture(emCanvas);
+  emissiveMap.wrapS = THREE.RepeatWrapping;
+  emissiveMap.wrapT = THREE.RepeatWrapping;
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.anisotropy = maxAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAniso;
+
+  return { map, emissiveMap, roughnessMap };
+}
+
+/**
+ * Procedural asphalt grain bump/color texture so roads feel tactile instead of flat plastic.
+ */
+function createAsphaltTexture(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  const b = document.createElement('canvas');
+  b.width = size;
+  b.height = size;
+  const bCtx = b.getContext('2d')!;
+
+  ctx.fillStyle = '#333742';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  let s = 42019;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.floor(rnd() * size);
+    const y = Math.floor(rnd() * size);
+    const v = 42 + Math.floor(rnd() * 24);
+    ctx.fillStyle = `rgb(${v},${v + 2},${v + 7})`;
+    ctx.fillRect(x, y, 2, 2);
+
+    const bv = 95 + Math.floor(rnd() * 70);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(x, y, 2, 2);
+  }
+
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(1, 1);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = maxAniso;
+
+  const bumpMap = new THREE.CanvasTexture(b);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAniso;
+
+  return { map, bumpMap };
+}
+
+function createGroundGridTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#9aa0aa';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle concrete paving grid so empty city blocks read with real ground scale
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= 4; i++) {
+    const p = (i * size) / 4;
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(220, 220);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+function createHeadlightBeamTexture(): THREE.CanvasTexture {
+  const w = 128;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  ctx.clearRect(0, 0, w, h);
+  // Soft forward cone gradient fading cleanly to zero alpha at sides & far end
+  const grad = ctx.createRadialGradient(w * 0.5, h * 0.96, 4, w * 0.5, h * 0.55, h * 0.62);
+  grad.addColorStop(0.0, 'rgba(255, 240, 200, 0.95)');
+  grad.addColorStop(0.32, 'rgba(255, 232, 185, 0.42)');
+  grad.addColorStop(0.68, 'rgba(255, 224, 170, 0.12)');
+  grad.addColorStop(1.0, 'rgba(255, 224, 170, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Taper edges with subtle triangular mask
+  ctx.globalCompositeOperation = 'destination-in';
+  const sideGrad = ctx.createLinearGradient(0, 0, w, 0);
+  sideGrad.addColorStop(0.0, 'rgba(0,0,0,0)');
+  sideGrad.addColorStop(0.28, 'rgba(0,0,0,1)');
+  sideGrad.addColorStop(0.72, 'rgba(0,0,0,1)');
+  sideGrad.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  const vertGrad = ctx.createLinearGradient(0, 0, 0, h);
+  vertGrad.addColorStop(0.0, 'rgba(0,0,0,0)');
+  vertGrad.addColorStop(0.55, 'rgba(0,0,0,0.85)');
+  vertGrad.addColorStop(1.0, 'rgba(0,0,0,1)');
+  ctx.fillStyle = vertGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(
+    size / 2,
+    size / 2,
+    size * 0.08,
+    size / 2,
+    size / 2,
+    size * 0.48
+  );
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.36)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Helper to push a horizontal quad (counter-clockwise facing +Y) into raw arrays.
+ */
+function pushQuad(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number
+) {
+  // Normal via (b - a) x (c - a)
+  const ux = bx - ax, uy = by - ay, uz = bz - az;
+  const vx = cx - ax, vy = cy - ay, vz = cz - az;
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  nx /= len;
+  ny /= len;
+  nz /= len;
+
+  // Triangle 1: a, b, c
+  pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  uv.push(u0, v0, u1, v0, u1, v1);
+
+  // Triangle 2: a, c, d
+  pos.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+  norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  uv.push(u0, v0, u1, v1, u0, v1);
+}
+
+function pushDisc(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+  segments = 8
+) {
+  for (let i = 0; i < segments; i++) {
+    const a0 = (i / segments) * Math.PI * 2;
+    const a1 = ((i + 1) / segments) * Math.PI * 2;
+    const x0 = cx + Math.cos(a0) * radius;
+    const z0 = cz + Math.sin(a0) * radius;
+    const x1 = cx + Math.cos(a1) * radius;
+    const z1 = cz + Math.sin(a1) * radius;
+    pos.push(cx, cy, cz, x1, cy, z1, x0, cy, z0);
+    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    uv.push(
+      0.5, 0.5,
+      0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
+      0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5
+    );
+  }
+}
+
+function pushBox(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  rotY: number
+) {
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const hx = sx * 0.5;
+  const hy = sy * 0.5;
+  const hz = sz * 0.5;
+  const xf = (lx: number, ly: number, lz: number): [number, number, number] => [
+    cx + lx * cos + lz * sin,
+    cy + ly,
+    cz - lx * sin + lz * cos,
+  ];
+  // 8 corners
+  const p0 = xf(-hx, -hy, -hz);
+  const p1 = xf(hx, -hy, -hz);
+  const p2 = xf(hx, -hy, hz);
+  const p3 = xf(-hx, -hy, hz);
+  const p4 = xf(-hx, hy, -hz);
+  const p5 = xf(hx, hy, -hz);
+  const p6 = xf(hx, hy, hz);
+  const p7 = xf(-hx, hy, hz);
+
+  // Top (+Y)
+  pushQuad(pos, norm, uv, ...p7, ...p6, ...p5, ...p4, 0, 0, 1, 1);
+  // Front (+Z)
+  pushQuad(pos, norm, uv, ...p3, ...p2, ...p6, ...p7, 0, 0, 1, 1);
+  // Back (-Z)
+  pushQuad(pos, norm, uv, ...p1, ...p0, ...p4, ...p5, 0, 0, 1, 1);
+  // Right (+X)
+  pushQuad(pos, norm, uv, ...p2, ...p1, ...p5, ...p6, 0, 0, 1, 1);
+  // Left (-X)
+  pushQuad(pos, norm, uv, ...p0, ...p3, ...p7, ...p4, 0, 0, 1, 1);
+}
+
+function buildRoadGeometries(roads: NormalizedRoad[]): {
+  roadGeo: THREE.BufferGeometry | null;
+  markingGeo: THREE.BufferGeometry | null;
+  bridgeTrimGeo: THREE.BufferGeometry | null;
+} {
+  const rPos: number[] = [];
+  const rNorm: number[] = [];
+  const rUv: number[] = [];
+
+  const mPos: number[] = [];
+  const mNorm: number[] = [];
+  const mUv: number[] = [];
+
+  const bPos: number[] = [];
+  const bNorm: number[] = [];
+  const bUv: number[] = [];
+
+  for (const road of roads) {
+    const hw = road.width * 0.5;
+    const y = road.yOffset;
+    const hasDash = road.priority >= 3; // motorway, trunk, primary, secondary
+
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+
+      const ux = dx / len;
+      const uz = dz / len;
+      // Left perpendicular vector in XZ (+Y up): (-uz, ux)
+      const px = -uz * hw;
+      const pz = ux * hw;
+
+      const vScale = len / 18;
+      // Top asphalt quad facing +Y
+      pushQuad(
+        rPos, rNorm, rUv,
+        ax - px, y, az - pz,
+        ax + px, y, az + pz,
+        bx + px, y, bz + pz,
+        bx - px, y, bz - pz,
+        0, 0, 1, vScale
+      );
+
+      // Intersection round caps so bends look seamless
+      pushDisc(rPos, rNorm, rUv, ax, y, az, hw, 8);
+      if (i === road.p.length - 2) {
+        pushDisc(rPos, rNorm, rUv, bx, y, bz, hw, 8);
+      }
+
+      // Dashed center markings on main roads
+      if (hasDash && len >= 6) {
+        const dashLen = 4.6;
+        const gapLen = 5.4;
+        const step = dashLen + gapLen;
+        const mh = 0.16;
+        const my = y + 0.06;
+        const mpx = -uz * mh;
+        const mpz = ux * mh;
+        for (let d = 2.0; d + dashLen * 0.4 < len - 1.5; d += step) {
+          const dEnd = Math.min(len - 1.0, d + dashLen);
+          const sx = ax + ux * d;
+          const sz = az + uz * d;
+          const ex = ax + ux * dEnd;
+          const ez = az + uz * dEnd;
+          pushQuad(
+            mPos, mNorm, mUv,
+            sx - mpx, my, sz - mpz,
+            sx + mpx, my, sz + mpz,
+            ex + mpx, my, ez + mpz,
+            ex - mpx, my, ez - mpz,
+            0, 0, 1, 1
+          );
+        }
+      }
+
+      // Bridge slab underside, side guardrails, and support piers
+      if (road.isBridge) {
+        const slabThick = 0.8;
+        const railH = 1.05;
+        const railW = 0.42;
+        const yaw = Math.atan2(ux, uz);
+        const midX = (ax + bx) * 0.5;
+        const midZ = (az + bz) * 0.5;
+        // Left & right guardrails
+        const rOff = hw + railW * 0.35;
+        pushBox(
+          bPos, bNorm, bUv,
+          midX - uz * rOff, y + railH * 0.5 - 0.1, midZ + ux * rOff,
+          railW, railH, len, yaw
+        );
+        pushBox(
+          bPos, bNorm, bUv,
+          midX + uz * rOff, y + railH * 0.5 - 0.1, midZ - ux * rOff,
+          railW, railH, len, yaw
+        );
+        // Deck girder apron
+        pushBox(
+          bPos, bNorm, bUv,
+          midX, y - slabThick * 0.5 - 0.02, midZ,
+          road.width + 0.6, slabThick, len, yaw
+        );
+        // Support piers every ~65m
+        const pierCount = Math.max(1, Math.floor(len / 65));
+        for (let pi = 0; pi <= pierCount; pi++) {
+          const t = pierCount === 0 ? 0.5 : pi / pierCount;
+          if (pi === 0 && i > 0) continue;
+          const ppx = ax + dx * t;
+          const ppz = az + dz * t;
+          pushBox(
+            bPos, bNorm, bUv,
+            ppx, (y - slabThick) * 0.5, ppz,
+            Math.max(1.8, road.width * 0.34), Math.max(0.5, y - slabThick), 2.4, yaw
+          );
+        }
+      }
+    }
+  }
+
+  const makeGeo = (pos: number[], norm: number[], uv: number[]) => {
+    if (pos.length === 0) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    return g;
+  };
+
+  return {
+    roadGeo: makeGeo(rPos, rNorm, rUv),
+    markingGeo: makeGeo(mPos, mNorm, mUv),
+    bridgeTrimGeo: makeGeo(bPos, bNorm, bUv),
+  };
+}
+
+/**
+ * Builds merged skyscraper wall & roof geometries using exact coordinate alignment:
+ * Shape uses (x, -z) and geometry rotates -PI/2 around X so extrusion goes +Y
+ * and aligns 100% with road coordinates (x, 0, z) with zero N/S mirroring.
+ */
+function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
+  wallsGeo: THREE.BufferGeometry | null;
+  roofsGeo: THREE.BufferGeometry | null;
+} {
+  const wallGeos: THREE.BufferGeometry[] = [];
+  const roofGeos: THREE.BufferGeometry[] = [];
+
+  // Curated subtle architectural glass/stone palette for Chongqing skyline
+  const palette = [
+    new THREE.Color(0xcdd5e0),
+    new THREE.Color(0xb8c6d8),
+    new THREE.Color(0xd8cfc6),
+    new THREE.Color(0xaab8c9),
+    new THREE.Color(0xd1c5d6),
+    new THREE.Color(0xbec9d2),
+  ];
+
+  const roofColor = new THREE.Color(0x3a3f4a);
+
+  for (let idx = 0; idx < buildings.length; idx++) {
+    const b = buildings[idx];
+    if (b.p.length < 3) continue;
+
+    const shape = new THREE.Shape();
+    shape.moveTo(b.p[0][0], -b.p[0][1]);
+    for (let i = 1; i < b.p.length; i++) {
+      shape.lineTo(b.p[i][0], -b.p[i][1]);
+    }
+    shape.closePath();
+
+    const extruded = new THREE.ExtrudeGeometry(shape, {
+      depth: b.height,
+      bevelEnabled: false,
+      steps: 1,
+    });
+
+    // Align ExtrudeGeometry: (x, -z, extrudeY) -> rotateX(-PI/2) -> (x, extrudeY, z)
+    extruded.rotateX(-Math.PI / 2);
+
+    const nonIdx = extruded.index ? extruded.toNonIndexed() : extruded;
+    const pos = nonIdx.attributes.position as THREE.BufferAttribute;
+    const norm = nonIdx.attributes.normal as THREE.BufferAttribute;
+    const uv = nonIdx.attributes.uv as THREE.BufferAttribute;
+
+    const tint = palette[Math.floor(Math.abs(b.cx * 7 + b.cz * 13 + idx)) % palette.length];
+    const wPos: number[] = [];
+    const wNorm: number[] = [];
+    const wUv: number[] = [];
+    const wCol: number[] = [];
+
+    const rPos: number[] = [];
+    const rNorm: number[] = [];
+    const rUv: number[] = [];
+    const rCol: number[] = [];
+
+    for (let i = 0; i < pos.count; i += 3) {
+      const ny = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
+      const py = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+
+      if (ny > 0.72 && py > b.height * 0.5) {
+        // Roof cap
+        for (let k = 0; k < 3; k++) {
+          const vi = i + k;
+          rPos.push(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
+          rNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
+          rUv.push(uv.getX(vi) * 0.05, uv.getY(vi) * 0.05);
+          rCol.push(roofColor.r, roofColor.g, roofColor.b);
+        }
+      } else if (ny < -0.72) {
+        // Skip bottom unseen face (y=0) to save GPU vertices
+        continue;
+      } else {
+        // Vertical facade wall: world-space UV mapping so windows stay uniform
+        const nx = Math.abs(norm.getX(i));
+        for (let k = 0; k < 3; k++) {
+          const vi = i + k;
+          const vx = pos.getX(vi);
+          const vy = pos.getY(vi);
+          const vz = pos.getZ(vi);
+          wPos.push(vx, vy, vz);
+          wNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
+          const uCoord = (nx > 0.5 ? vz : vx) / 48;
+          const vCoord = vy / 62;
+          wUv.push(uCoord, vCoord);
+          wCol.push(tint.r, tint.g, tint.b);
+        }
+      }
+    }
+
+    if (wPos.length > 0) {
+      const wg = new THREE.BufferGeometry();
+      wg.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+      wg.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
+      wg.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
+      wg.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
+      wallGeos.push(wg);
+    }
+
+    if (rPos.length > 0) {
+      const rg = new THREE.BufferGeometry();
+      rg.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
+      rg.setAttribute('normal', new THREE.Float32BufferAttribute(rNorm, 3));
+      rg.setAttribute('uv', new THREE.Float32BufferAttribute(rUv, 2));
+      rg.setAttribute('color', new THREE.Float32BufferAttribute(rCol, 3));
+      roofGeos.push(rg);
+
+      // Subtle architectural rooftop penthouse/spire accent on tall towers
+      if (b.height > 75) {
+        const capW = Math.min(18, Math.max(5, (b.maxX - b.minX) * 0.34));
+        const capD = Math.min(18, Math.max(5, (b.maxZ - b.minZ) * 0.34));
+        const capH = 4 + (idx % 5) * 1.4;
+        const capBox = new THREE.BoxGeometry(capW, capH, capD);
+        capBox.translate(b.cx, b.height + capH * 0.5, b.cz);
+        roofGeos.push(normalizeGeo(capBox, true, roofColor));
+        capBox.dispose();
+      }
+    }
+
+    extruded.dispose();
+    if (nonIdx !== extruded) nonIdx.dispose();
+  }
+
+  return {
+    wallsGeo: safeMerge(wallGeos),
+    roofsGeo: safeMerge(roofGeos),
+  };
+}
+
+/**
+ * Instanced traffic light poles with cycling Red / Yellow / Green emissive lamps.
+ */
+function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | null {
+  if (signals.length === 0) return null;
+  const count = signals.length;
+  const group = new THREE.Group();
+
+  const poleGeo = new THREE.CylinderGeometry(0.14, 0.2, 6.4, 8);
+  poleGeo.translate(0, 3.2, 0);
+  const armGeo = new THREE.BoxGeometry(3.4, 0.16, 0.16);
+  armGeo.translate(-1.6, 6.1, 0);
+  const boxGeo = new THREE.BoxGeometry(0.62, 1.5, 0.42);
+  boxGeo.translate(-2.7, 5.85, 0);
+
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0x2c323c,
+    roughness: 0.48,
+    metalness: 0.68,
+  });
+
+  const poles = new THREE.InstancedMesh(poleGeo, metalMat, count);
+  const arms = new THREE.InstancedMesh(armGeo, metalMat, count);
+  const housings = new THREE.InstancedMesh(boxGeo, metalMat, count);
+
+  const lampGeo = new THREE.SphereGeometry(0.16, 10, 8);
+  const redMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const yellowMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const greenMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+  const redMesh = new THREE.InstancedMesh(lampGeo, redMat, count);
+  const yellowMesh = new THREE.InstancedMesh(lampGeo, yellowMat, count);
+  const greenMesh = new THREE.InstancedMesh(lampGeo, greenMat, count);
+
+  const dummy = new THREE.Object3D();
+  const phases = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const [x, z] = signals[i];
+    const yaw = (i % 4) * (Math.PI * 0.5);
+    dummy.position.set(x, 0, z);
+    dummy.rotation.set(0, yaw, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+
+    poles.setMatrixAt(i, dummy.matrix);
+    arms.setMatrixAt(i, dummy.matrix);
+    housings.setMatrixAt(i, dummy.matrix);
+
+    const placeLamp = (offsetY: number, mesh: THREE.InstancedMesh) => {
+      const lx = -2.7;
+      const lz = 0.22;
+      const wx = x + lx * Math.cos(yaw) + lz * Math.sin(yaw);
+      const wz = z - lx * Math.sin(yaw) + lz * Math.cos(yaw);
+      dummy.position.set(wx, offsetY, wz);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    };
+
+    placeLamp(6.28, redMesh);
+    placeLamp(5.85, yellowMesh);
+    placeLamp(5.42, greenMesh);
+
+    phases[i] = (i * 3.1) % 12;
+  }
+
+  for (const m of [poles, arms, housings, redMesh, yellowMesh, greenMesh]) {
+    m.instanceMatrix.needsUpdate = true;
+    m.computeBoundingSphere();
+    group.add(m);
+  }
+
+  const cRedOn = new THREE.Color(0xff3b30);
+  const cRedOff = new THREE.Color(0x3a1010);
+  const cYelOn = new THREE.Color(0xffc933);
+  const cYelOff = new THREE.Color(0x3a2d0a);
+  const cGrnOn = new THREE.Color(0x28e070);
+  const cGrnOff = new THREE.Color(0x0c381f);
+
+  const update = (elapsedTime: number) => {
+    for (let i = 0; i < count; i++) {
+      const t = (elapsedTime + phases[i]) % 12;
+      if (t < 5.0) {
+        redMesh.setColorAt(i, cRedOff);
+        yellowMesh.setColorAt(i, cYelOff);
+        greenMesh.setColorAt(i, cGrnOn);
+      } else if (t < 6.5) {
+        redMesh.setColorAt(i, cRedOff);
+        yellowMesh.setColorAt(i, cYelOn);
+        greenMesh.setColorAt(i, cGrnOff);
+      } else {
+        redMesh.setColorAt(i, cRedOn);
+        yellowMesh.setColorAt(i, cYelOff);
+        greenMesh.setColorAt(i, cGrnOff);
+      }
+    }
+    if (redMesh.instanceColor) redMesh.instanceColor.needsUpdate = true;
+    if (yellowMesh.instanceColor) yellowMesh.instanceColor.needsUpdate = true;
+    if (greenMesh.instanceColor) greenMesh.instanceColor.needsUpdate = true;
+  };
+
+  update(0);
+
+  return { group, redMesh, yellowMesh, greenMesh, count, phases, update };
+}
+
+/**
+ * Builds distant horizon mountain ridge ring strictly outside the playable city boundary
+ * so Chongqing's famous mountainous silhouette frames the skyline gracefully.
+ */
+function buildHorizonMountains(halfSize: number, mat: THREE.MeshStandardMaterial): THREE.Mesh {
+  const count = 28;
+  const geos: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    const dist = halfSize * (1.36 + (i % 3) * 0.16);
+    const radius = 260 + (i % 4) * 95;
+    const height = 160 + ((i * 53) % 190);
+    const cone = new THREE.ConeGeometry(radius, height, 6);
+    cone.translate(
+      Math.cos(a) * dist,
+      height * 0.42 - 12,
+      Math.sin(a) * dist
+    );
+    geos.push(normalizeGeo(cone, false));
+    cone.dispose();
+  }
+  const merged = safeMerge(geos)!;
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.receiveShadow = false;
+  mesh.castShadow = false;
+  return mesh;
+}
+
+function createSkyDome(): {
+  mesh: THREE.Mesh;
+  uniforms: WorldHandles['skyUniforms'];
+} {
+  const uniforms = {
+    uTopColor: { value: new THREE.Color(LIGHTING_PRESETS.dusk.skyTop) },
+    uHorizonColor: { value: new THREE.Color(LIGHTING_PRESETS.dusk.skyHorizon) },
+    uBottomColor: { value: new THREE.Color(LIGHTING_PRESETS.dusk.skyBottom) },
+  };
+  const skyGeo = new THREE.SphereGeometry(3600, 24, 16);
+  const skyMat = new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTopColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uBottomColor;
+      varying vec3 vWorldPos;
+      void main() {
+        float h = normalize(vWorldPos).y;
+        vec3 col = h >= 0.0
+          ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.42))
+          : mix(uHorizonColor, uBottomColor, pow(clamp(-h, 0.0, 1.0), 0.45));
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(skyGeo, skyMat);
+  mesh.frustumCulled = false;
+  return { mesh, uniforms };
+}
+
+export function buildCityWorld(
+  map: CityMapData,
+  renderer: THREE.WebGLRenderer,
+  initialMode: LightingMode
+): WorldHandles {
+  const root = new THREE.Group();
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  // Sky Dome
+  const sky = createSkyDome();
+  root.add(sky.mesh);
+  disposables.push(sky.mesh.geometry, sky.mesh.material as THREE.Material);
+
+  // Lights (warm/cool contrast, no expensive global shadows)
+  const hemiLight = new THREE.HemisphereLight(0x8ea4d2, 0x4b352d, 1.05);
+  root.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0xffb37a, 2.3);
+  sunLight.position.set(420, 210, -340);
+  sunLight.castShadow = false;
+  root.add(sunLight);
+
+  const rimLight = new THREE.DirectionalLight(0x6ea0f5, 0.65);
+  rimLight.position.set(-340, 140, 320);
+  rimLight.castShadow = false;
+  root.add(rimLight);
+
+  // Ground plane extending deep into fog horizon with subtle urban block paving
+  const groundSize = Math.max(8500, map.halfSize * 5.2);
+  const groundGeo = new THREE.PlaneGeometry(groundSize, groundSize);
+  groundGeo.rotateX(-Math.PI / 2);
+  const groundTex = createGroundGridTexture(maxAniso);
+  disposables.push(groundTex);
+  const groundMat = new THREE.MeshStandardMaterial({
+    color: LIGHTING_PRESETS[initialMode].groundColor,
+    map: groundTex,
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.1,
+  });
+  const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+  groundMesh.position.y = 0;
+  root.add(groundMesh);
+  disposables.push(groundGeo, groundMat);
+
+  // Subtle boundary curb ring around map playable halfSize
+  const borderGeo = new THREE.EdgesGeometry(
+    new THREE.BoxGeometry(map.halfSize * 2, 0.25, map.halfSize * 2)
+  );
+  const borderMat = new THREE.LineBasicMaterial({
+    color: 0xff9a5c,
+    transparent: true,
+    opacity: 0.32,
+  });
+  const borderLines = new THREE.LineSegments(borderGeo, borderMat);
+  borderLines.position.y = 0.2;
+  root.add(borderLines);
+  disposables.push(borderGeo, borderMat);
+
+  // Distant Chongqing mountains beyond playable perimeter
+  const mountainMat = new THREE.MeshStandardMaterial({
+    color: LIGHTING_PRESETS[initialMode].mountainColor,
+    roughness: 0.98,
+    metalness: 0.0,
+    envMapIntensity: 0.08,
+    flatShading: true,
+  });
+  const mountains = buildHorizonMountains(map.halfSize, mountainMat);
+  root.add(mountains);
+  disposables.push(mountains.geometry, mountainMat);
+
+  // Roads, dashed lane markings, and bridge guardrails/piers
+  const asphaltTex = createAsphaltTexture(maxAniso);
+  disposables.push(asphaltTex.map, asphaltTex.bumpMap);
+
+  const roadMat = new THREE.MeshStandardMaterial({
+    color: LIGHTING_PRESETS[initialMode].roadColor,
+    map: asphaltTex.map,
+    bumpMap: asphaltTex.bumpMap,
+    bumpScale: 0.12,
+    roughness: 0.88,
+    metalness: 0.05,
+    envMapIntensity: 0.16,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  disposables.push(roadMat);
+
+  const markingMat = new THREE.MeshBasicMaterial({
+    color: LIGHTING_PRESETS[initialMode].markingColor,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  disposables.push(markingMat);
+
+  const bridgeMat = new THREE.MeshStandardMaterial({
+    color: 0x676f7d,
+    roughness: 0.78,
+    metalness: 0.16,
+  });
+  disposables.push(bridgeMat);
+
+  const roadGeos = buildRoadGeometries(map.roads);
+  if (roadGeos.roadGeo) {
+    const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
+    root.add(roadMesh);
+    disposables.push(roadGeos.roadGeo);
+  }
+  if (roadGeos.markingGeo) {
+    const markingMesh = new THREE.Mesh(roadGeos.markingGeo, markingMat);
+    root.add(markingMesh);
+    disposables.push(roadGeos.markingGeo);
+  }
+  if (roadGeos.bridgeTrimGeo) {
+    const bridgeMesh = new THREE.Mesh(roadGeos.bridgeTrimGeo, bridgeMat);
+    root.add(bridgeMesh);
+    disposables.push(roadGeos.bridgeTrimGeo);
+  }
+
+  // Buildings (merged walls with facade glass texture + merged roofs)
+  const facadeTex = createBuildingFacadeTextures(maxAniso);
+  disposables.push(facadeTex.map, facadeTex.emissiveMap, facadeTex.roughnessMap);
+
+  const buildingWallMat = new THREE.MeshStandardMaterial({
+    color: LIGHTING_PRESETS[initialMode].buildingTint,
+    vertexColors: true,
+    map: facadeTex.map,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: facadeTex.emissiveMap,
+    emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity,
+    roughnessMap: facadeTex.roughnessMap,
+    roughness: 0.72,
+    metalness: 0.25,
+    envMapIntensity: 0.42,
+  });
+  const buildingRoofMat = new THREE.MeshStandardMaterial({
+    color: 0xc8cbd4,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0.04,
+    envMapIntensity: 0.15,
+  });
+  disposables.push(buildingWallMat, buildingRoofMat);
+
+  const bGeos = buildBuildingGeometries(map.buildings);
+  if (bGeos.wallsGeo) {
+    const wallsMesh = new THREE.Mesh(bGeos.wallsGeo, buildingWallMat);
+    root.add(wallsMesh);
+    disposables.push(bGeos.wallsGeo);
+  }
+  if (bGeos.roofsGeo) {
+    const roofsMesh = new THREE.Mesh(bGeos.roofsGeo, buildingRoofMat);
+    root.add(roofsMesh);
+    disposables.push(bGeos.roofsGeo);
+  }
+
+  // Traffic signals
+  const signalRig = buildTrafficSignals(map.signals);
+  if (signalRig) {
+    root.add(signalRig.group);
+  }
+
+  const applyLighting = (
+    mode: LightingMode,
+    scene: THREE.Scene,
+    r: THREE.WebGLRenderer
+  ) => {
+    const cfg = LIGHTING_PRESETS[mode];
+    sky.uniforms.uTopColor.value.setHex(cfg.skyTop);
+    sky.uniforms.uHorizonColor.value.setHex(cfg.skyHorizon);
+    sky.uniforms.uBottomColor.value.setHex(cfg.skyBottom);
+
+    scene.background = new THREE.Color(cfg.fogColor);
+    scene.fog = new THREE.FogExp2(cfg.fogColor, cfg.fogDensity);
+
+    hemiLight.color.setHex(cfg.hemiSky);
+    hemiLight.groundColor.setHex(cfg.hemiGround);
+    hemiLight.intensity = cfg.hemiIntensity;
+
+    sunLight.color.setHex(cfg.sunColor);
+    sunLight.intensity = cfg.sunIntensity;
+    sunLight.position.set(...cfg.sunPos);
+
+    rimLight.color.setHex(cfg.rimColor);
+    rimLight.intensity = cfg.rimIntensity;
+
+    groundMat.color.setHex(cfg.groundColor);
+    roadMat.color.setHex(cfg.roadColor);
+    buildingWallMat.color.setHex(cfg.buildingTint);
+    buildingWallMat.emissiveIntensity = cfg.windowEmissiveIntensity;
+    mountainMat.color.setHex(cfg.mountainColor);
+    markingMat.color.setHex(cfg.markingColor);
+
+    r.toneMappingExposure = cfg.exposure;
+  };
+
+  return {
+    root,
+    skyMesh: sky.mesh,
+    skyUniforms: sky.uniforms,
+    hemiLight,
+    sunLight,
+    rimLight,
+    groundMat,
+    roadMat,
+    buildingWallMat,
+    buildingRoofMat,
+    mountainMat,
+    markingMat,
+    signals: signalRig,
+    applyLighting,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+      if (signalRig) {
+        signalRig.group.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            m.geometry.dispose();
+            if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+            else m.material.dispose();
+          }
+        });
+      }
+    },
+  };
+}
+
+/**
+ * Builds a composite low-poly grand-tourer sports car facing -Z at yaw = 0,
+ * pivoted at bottom-center flush with the road deck.
+ */
+export function buildSportsCar(): CarRig {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const paintMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe8482d, // Vibrant Chongqing vermilion racing red
+    metalness: 0.72,
+    roughness: 0.24,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.1,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1e26,
+    metalness: 0.35,
+    roughness: 0.68,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x142030,
+    metalness: 0.18,
+    roughness: 0.08,
+    clearcoat: 1.0,
+  });
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xdce3ec,
+    metalness: 0.94,
+    roughness: 0.18,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({
+    color: 0x181a1f,
+    roughness: 0.9,
+    metalness: 0.04,
+  });
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: 0xfaf6ee,
+    roughness: 0.32,
+    metalness: 0.2,
+  });
+  const headlightLampMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: new THREE.Color(0xfff1cc),
+    emissiveIntensity: 2.2,
+    roughness: 0.1,
+  });
+  const tailLightMat = new THREE.MeshStandardMaterial({
+    color: 0xff2b20,
+    emissive: new THREE.Color(0xff2318),
+    emissiveIntensity: 0.85,
+    roughness: 0.15,
+  });
+  const headlightBeamTex = createHeadlightBeamTexture();
+  const headlightBeamMat = new THREE.MeshBasicMaterial({
+    map: headlightBeamTex,
+    color: 0xffe8b8,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  disposables.push(headlightBeamTex);
+
+  disposables.push(
+    paintMat,
+    trimMat,
+    glassMat,
+    chromeMat,
+    tireMat,
+    stripeMat,
+    headlightLampMat,
+    tailLightMat,
+    headlightBeamMat
+  );
+
+  // 1. Primary lower body chassis (sculpted extruded side profile)
+  const bodyShape = new THREE.Shape();
+  bodyShape.moveTo(-2.15, 0.32); // rear bottom
+  bodyShape.lineTo(2.15, 0.30);  // front splitter bottom
+  bodyShape.lineTo(2.22, 0.56);  // nose tip
+  bodyShape.lineTo(1.72, 0.78);  // hood slope
+  bodyShape.lineTo(0.85, 0.88);  // base of windshield
+  bodyShape.lineTo(-1.35, 0.92); // rear deck
+  bodyShape.lineTo(-2.18, 0.82); // rear tail edge
+  bodyShape.lineTo(-2.22, 0.44);
+  bodyShape.closePath();
+
+  const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+    depth: 1.72,
+    bevelEnabled: true,
+    bevelThickness: 0.11,
+    bevelSize: 0.08,
+    bevelSegments: 2,
+  });
+  // Center extrusion width around Z=0, then rotate +Y so nose (+X in shape) points to -Z
+  bodyGeo.translate(0, 0, -0.86);
+  bodyGeo.rotateY(Math.PI / 2);
+  const bodyMesh = new THREE.Mesh(bodyGeo, paintMat);
+  group.add(bodyMesh);
+  disposables.push(bodyGeo);
+
+  // 2. Cabin greenhouse canopy
+  const cabShape = new THREE.Shape();
+  cabShape.moveTo(-1.25, 0.86);
+  cabShape.lineTo(0.88, 0.84);
+  cabShape.lineTo(0.28, 1.32);
+  cabShape.lineTo(-0.78, 1.32);
+  cabShape.closePath();
+  const cabGeo = new THREE.ExtrudeGeometry(cabShape, {
+    depth: 1.44,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+  });
+  cabGeo.translate(0, 0, -0.72);
+  cabGeo.rotateY(Math.PI / 2);
+  const cabMesh = new THREE.Mesh(cabGeo, glassMat);
+  group.add(cabMesh);
+  disposables.push(cabGeo);
+
+  // 3. Roof cap + subtle racing stripe
+  const roofGeo = new THREE.BoxGeometry(1.36, 0.06, 0.96);
+  const roofMesh = new THREE.Mesh(roofGeo, paintMat);
+  roofMesh.position.set(0, 1.34, 0.25);
+  group.add(roofMesh);
+  disposables.push(roofGeo);
+
+  const stripeGeo = new THREE.BoxGeometry(0.18, 0.02, 1.2);
+  const hoodStripe = new THREE.Mesh(stripeGeo, stripeMat);
+  hoodStripe.position.set(0, 0.84, -1.35);
+  hoodStripe.rotation.x = 0.09;
+  group.add(hoodStripe);
+  disposables.push(stripeGeo);
+
+  // 4. Front splitter & rear diffuser
+  const splitterGeo = new THREE.BoxGeometry(1.98, 0.08, 0.36);
+  const splitter = new THREE.Mesh(splitterGeo, trimMat);
+  splitter.position.set(0, 0.28, -2.14);
+  group.add(splitter);
+  disposables.push(splitterGeo);
+
+  const diffGeo = new THREE.BoxGeometry(1.88, 0.16, 0.28);
+  const diffuser = new THREE.Mesh(diffGeo, trimMat);
+  diffuser.position.set(0, 0.32, 2.16);
+  group.add(diffuser);
+  disposables.push(diffGeo);
+
+  // 5. Rear GT Wing Spoiler + twin pylons
+  const wingGeo = new THREE.BoxGeometry(1.94, 0.07, 0.34);
+  const wing = new THREE.Mesh(wingGeo, trimMat);
+  wing.position.set(0, 1.22, 1.92);
+  wing.rotation.x = -0.1;
+  group.add(wing);
+
+  const pylonGeo = new THREE.BoxGeometry(0.08, 0.32, 0.2);
+  const leftPylon = new THREE.Mesh(pylonGeo, paintMat);
+  leftPylon.position.set(-0.58, 1.04, 1.9);
+  const rightPylon = new THREE.Mesh(pylonGeo, paintMat);
+  rightPylon.position.set(0.58, 1.04, 1.9);
+  group.add(leftPylon, rightPylon);
+  disposables.push(wingGeo, pylonGeo);
+
+  // 6. Side wing mirrors
+  const mirrorGeo = new THREE.BoxGeometry(0.24, 0.1, 0.16);
+  const lMir = new THREE.Mesh(mirrorGeo, paintMat);
+  lMir.position.set(-0.96, 0.96, -0.45);
+  const rMir = new THREE.Mesh(mirrorGeo, paintMat);
+  rMir.position.set(0.96, 0.96, -0.45);
+  group.add(lMir, rMir);
+  disposables.push(mirrorGeo);
+
+  // 7. Twin chrome exhaust tips
+  const exGeo = new THREE.CylinderGeometry(0.065, 0.075, 0.2, 10);
+  exGeo.rotateX(Math.PI / 2);
+  const exL = new THREE.Mesh(exGeo, chromeMat);
+  exL.position.set(-0.46, 0.34, 2.26);
+  const exR = new THREE.Mesh(exGeo, chromeMat);
+  exR.position.set(0.46, 0.34, 2.26);
+  group.add(exL, exR);
+  disposables.push(exGeo);
+
+  // 8. Twin LED headlights + light cones
+  const lampGeo = new THREE.BoxGeometry(0.46, 0.1, 0.12);
+  const hlL = new THREE.Mesh(lampGeo, headlightLampMat);
+  hlL.position.set(-0.62, 0.63, -2.23);
+  const hlR = new THREE.Mesh(lampGeo, headlightLampMat);
+  hlR.position.set(0.62, 0.63, -2.23);
+  group.add(hlL, hlR);
+
+  const beamGeo = new THREE.PlaneGeometry(3.4, 15.5);
+  beamGeo.rotateX(-Math.PI / 2);
+  const beamL = new THREE.Mesh(beamGeo, headlightBeamMat);
+  beamL.position.set(-0.68, 0.09, -9.9);
+  const beamR = new THREE.Mesh(beamGeo, headlightBeamMat);
+  beamR.position.set(0.68, 0.09, -9.9);
+  group.add(beamL, beamR);
+  disposables.push(lampGeo, beamGeo);
+
+  // Small local warm headlight glow ahead of nose
+  const headlightSpot = new THREE.PointLight(0xffeac0, 1.4, 28, 1.5);
+  headlightSpot.position.set(0, 1.1, -4.6);
+  group.add(headlightSpot);
+
+  // 9. Rear continuous LED brake/tail light bar
+  const tailGeo = new THREE.BoxGeometry(1.78, 0.12, 0.1);
+  const tailBar = new THREE.Mesh(tailGeo, tailLightMat);
+  tailBar.position.set(0, 0.69, 2.23);
+  group.add(tailBar);
+  disposables.push(tailGeo);
+
+  // 10. Four wheels (front pair inside steering pivots)
+  const tireGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 16);
+  tireGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.3, 10);
+  rimGeo.rotateZ(Math.PI / 2);
+  const spokeGeo = new THREE.BoxGeometry(0.32, 0.06, 0.38);
+  disposables.push(tireGeo, rimGeo, spokeGeo);
+
+  const makeWheel = () => {
+    const wGroup = new THREE.Group();
+    const tire = new THREE.Mesh(tireGeo, tireMat);
+    const rim = new THREE.Mesh(rimGeo, chromeMat);
+    const s1 = new THREE.Mesh(spokeGeo, trimMat);
+    const s2 = new THREE.Mesh(spokeGeo, trimMat);
+    s2.rotation.x = Math.PI / 2;
+    wGroup.add(tire, rim, s1, s2);
+    return wGroup;
+  };
+
+  const frontLeftPivot = new THREE.Group();
+  frontLeftPivot.position.set(-0.98, 0.36, -1.36);
+  const flWheel = makeWheel();
+  frontLeftPivot.add(flWheel);
+
+  const frontRightPivot = new THREE.Group();
+  frontRightPivot.position.set(0.98, 0.36, -1.36);
+  const frWheel = makeWheel();
+  frontRightPivot.add(frWheel);
+
+  const rlWheel = makeWheel();
+  rlWheel.position.set(-0.98, 0.36, 1.32);
+  const rrWheel = makeWheel();
+  rrWheel.position.set(0.98, 0.36, 1.32);
+
+  group.add(frontLeftPivot, frontRightPivot, rlWheel, rrWheel);
+
+  // 11. Soft radial contact shadow grounded underneath the car
+  const shadowTex = createContactShadowTexture();
+  const shadowGeo = new THREE.PlaneGeometry(3.2, 5.4);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.72,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+  contactShadow.position.y = 0.04;
+  group.add(contactShadow);
+  disposables.push(shadowTex, shadowGeo, shadowMat);
+
+  return {
+    group,
+    frontLeftPivot,
+    frontRightPivot,
+    wheelMeshes: [flWheel, frWheel, rlWheel, rrWheel],
+    tailLightMat,
+    headlightBeamMat,
+    headlightLampMat,
+    headlightSpot,
+    contactShadow,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
