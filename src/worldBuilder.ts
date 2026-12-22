@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { buildChongqingV2Environment } from './chongqingV2';
 import {
   collectElevatedJointCaps,
   collectElevatedSegments,
@@ -8,12 +9,16 @@ import {
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
 } from './elevatedGeometry';
+import { createFacadeTextureLibrary } from './envTextures';
+import { pointInWater } from './geoHelpers';
 import {
+  BuildingCategory,
   CityMapData,
   getSignalLightState,
   LightingMode,
   NormalizedBuilding,
   NormalizedRoad,
+  WaterPolygon,
 } from './types';
 
 export {
@@ -95,7 +100,7 @@ export const LIGHTING_PRESETS: Record<LightingMode, LightingPresetConfig> = {
     windowEmissiveIntensity: 0.05,
     headlightOpacity: 0.0,
     headlightIntensity: 0.0,
-    mountainColor: 0x8aa1b5,
+    mountainColor: 0x7f9ab0,
     markingColor: 0xfaf5e6,
   },
   night: {
@@ -153,6 +158,7 @@ export interface WorldHandles {
   markingMat: THREE.MeshBasicMaterial;
   signals: TrafficSignalRig | null;
   applyLighting: (mode: LightingMode, scene: THREE.Scene, renderer: THREE.WebGLRenderer) => void;
+  updateEnvironment: (elapsed: number, playerX: number, playerZ: number) => void;
   dispose: () => void;
 }
 
@@ -234,118 +240,6 @@ function safeMerge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
   const merged = mergeGeometries(geos, false);
   for (const g of geos) g.dispose();
   return merged;
-}
-
-/**
- * Procedural Chongqing glass curtain-wall facade & night/dusk emissive window texture.
- */
-function createBuildingFacadeTextures(maxAniso: number): {
-  map: THREE.CanvasTexture;
-  emissiveMap: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-} {
-  const size = 512;
-  const colorCanvas = document.createElement('canvas');
-  colorCanvas.width = size;
-  colorCanvas.height = size;
-  const cCtx = colorCanvas.getContext('2d')!;
-
-  const emCanvas = document.createElement('canvas');
-  emCanvas.width = size;
-  emCanvas.height = size;
-  const eCtx = emCanvas.getContext('2d')!;
-
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d')!;
-
-  // Base mullion concrete/steel frame
-  cCtx.fillStyle = '#252a34';
-  cCtx.fillRect(0, 0, size, size);
-
-  eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, size, size);
-
-  // Rough frame (matte steel/concrete)
-  rCtx.fillStyle = '#dcdcdc';
-  rCtx.fillRect(0, 0, size, size);
-
-  const cols = 12;
-  const rows = 18;
-  const cw = size / cols;
-  const rh = size / rows;
-
-  // Deterministic pseudo-random for crisp repeatable skyscraper window lights
-  let seed = 918273;
-  const rnd = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-
-  for (let row = 0; row < rows; row++) {
-    // Sleek architectural spandrel band between floors
-    cCtx.fillStyle = '#1f242e';
-    cCtx.fillRect(0, row * rh, size, 5);
-    rCtx.fillStyle = '#c8c8c8';
-    rCtx.fillRect(0, row * rh, size, 5);
-
-    const floorBias = rnd() < 0.26 ? 0.52 : 0.16;
-    for (let col = 0; col < cols; col++) {
-      const px = col * cw + 4;
-      const py = row * rh + 6;
-      const pw = cw - 8;
-      const ph = rh - 8;
-
-      // Glass panel base tint
-      const v = Math.floor(62 + rnd() * 28);
-      const b = Math.floor(v + 18 + rnd() * 14);
-      cCtx.fillStyle = `rgb(${v - 8}, ${v + 4}, ${b})`;
-      cCtx.fillRect(px, py, pw, ph);
-
-      // Glossy glass roughness
-      rCtx.fillStyle = '#2a2a2a';
-      rCtx.fillRect(px, py, pw, ph);
-
-      // Lit window mask (Chongqing warm amber/gold + crisp office white/cyan mix)
-      if (rnd() < floorBias) {
-        const huePick = rnd();
-        if (huePick < 0.68) {
-          const lum = 0.62 + rnd() * 0.34;
-          eCtx.fillStyle = `rgb(${Math.round(255 * lum)}, ${Math.round(190 * lum)}, ${Math.round(108 * lum)})`;
-        } else if (huePick < 0.92) {
-          const lum = 0.58 + rnd() * 0.28;
-          eCtx.fillStyle = `rgb(${Math.round(186 * lum)}, ${Math.round(218 * lum)}, ${Math.round(255 * lum)})`;
-        } else {
-          eCtx.fillStyle = rnd() < 0.5 ? '#ff7d52' : '#4ce0ff';
-        }
-        eCtx.fillRect(px + 1, py + 1, pw - 2, ph - 2);
-      }
-    }
-  }
-
-  // Subtle horizontal neon trim line along top of texture tile for skyline rhythm
-  eCtx.fillStyle = 'rgba(255, 175, 92, 0.28)';
-  eCtx.fillRect(0, 0, size, 3);
-
-  const map = new THREE.CanvasTexture(colorCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = maxAniso;
-
-  const emissiveMap = new THREE.CanvasTexture(emCanvas);
-  emissiveMap.wrapS = THREE.RepeatWrapping;
-  emissiveMap.wrapT = THREE.RepeatWrapping;
-  emissiveMap.colorSpace = THREE.SRGBColorSpace;
-  emissiveMap.anisotropy = maxAniso;
-
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  roughnessMap.wrapS = THREE.RepeatWrapping;
-  roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.anisotropy = maxAniso;
-
-  return { map, emissiveMap, roughnessMap };
 }
 
 /**
@@ -666,7 +560,8 @@ function pushSlopedPrism(
 function buildRoadGeometries(
   roads: NormalizedRoad[],
   elevatedSegs: ElevatedSegmentInfo[],
-  jointCaps: DeckJointCap[]
+  jointCaps: DeckJointCap[],
+  waterPolys: WaterPolygon[]
 ): {
   roadGeo: THREE.BufferGeometry | null;
   markingGeo: THREE.BufferGeometry | null;
@@ -817,7 +712,7 @@ function buildRoadGeometries(
         }
 
         // Support piers only under elevated sections (> 0.65m above ground)
-        // and never poking up into another lower elevated deck
+        // Extend piers down to y = -2.5m when crossing Jialing / Yangtze rivers!
         if (road.isBridge) {
           const pierCount = Math.max(1, Math.floor(len / 65));
           for (let pi = 0; pi <= pierCount; pi++) {
@@ -831,10 +726,13 @@ function buildRoadGeometries(
             if (isPointInsideOtherElevatedDeck(ppx, pierTop * 0.5, ppz, roadIdx, elevatedSegs, 1.0, pierTop * 0.5 + 0.8)) {
               continue;
             }
+            const overRiver = waterPolys.length > 0 && pointInWater(ppx, ppz, waterPolys);
+            const pierBottom = overRiver ? -2.5 : 0;
+            const pierH = pierTop - pierBottom;
             pushBox(
               bPos, bNorm, bUv,
-              ppx, pierTop * 0.5, ppz,
-              Math.max(1.8, road.width * 0.34), pierTop, 2.4, yaw
+              ppx, pierBottom + pierH * 0.5, ppz,
+              Math.max(1.8, road.width * 0.34), pierH, 2.4, yaw
             );
           }
         }
@@ -867,27 +765,51 @@ function buildRoadGeometries(
   };
 }
 
-/**
- * Builds merged skyscraper wall & roof geometries using exact coordinate alignment:
- * Shape uses (x, -z) and geometry rotates -PI/2 around X so extrusion goes +Y
- * and aligns 100% with road coordinates (x, 0, z) with zero N/S mirroring.
- */
-function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
-  wallsGeo: THREE.BufferGeometry | null;
-  roofsGeo: THREE.BufferGeometry | null;
-} {
-  const wallGeos: THREE.BufferGeometry[] = [];
-  const roofGeos: THREE.BufferGeometry[] = [];
+type FacadeBucketKey = Exclude<BuildingCategory, 'hot'> | 'raffles' | 'theatre';
 
-  // Curated subtle architectural glass/stone palette for Chongqing skyline
-  const palette = [
-    new THREE.Color(0xcdd5e0),
-    new THREE.Color(0xb8c6d8),
-    new THREE.Color(0xd8cfc6),
-    new THREE.Color(0xaab8c9),
-    new THREE.Color(0xd1c5d6),
-    new THREE.Color(0xbec9d2),
-  ];
+interface RooftopPropCoord {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+}
+
+/**
+ * Builds merged skyscraper wall geometries grouped into 5 architectural categories
+ * plus dedicated Raffles City Chongqing (incl. floating 水晶连廊 skybridge) and Grand Theatre.
+ */
+function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
+  wallBuckets: Record<FacadeBucketKey, THREE.BufferGeometry | null>;
+  skybridgeGeo: THREE.BufferGeometry | null;
+  roofsGeo: THREE.BufferGeometry | null;
+  rooftopBoxes: RooftopPropCoord[];
+  beacons: Array<[number, number, number]>;
+} {
+  const bucketArrays: Record<FacadeBucketKey, THREE.BufferGeometry[]> = {
+    com: [],
+    ret: [],
+    res: [],
+    pub: [],
+    ind: [],
+    raffles: [],
+    theatre: [],
+  };
+  const roofGeos: THREE.BufferGeometry[] = [];
+  const skybridgeGeos: THREE.BufferGeometry[] = [];
+  const rooftopBoxes: RooftopPropCoord[] = [];
+  const beacons: Array<[number, number, number]> = [];
+
+  const palettes: Record<FacadeBucketKey, number[]> = {
+    com: [0xd4dfec, 0xc3d2e4, 0xd8d2c6, 0xb2c3d8],
+    ret: [0xf6efe6, 0xeae5df, 0xf2e4d8, 0xe2e8ee],
+    res: [0xe6dcd0, 0xdad5cd, 0xdfc4b2, 0xd1d6dc, 0xebe3d5],
+    pub: [0xded8ce, 0xcdd6de],
+    ind: [0xc0c4cc, 0xb4b8be, 0xc8c2ba],
+    raffles: [0xeef6ff],
+    theatre: [0xdaf8f2],
+  };
 
   const roofColor = new THREE.Color(0x3a3f4a);
 
@@ -901,6 +823,22 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
       shape.lineTo(b.p[i][0], -b.p[i][1]);
     }
     shape.closePath();
+
+    // Special floating crystal skybridge (水晶连廊) across Raffles City towers
+    if (b.isFloatingSkybridge) {
+      const bridgeDepth = 22;
+      const bridgeBaseY = Math.max(180, b.height - bridgeDepth);
+      const sbGeo = new THREE.ExtrudeGeometry(shape, {
+        depth: bridgeDepth,
+        bevelEnabled: false,
+        steps: 1,
+      });
+      sbGeo.rotateX(-Math.PI / 2);
+      sbGeo.translate(0, bridgeBaseY, 0);
+      skybridgeGeos.push(normalizeGeo(sbGeo, false));
+      sbGeo.dispose();
+      continue;
+    }
 
     const extruded = new THREE.ExtrudeGeometry(shape, {
       depth: b.height,
@@ -916,7 +854,17 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
     const norm = nonIdx.attributes.normal as THREE.BufferAttribute;
     const uv = nonIdx.attributes.uv as THREE.BufferAttribute;
 
-    const tint = palette[Math.floor(Math.abs(b.cx * 7 + b.cz * 13 + idx)) % palette.length];
+    let bucketKey: FacadeBucketKey;
+    if (b.isRafflesTower) bucketKey = 'raffles';
+    else if (b.isGrandTheatre) bucketKey = 'theatre';
+    else if (b.category === 'hot') bucketKey = 'com';
+    else bucketKey = b.category;
+
+    const pal = palettes[bucketKey];
+    const tint = new THREE.Color(
+      pal[Math.floor(Math.abs(b.cx * 7 + b.cz * 13 + idx)) % pal.length]
+    );
+
     const wPos: number[] = [];
     const wNorm: number[] = [];
     const wUv: number[] = [];
@@ -927,12 +875,14 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
     const rUv: number[] = [];
     const rCol: number[] = [];
 
+    const tileW = bucketKey === 'ret' ? 32 : bucketKey === 'res' ? 42 : 48;
+    const tileH = bucketKey === 'ret' ? 36 : bucketKey === 'res' ? 58 : 64;
+
     for (let i = 0; i < pos.count; i += 3) {
       const ny = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
       const py = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
 
       if (ny > 0.72 && py > b.height * 0.5) {
-        // Roof cap
         for (let k = 0; k < 3; k++) {
           const vi = i + k;
           rPos.push(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
@@ -941,10 +891,8 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
           rCol.push(roofColor.r, roofColor.g, roofColor.b);
         }
       } else if (ny < -0.72) {
-        // Skip bottom unseen face (y=0) to save GPU vertices
         continue;
       } else {
-        // Vertical facade wall: world-space UV mapping so windows stay uniform
         const nx = Math.abs(norm.getX(i));
         for (let k = 0; k < 3; k++) {
           const vi = i + k;
@@ -953,8 +901,12 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
           const vz = pos.getZ(vi);
           wPos.push(vx, vy, vz);
           wNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
-          const uCoord = (nx > 0.5 ? vz : vx) / 48;
-          const vCoord = vy / 62;
+          const uCoord = (nx > 0.5 ? vz : vx) / tileW;
+          // Anchor ground-floor retail shopfront & awnings cleanly at y=0
+          const vCoord =
+            bucketKey === 'ret'
+              ? Math.min(0.99, vy / Math.max(24, b.height > 36 ? 36 : b.height))
+              : vy / tileH;
           wUv.push(uCoord, vCoord);
           wCol.push(tint.r, tint.g, tint.b);
         }
@@ -967,7 +919,7 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
       wg.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
       wg.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
       wg.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
-      wallGeos.push(wg);
+      bucketArrays[bucketKey].push(wg);
     }
 
     if (rPos.length > 0) {
@@ -978,15 +930,22 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
       rg.setAttribute('color', new THREE.Float32BufferAttribute(rCol, 3));
       roofGeos.push(rg);
 
-      // Subtle architectural rooftop penthouse/spire accent on tall towers
-      if (b.height > 75) {
-        const capW = Math.min(18, Math.max(5, (b.maxX - b.minX) * 0.34));
-        const capD = Math.min(18, Math.max(5, (b.maxZ - b.minZ) * 0.34));
-        const capH = 4 + (idx % 5) * 1.4;
-        const capBox = new THREE.BoxGeometry(capW, capH, capD);
-        capBox.translate(b.cx, b.height + capH * 0.5, b.cz);
-        roofGeos.push(normalizeGeo(capBox, true, roofColor));
-        capBox.dispose();
+      // Rooftop mechanical parapet boxes & red aviation warning beacons (h > 25m)
+      if (b.height > 25 && !b.isGrandTheatre) {
+        const capW = Math.min(14, Math.max(3.6, (b.maxX - b.minX) * 0.28));
+        const capD = Math.min(14, Math.max(3.6, (b.maxZ - b.minZ) * 0.28));
+        const capH = b.height > 90 ? 5.5 + (idx % 4) * 1.4 : 2.6 + (idx % 3) * 0.8;
+        rooftopBoxes.push({
+          x: b.cx,
+          y: b.height + capH * 0.5,
+          z: b.cz,
+          sx: capW,
+          sy: capH,
+          sz: capD,
+        });
+        if (b.height > 32) {
+          beacons.push([b.cx, b.height + capH + 1.1, b.cz]);
+        }
       }
     }
 
@@ -995,8 +954,19 @@ function buildBuildingGeometries(buildings: NormalizedBuilding[]): {
   }
 
   return {
-    wallsGeo: safeMerge(wallGeos),
+    wallBuckets: {
+      com: safeMerge(bucketArrays.com),
+      ret: safeMerge(bucketArrays.ret),
+      res: safeMerge(bucketArrays.res),
+      pub: safeMerge(bucketArrays.pub),
+      ind: safeMerge(bucketArrays.ind),
+      raffles: safeMerge(bucketArrays.raffles),
+      theatre: safeMerge(bucketArrays.theatre),
+    },
+    skybridgeGeo: safeMerge(skybridgeGeos),
     roofsGeo: safeMerge(roofGeos),
+    rooftopBoxes,
+    beacons,
   };
 }
 
@@ -1202,21 +1172,22 @@ function buildBridgeReflectors(
  * so Chongqing's famous mountainous silhouette frames the skyline gracefully.
  */
 function buildHorizonMountains(halfSize: number, mat: THREE.MeshStandardMaterial): THREE.Mesh {
-  const count = 28;
+  const count = 24;
   const geos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < count; i++) {
     const a = (i / count) * Math.PI * 2;
-    const dist = halfSize * (1.36 + (i % 3) * 0.16);
-    const radius = 260 + (i % 4) * 95;
-    const height = 160 + ((i * 53) % 190);
-    const cone = new THREE.ConeGeometry(radius, height, 6);
-    cone.translate(
+    const dist = halfSize * (1.28 + (i % 3) * 0.18);
+    const radius = 380 + (i % 4) * 140;
+    const height = 145 + ((i * 53) % 155);
+    const hill = new THREE.ConeGeometry(radius, height, 10);
+    hill.scale(1.45, 0.85, 1.25);
+    hill.translate(
       Math.cos(a) * dist,
-      height * 0.42 - 12,
+      height * 0.34 - 18,
       Math.sin(a) * dist
     );
-    geos.push(normalizeGeo(cone, false));
-    cone.dispose();
+    geos.push(normalizeGeo(hill, false));
+    hill.dispose();
   }
   const merged = safeMerge(geos)!;
   const mesh = new THREE.Mesh(merged, mat);
@@ -1297,23 +1268,13 @@ export function buildCityWorld(
   rimLight.castShadow = false;
   root.add(rimLight);
 
-  // Ground plane extending deep into fog horizon with subtle urban block paving
-  const groundSize = Math.max(8500, map.halfSize * 5.2);
-  const groundGeo = new THREE.PlaneGeometry(groundSize, groundSize);
-  groundGeo.rotateX(-Math.PI / 2);
+  // Ground + Rivers + Embankments + Zones + Walkways + Trees + Streetlamps + Tunnels + Iconic Bridges + POIs
   const groundTex = createGroundGridTexture(maxAniso);
+  groundTex.repeat.set(1, 1);
   disposables.push(groundTex);
-  const groundMat = new THREE.MeshStandardMaterial({
-    color: LIGHTING_PRESETS[initialMode].groundColor,
-    map: groundTex,
-    roughness: 0.96,
-    metalness: 0.0,
-    envMapIntensity: 0.1,
-  });
-  const groundMesh = new THREE.Mesh(groundGeo, groundMat);
-  groundMesh.position.y = 0;
-  root.add(groundMesh);
-  disposables.push(groundGeo, groundMat);
+  const v2Env = buildChongqingV2Environment(map, maxAniso, initialMode, groundTex);
+  root.add(v2Env.group);
+  const groundMat = v2Env.groundMat;
 
   // Subtle boundary curb ring around map playable halfSize
   const borderGeo = new THREE.EdgesGeometry(
@@ -1322,14 +1283,14 @@ export function buildCityWorld(
   const borderMat = new THREE.LineBasicMaterial({
     color: 0xff9a5c,
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.26,
   });
   const borderLines = new THREE.LineSegments(borderGeo, borderMat);
   borderLines.position.y = 0.2;
   root.add(borderLines);
   disposables.push(borderGeo, borderMat);
 
-  // Distant Chongqing mountains beyond playable perimeter
+  // Distant Chongqing mountains beyond envHalfSize perimeter (1750m+)
   const mountainMat = new THREE.MeshStandardMaterial({
     color: LIGHTING_PRESETS[initialMode].mountainColor,
     roughness: 0.98,
@@ -1337,11 +1298,11 @@ export function buildCityWorld(
     envMapIntensity: 0.08,
     flatShading: true,
   });
-  const mountains = buildHorizonMountains(map.halfSize, mountainMat);
+  const mountains = buildHorizonMountains(Math.max(map.halfSize, map.envHalfSize), mountainMat);
   root.add(mountains);
   disposables.push(mountains.geometry, mountainMat);
 
-  // Roads, dashed lane markings, and bridge guardrails/piers
+  // Roads, dashed lane markings, and bridge guardrails/piers (piers extend into rivers!)
   const asphaltTex = createAsphaltTexture(maxAniso);
   disposables.push(asphaltTex.map, asphaltTex.bumpMap);
 
@@ -1376,7 +1337,7 @@ export function buildCityWorld(
 
   const elevatedSegs = collectElevatedSegments(map.roads);
   const jointCaps = collectElevatedJointCaps(map.roads, elevatedSegs);
-  const roadGeos = buildRoadGeometries(map.roads, elevatedSegs, jointCaps);
+  const roadGeos = buildRoadGeometries(map.roads, elevatedSegs, jointCaps, map.water);
   if (roadGeos.roadGeo) {
     const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
     root.add(roadMesh);
@@ -1393,22 +1354,97 @@ export function buildCityWorld(
     disposables.push(roadGeos.bridgeTrimGeo);
   }
 
-  // Buildings (merged walls with facade glass texture + merged roofs)
-  const facadeTex = createBuildingFacadeTextures(maxAniso);
-  disposables.push(facadeTex.map, facadeTex.emissiveMap, facadeTex.roughnessMap);
+  // Categorized Buildings (5 facade sets + Raffles City + Grand Theatre) + rooftop boxes & aviation beacons
+  const facadeLib = createFacadeTextureLibrary(maxAniso);
+  disposables.push(facadeLib);
 
-  const buildingWallMat = new THREE.MeshStandardMaterial({
-    color: LIGHTING_PRESETS[initialMode].buildingTint,
-    vertexColors: true,
-    map: facadeTex.map,
-    emissive: new THREE.Color(0xffffff),
-    emissiveMap: facadeTex.emissiveMap,
-    emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity,
-    roughnessMap: facadeTex.roughnessMap,
-    roughness: 0.72,
-    metalness: 0.25,
-    envMapIntensity: 0.42,
-  });
+  const facadeMaterials: Record<FacadeBucketKey, THREE.MeshStandardMaterial> = {
+    com: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.byCategory.com.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: facadeLib.byCategory.com.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity,
+      roughnessMap: facadeLib.byCategory.com.roughnessMap,
+      roughness: 0.62,
+      metalness: 0.34,
+      envMapIntensity: 0.52,
+    }),
+    ret: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.byCategory.ret.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: facadeLib.byCategory.ret.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.15,
+      roughnessMap: facadeLib.byCategory.ret.roughnessMap,
+      roughness: 0.72,
+      metalness: 0.14,
+      envMapIntensity: 0.32,
+    }),
+    res: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.byCategory.res.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: facadeLib.byCategory.res.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.95,
+      roughnessMap: facadeLib.byCategory.res.roughnessMap,
+      roughness: 0.84,
+      metalness: 0.08,
+      envMapIntensity: 0.22,
+    }),
+    pub: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.byCategory.pub.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: facadeLib.byCategory.pub.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.9,
+      roughnessMap: facadeLib.byCategory.pub.roughnessMap,
+      roughness: 0.7,
+      metalness: 0.2,
+      envMapIntensity: 0.36,
+    }),
+    ind: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.byCategory.ind.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: facadeLib.byCategory.ind.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.6,
+      roughnessMap: facadeLib.byCategory.ind.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.12,
+      envMapIntensity: 0.16,
+    }),
+    raffles: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: facadeLib.raffles.map,
+      emissive: new THREE.Color(0xbceeff),
+      emissiveMap: facadeLib.raffles.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.1,
+      roughnessMap: facadeLib.raffles.roughnessMap,
+      roughness: 0.24,
+      metalness: 0.65,
+      envMapIntensity: 0.9,
+    }),
+    theatre: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: facadeLib.theatre.map,
+      emissive: new THREE.Color(0x98ffe8),
+      emissiveMap: facadeLib.theatre.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.0,
+      roughnessMap: facadeLib.theatre.roughnessMap,
+      roughness: 0.22,
+      metalness: 0.58,
+      envMapIntensity: 0.85,
+    }),
+  };
+  const buildingWallMat = facadeMaterials.com;
   const buildingRoofMat = new THREE.MeshStandardMaterial({
     color: 0xc8cbd4,
     vertexColors: true,
@@ -1416,18 +1452,79 @@ export function buildCityWorld(
     metalness: 0.04,
     envMapIntensity: 0.15,
   });
-  disposables.push(buildingWallMat, buildingRoofMat);
+  const skybridgeMat = new THREE.MeshStandardMaterial({
+    color: 0xdff6ff,
+    emissive: new THREE.Color(0x7be4ff),
+    emissiveIntensity: initialMode === 'night' ? 1.45 : initialMode === 'dusk' ? 0.72 : 0.15,
+    roughness: 0.18,
+    metalness: 0.75,
+    envMapIntensity: 1.0,
+  });
+  disposables.push(...Object.values(facadeMaterials), buildingRoofMat, skybridgeMat);
 
-  const bGeos = buildBuildingGeometries(map.buildings);
-  if (bGeos.wallsGeo) {
-    const wallsMesh = new THREE.Mesh(bGeos.wallsGeo, buildingWallMat);
-    root.add(wallsMesh);
-    disposables.push(bGeos.wallsGeo);
+  const bGeos = buildCategorizedBuildingGeometries(map.buildings);
+  for (const key of Object.keys(bGeos.wallBuckets) as FacadeBucketKey[]) {
+    const geo = bGeos.wallBuckets[key];
+    if (geo) {
+      const m = new THREE.Mesh(geo, facadeMaterials[key]);
+      root.add(m);
+      disposables.push(geo);
+    }
+  }
+  if (bGeos.skybridgeGeo) {
+    const sbMesh = new THREE.Mesh(bGeos.skybridgeGeo, skybridgeMat);
+    root.add(sbMesh);
+    disposables.push(bGeos.skybridgeGeo);
   }
   if (bGeos.roofsGeo) {
     const roofsMesh = new THREE.Mesh(bGeos.roofsGeo, buildingRoofMat);
     root.add(roofsMesh);
     disposables.push(bGeos.roofsGeo);
+  }
+
+  // Instanced rooftop equipment boxes
+  if (bGeos.rooftopBoxes.length > 0) {
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const boxMat = new THREE.MeshStandardMaterial({
+      color: 0x4b5260,
+      roughness: 0.85,
+      metalness: 0.18,
+    });
+    const inst = new THREE.InstancedMesh(boxGeo, boxMat, bGeos.rooftopBoxes.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < bGeos.rooftopBoxes.length; i++) {
+      const rb = bGeos.rooftopBoxes[i];
+      dummy.position.set(rb.x, rb.y, rb.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(rb.sx, rb.sy, rb.sz);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    root.add(inst);
+    disposables.push(boxGeo, boxMat);
+  }
+
+  // Instanced red aviation warning beacons on tall buildings (h > 32m)
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2f24 });
+  let beaconMesh: THREE.InstancedMesh | null = null;
+  if (bGeos.beacons.length > 0) {
+    const bGeo = new THREE.SphereGeometry(0.68, 6, 5);
+    beaconMesh = new THREE.InstancedMesh(bGeo, beaconMat, bGeos.beacons.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < bGeos.beacons.length; i++) {
+      const [bx, by, bz] = bGeos.beacons[i];
+      dummy.position.set(bx, by, bz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      beaconMesh.setMatrixAt(i, dummy.matrix);
+    }
+    beaconMesh.instanceMatrix.needsUpdate = true;
+    root.add(beaconMesh);
+    disposables.push(bGeo, beaconMat);
+  } else {
+    disposables.push(beaconMat);
   }
 
   // Traffic signals
@@ -1469,10 +1566,29 @@ export function buildCityWorld(
 
     groundMat.color.setHex(cfg.groundColor);
     roadMat.color.setHex(cfg.roadColor);
-    buildingWallMat.color.setHex(cfg.buildingTint);
-    buildingWallMat.emissiveIntensity = cfg.windowEmissiveIntensity;
     mountainMat.color.setHex(cfg.mountainColor);
     markingMat.color.setHex(cfg.markingColor);
+
+    facadeMaterials.com.color.setHex(cfg.buildingTint);
+    facadeMaterials.com.emissiveIntensity = cfg.windowEmissiveIntensity;
+    facadeMaterials.ret.color.setHex(cfg.buildingTint);
+    facadeMaterials.ret.emissiveIntensity = cfg.windowEmissiveIntensity * 1.15;
+    facadeMaterials.res.color.setHex(cfg.buildingTint);
+    facadeMaterials.res.emissiveIntensity = cfg.windowEmissiveIntensity * 0.95;
+    facadeMaterials.pub.color.setHex(cfg.buildingTint);
+    facadeMaterials.pub.emissiveIntensity = cfg.windowEmissiveIntensity * 0.9;
+    facadeMaterials.ind.color.setHex(cfg.buildingTint);
+    facadeMaterials.ind.emissiveIntensity = cfg.windowEmissiveIntensity * 0.6;
+    facadeMaterials.raffles.emissiveIntensity = cfg.windowEmissiveIntensity * 1.15;
+    facadeMaterials.theatre.emissiveIntensity = cfg.windowEmissiveIntensity * 1.05;
+    skybridgeMat.emissiveIntensity =
+      mode === 'night' ? 1.5 : mode === 'dusk' ? 0.78 : 0.14;
+
+    if (beaconMesh) {
+      beaconMesh.visible = mode !== 'day';
+    }
+
+    v2Env.applyLighting(mode);
 
     if (bridgeReflectors) {
       if (mode === 'night') {
@@ -1506,7 +1622,15 @@ export function buildCityWorld(
     markingMat,
     signals: signalRig,
     applyLighting,
+    updateEnvironment: (elapsed: number, playerX: number, playerZ: number) => {
+      v2Env.update(elapsed, playerX, playerZ);
+      if (beaconMesh && beaconMesh.visible) {
+        const pulse = Math.sin(elapsed * 2.4) > 0.15;
+        beaconMat.color.setHex(pulse ? 0xff2f24 : 0x55120e);
+      }
+    },
     dispose: () => {
+      v2Env.dispose();
       for (const d of disposables) d.dispose();
       if (signalRig) {
         signalRig.group.traverse((child) => {

@@ -46,6 +46,7 @@ export function buildBuildingSpatialGrid(
 ): BuildingSpatialGrid {
   const cells = new Map<string, NormalizedBuilding[]>();
   for (const b of buildings) {
+    if (b.isFloatingSkybridge) continue;
     const x0 = Math.floor((b.minX - CAR_RADIUS) / cellSize);
     const x1 = Math.floor((b.maxX + CAR_RADIUS) / cellSize);
     const z0 = Math.floor((b.minZ - CAR_RADIUS) / cellSize);

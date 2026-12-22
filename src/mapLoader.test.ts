@@ -112,3 +112,57 @@ test('parseAndNormalizeMapData strips closing duplicate vertices and parses star
   assert.equal(diskData.buildings.length, 909);
   assert.equal(diskData.signals.length, 16);
 });
+
+import { isPointInsideTunnel, pointInWater } from './geoHelpers';
+
+test('parseAndNormalizeMapData parses public/map_data_v2.json with water holes, zones, tunnels, landmarks, and POIs', () => {
+  const raw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const data = parseAndNormalizeMapData(raw, '/map_data_v2.json');
+
+  assert.equal(data.version, 2);
+  assert.equal(data.envHalfSize, 1750);
+  assert.equal(data.roads.length, 522);
+  assert.equal(data.buildings.length, 909);
+  assert.equal(data.signals.length, 16);
+  assert.equal(data.water.length, 5);
+  assert.equal(data.water[2].h.length, 3);
+  assert.equal(data.zones.length, 98);
+  assert.equal(data.pois.length, 216);
+  assert.equal(data.crossings.length, 54);
+  assert.equal(data.busStops.length, 73);
+  assert.equal(data.walkways.length, 8);
+  assert.equal(data.trees.length, 1);
+
+  const tunnels = data.roads.filter((r) => r.isTunnel);
+  assert.equal(tunnels.length, 57);
+
+  const skybridge = data.buildings.filter((b) => b.isFloatingSkybridge);
+  assert.equal(skybridge.length, 1);
+  assert.equal(skybridge[0].name, '水晶连廊');
+
+  const raffles = data.buildings.filter((b) => b.isRafflesTower);
+  assert.ok(raffles.length >= 6, `expected >= 6 Raffles towers, got ${raffles.length}`);
+
+  const theatre = data.buildings.filter((b) => b.isGrandTheatre);
+  assert.ok(theatre.length >= 1, 'expected 重庆大剧院 to be tagged');
+
+  // Verify pointInWater respects island holes
+  const polyWithHole = {
+    p: [[0, 0], [100, 0], [100, 100], [0, 100]] as [number, number][],
+    h: [[[30, 30], [70, 30], [70, 70], [30, 70]] as [number, number][]],
+    minX: 0,
+    maxX: 100,
+    minZ: 0,
+    maxZ: 100,
+  };
+  assert.equal(pointInWater(10, 10, [polyWithHole]), true);
+  assert.equal(pointInWater(50, 50, [polyWithHole]), false);
+
+  // Verify tunnel camera pull-in detection triggers on ground road inside tunnel, not on viaduct above
+  const sampleTunnel = tunnels.find((t) => !t.isBridge)!;
+  const mx = (sampleTunnel.p[0][0] + sampleTunnel.p[1][0]) * 0.5;
+  const mz = (sampleTunnel.p[0][1] + sampleTunnel.p[1][1]) * 0.5;
+  assert.equal(isPointInsideTunnel(data.roads, mx, mz, 0.24), true);
+  assert.equal(isPointInsideTunnel(data.roads, mx, mz, 3.2), false);
+});
+

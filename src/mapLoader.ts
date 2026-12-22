@@ -1,13 +1,25 @@
 import {
+  classifyBuildingCategory,
+  isFloatingSkybridgeBuilding,
+  isGrandTheatreBuilding,
+  isRafflesCityBuilding,
+} from './geoHelpers';
+import {
   BRIDGE_DECK_Y,
+  BusStopItem,
   CityMapData,
   NormalizedBuilding,
   NormalizedRoad,
+  PoiItem,
   RawBuilding,
   RawMapData,
   RawRoad,
   ROAD_PRIORITY,
   Vec2Tuple,
+  WalkwayItem,
+  WaterLine,
+  WaterPolygon,
+  ZonePolygon,
 } from './types';
 
 export function getRoadPriority(type: string): number {
@@ -398,6 +410,8 @@ export function parseAndNormalizeMapData(
       lanes: typeof r.l === 'number' && r.l > 0 ? r.l : undefined,
       width,
       isBridge,
+      isTunnel: r.tu === 1,
+      layer: typeof r.ly === 'number' && Number.isFinite(r.ly) ? r.ly : undefined,
       priority,
       yOffset,
     });
@@ -446,10 +460,18 @@ export function parseAndNormalizeMapData(
     const area = polygonAreaAbs(cleanPts);
     if (area < 4) continue;
 
+    const bName = typeof b.n === 'string' && b.n.trim() ? b.n.trim() : undefined;
+    const bHeight = computeBuildingHeight(b, cx, cz, area, halfSize);
+    const category = classifyBuildingCategory(b.k, bName, bHeight, area, cx, cz);
+
     buildings.push({
       p: cleanPts,
-      height: computeBuildingHeight(b, cx, cz, area, halfSize),
-      name: typeof b.n === 'string' && b.n.trim() ? b.n.trim() : undefined,
+      height: bHeight,
+      name: bName,
+      category,
+      isFloatingSkybridge: isFloatingSkybridgeBuilding(bName, cx, cz),
+      isRafflesTower: isRafflesCityBuilding(bName, cx, cz) && !isFloatingSkybridgeBuilding(bName, cx, cz),
+      isGrandTheatre: isGrandTheatreBuilding(bName),
       minX,
       maxX,
       minZ,
@@ -469,18 +491,175 @@ export function parseAndNormalizeMapData(
     }
   }
 
+  const computeBounds = (pts: Vec2Tuple[]) => {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const [x, z] of pts) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return { minX, maxX, minZ, maxZ };
+  };
+
+  const water: WaterPolygon[] = [];
+  if (Array.isArray(raw.water)) {
+    for (const w of raw.water) {
+      if (!w || !Array.isArray(w.p)) continue;
+      const outer = stripClosingDuplicate(w.p.filter(isValidVec2).map(([x, z]) => [x, z] as Vec2Tuple));
+      if (outer.length < 3) continue;
+      const holes: Vec2Tuple[][] = [];
+      if (Array.isArray(w.h)) {
+        for (const hr of w.h) {
+          if (!Array.isArray(hr)) continue;
+          const cleanHole = stripClosingDuplicate(hr.filter(isValidVec2).map(([x, z]) => [x, z] as Vec2Tuple));
+          if (cleanHole.length >= 3) holes.push(cleanHole);
+        }
+      }
+      const bb = computeBounds(outer);
+      water.push({
+        p: outer,
+        h: holes,
+        n: typeof w.n === 'string' && w.n.trim() ? w.n.trim() : undefined,
+        ...bb,
+      });
+    }
+  }
+
+  const waterLines: WaterLine[] = [];
+  if (Array.isArray(raw.waterLines)) {
+    for (const wl of raw.waterLines) {
+      if (!wl || !Array.isArray(wl.p)) continue;
+      const pts = wl.p.filter(isValidVec2).map(([x, z]) => [x, z] as Vec2Tuple);
+      if (pts.length < 2) continue;
+      waterLines.push({
+        p: pts,
+        t: typeof wl.t === 'string' && wl.t.trim() ? wl.t.trim() : 'river',
+        n: typeof wl.n === 'string' && wl.n.trim() ? wl.n.trim() : undefined,
+      });
+    }
+  }
+
+  const zones: ZonePolygon[] = [];
+  if (Array.isArray(raw.zones)) {
+    for (const zItem of raw.zones) {
+      if (!zItem || !Array.isArray(zItem.p)) continue;
+      const pts = stripClosingDuplicate(zItem.p.filter(isValidVec2).map(([x, z]) => [x, z] as Vec2Tuple));
+      if (pts.length < 3) continue;
+      const k = zItem.k === 'g' || zItem.k === 'p' || zItem.k === 'c' ? zItem.k : 'c';
+      zones.push({
+        k,
+        p: pts,
+        n: typeof zItem.n === 'string' && zItem.n.trim() ? zItem.n.trim() : undefined,
+        ...computeBounds(pts),
+      });
+    }
+  }
+
+  const pois: PoiItem[] = [];
+  if (Array.isArray(raw.pois)) {
+    for (const item of raw.pois) {
+      if (
+        Array.isArray(item) &&
+        item.length >= 4 &&
+        typeof item[0] === 'number' &&
+        typeof item[1] === 'number' &&
+        Number.isFinite(item[0]) &&
+        Number.isFinite(item[1])
+      ) {
+        const name = typeof item[3] === 'string' ? item[3].trim() : '';
+        if (!name) continue;
+        pois.push({
+          x: item[0],
+          z: item[1],
+          category: typeof item[2] === 'string' ? item[2].trim() : 'shop',
+          name,
+        });
+      }
+    }
+  }
+
+  const trees: Vec2Tuple[] = [];
+  if (Array.isArray(raw.trees)) {
+    for (const t of raw.trees) {
+      if (isValidVec2(t)) trees.push([t[0], t[1]]);
+    }
+  }
+
+  const crossings: Vec2Tuple[] = [];
+  if (Array.isArray(raw.crossings)) {
+    for (const c of raw.crossings) {
+      if (isValidVec2(c)) crossings.push([c[0], c[1]]);
+    }
+  }
+
+  const busStops: BusStopItem[] = [];
+  if (Array.isArray(raw.busStops)) {
+    for (const bs of raw.busStops) {
+      if (
+        Array.isArray(bs) &&
+        bs.length >= 2 &&
+        typeof bs[0] === 'number' &&
+        typeof bs[1] === 'number' &&
+        Number.isFinite(bs[0]) &&
+        Number.isFinite(bs[1])
+      ) {
+        busStops.push({
+          x: bs[0],
+          z: bs[1],
+          name: typeof bs[2] === 'string' && bs[2].trim() ? bs[2].trim() : undefined,
+        });
+      }
+    }
+  }
+
+  const walkways: WalkwayItem[] = [];
+  if (Array.isArray(raw.walkways)) {
+    for (const wk of raw.walkways) {
+      if (!wk || !Array.isArray(wk.p)) continue;
+      const pts = wk.p.filter(isValidVec2).map(([x, z]) => [x, z] as Vec2Tuple);
+      if (pts.length < 2) continue;
+      walkways.push({
+        p: pts,
+        n: typeof wk.n === 'string' && wk.n.trim() ? wk.n.trim() : undefined,
+      });
+    }
+  }
+
   const center: Vec2Tuple = isValidVec2(raw.meta?.center)
     ? [raw.meta.center[0], raw.meta.center[1]]
     : [106.577, 29.558];
 
+  const envHalfSize =
+    typeof raw.meta?.envHalfSize === 'number' &&
+    Number.isFinite(raw.meta.envHalfSize) &&
+    raw.meta.envHalfSize >= halfSize
+      ? raw.meta.envHalfSize
+      : halfSize;
+
+  const version = typeof raw.meta?.version === 'number' ? raw.meta.version : 1;
+
   const connectedRoads = connectBridgeEndpointsAndRamps(roads);
 
   return {
+    version,
     halfSize,
+    envHalfSize,
     center,
     roads: connectedRoads,
     buildings,
     signals,
+    water,
+    waterLines,
+    zones,
+    pois,
+    trees,
+    crossings,
+    busStops,
+    walkways,
     sourceLabel,
   };
 }
@@ -578,7 +757,7 @@ export async function loadCachedMap(): Promise<CityMapData | null> {
 }
 
 export async function fetchDefaultMapData(
-  url = '/map_data.json'
+  url = '/map_data_v2.json'
 ): Promise<CityMapData> {
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) {
@@ -595,6 +774,21 @@ export async function fetchDefaultMapData(
     throw new Error(`${url} 不是合法的 JSON 格式`);
   }
   return parseAndNormalizeMapData(json, url);
+}
+
+export async function fetchBestMapData(): Promise<CityMapData> {
+  const candidates = ['/map_data_v2.json', '/map_data.json'];
+  let lastError: unknown = null;
+  for (const url of candidates) {
+    try {
+      return await fetchDefaultMapData(url);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('無法載入 /map_data_v2.json 或 /map_data.json');
 }
 
 export async function readMapDataFile(file: File): Promise<CityMapData> {

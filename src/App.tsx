@@ -17,7 +17,7 @@ import {
 import { GameCanvas } from './components/GameCanvas';
 import { MiniMap, PlayerPoseRef } from './components/MiniMap';
 import { TouchControls } from './components/TouchControls';
-import { fetchDefaultMapData, loadCachedMap, readMapDataFile } from './mapLoader';
+import { fetchBestMapData, loadCachedMap, readMapDataFile } from './mapLoader';
 import {
   CAMERA_LABELS,
   CameraMode,
@@ -97,10 +97,10 @@ export default function App() {
     document.body.dataset.state = phase;
   }, [phase]);
 
-  // Initial fetch of bundled /map_data.json, falling back to IndexedDB custom map cache
+  // Initial fetch preferring /map_data_v2.json -> /map_data.json -> IndexedDB custom cache
   useEffect(() => {
     let active = true;
-    fetchDefaultMapData('/map_data.json')
+    fetchBestMapData()
       .then((data) => {
         if (!active) return;
         setMapData(data);
@@ -120,7 +120,7 @@ export default function App() {
           return;
         }
         const msg =
-          err instanceof Error ? err.message : '無法讀取 /map_data.json';
+          err instanceof Error ? err.message : '無法讀取 /map_data_v2.json';
         setLoadError(msg);
         setPhase('missing_map');
       });
@@ -413,12 +413,35 @@ export default function App() {
                 <span className="font-speed">
                   {mapData.buildings.length} 棟建築
                 </span>
-                <span aria-hidden="true" className="text-white/50">
-                  ·
-                </span>
-                <span className="font-speed">
-                  {mapData.signals.length} 座紅綠燈
-                </span>
+                {mapData.water.length > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-white/50">
+                      ·
+                    </span>
+                    <span className="font-speed">
+                      {mapData.water.length} 水域
+                    </span>
+                  </>
+                )}
+                {mapData.pois.length > 0 ? (
+                  <>
+                    <span aria-hidden="true" className="text-white/50">
+                      ·
+                    </span>
+                    <span className="font-speed">
+                      {mapData.pois.length} 地標
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span aria-hidden="true" className="text-white/50">
+                      ·
+                    </span>
+                    <span className="font-speed">
+                      {mapData.signals.length} 座紅綠燈
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 

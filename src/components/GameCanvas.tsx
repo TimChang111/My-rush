@@ -12,6 +12,7 @@ import {
   speedToKmh,
   stepCarPhysics,
 } from '../carPhysics';
+import { isPointInsideTunnel } from '../geoHelpers';
 import {
   CameraMode,
   CarInput,
@@ -322,10 +323,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       fxMesh.setColorAt(idx, nitroTint ? _nitroSparkColor : _sparkColor);
     };
 
-    // Initial camera placement for Title tour
-    let tourAngle = 0.75;
-    camera.position.set(carState.x + 28, carState.y + 18, carState.z + 32);
-    camera.lookAt(carState.x, carState.y + 4, carState.z);
+    // Initial camera placement facing down the avenue toward the Chongqing skyline & riverfront
+    let tourAngle = 0.25;
+    const spawnFx = -Math.sin(carState.yaw);
+    const spawnFz = -Math.cos(carState.yaw);
+    camera.position.set(
+      carState.x - spawnFx * 13.5,
+      carState.y + 5.2,
+      carState.z - spawnFz * 13.5
+    );
+    camera.lookAt(
+      carState.x + spawnFx * 18,
+      carState.y + 2.5,
+      carState.z + spawnFz * 18
+    );
 
     // Pre-compile shaders on hardware GPUs
     if (!isSoftwareGl) {
@@ -451,10 +462,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       lastFrameTime = now;
       elapsed += dt;
 
-      // Update traffic signals cycle
+      // Update traffic signals cycle & v2 environment (river ripples + nearby POI signs)
       if (world.signals) {
         world.signals.update(elapsed);
       }
+      world.updateEnvironment(elapsed, carState.x, carState.z);
 
       // Sync vehicle switching immediately
       if (carState.vehicleType !== vehicleTypeRef.current) {
@@ -671,8 +683,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const boostFovBonus = carState.isBoosting ? 4.5 : 0;
 
         if (mode === 'chase') {
-          const dist = (isScooter ? 7.8 : 10.6) + speedRatio * 2.1 + (carState.isBoosting ? 1.1 : 0);
-          const height = (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
+          const inTunnel = isPointInsideTunnel(mapData.roads, carState.x, carState.z, carState.y);
+          const dist = inTunnel
+            ? (isScooter ? 5.2 : 6.2)
+            : (isScooter ? 7.8 : 10.6) + speedRatio * 2.1 + (carState.isBoosting ? 1.1 : 0);
+          const height = inTunnel
+            ? (isScooter ? 2.4 : 2.75)
+            : (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
           _camTargetPos.set(
             carState.x - fx * dist,
             carState.y + height,

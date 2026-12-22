@@ -11,6 +11,8 @@ export type RoadType =
 
 export type Vec2Tuple = [number, number];
 
+export type BuildingCategory = 'com' | 'ret' | 'hot' | 'res' | 'pub' | 'ind';
+
 export interface RawRoad {
   t: RoadType;
   p: Vec2Tuple[];
@@ -18,20 +20,101 @@ export interface RawRoad {
   o?: 1 | -1;
   l?: number;
   b?: 1 | 0;
+  tu?: 1 | 0;
+  ly?: number;
 }
 
 export interface RawBuilding {
   p: Vec2Tuple[];
   h?: number;
   n?: string;
+  k?: BuildingCategory;
+}
+
+export interface RawWaterPolygon {
+  p: Vec2Tuple[];
+  h?: Vec2Tuple[][];
+  n?: string;
+}
+
+export interface RawWaterLine {
+  p: Vec2Tuple[];
+  t?: string;
+  n?: string;
+}
+
+export interface RawZonePolygon {
+  k: 'g' | 'p' | 'c' | string;
+  p: Vec2Tuple[];
+  n?: string;
+}
+
+export interface RawWalkway {
+  p: Vec2Tuple[];
+  n?: string;
+}
+
+export type RawPoiTuple = [number, number, string, string];
+export type RawBusStopTuple = [number, number, string?];
+
+export interface WaterPolygon {
+  p: Vec2Tuple[];
+  h: Vec2Tuple[][];
+  n?: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface WaterLine {
+  p: Vec2Tuple[];
+  t: string;
+  n?: string;
+}
+
+export interface ZonePolygon {
+  k: 'g' | 'p' | 'c';
+  p: Vec2Tuple[];
+  n?: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface WalkwayItem {
+  p: Vec2Tuple[];
+  n?: string;
+}
+
+export interface PoiItem {
+  x: number;
+  z: number;
+  category: string;
+  name: string;
+}
+
+export interface BusStopItem {
+  x: number;
+  z: number;
+  name?: string;
 }
 
 export interface MapMeta {
+  version?: number;
   center?: Vec2Tuple;
   halfSize?: number;
+  envHalfSize?: number;
   roads?: number;
   buildings?: number;
   signals?: number;
+  water?: number;
+  zones?: number;
+  pois?: number;
+  trees?: number;
+  crossings?: number;
+  busStops?: number;
 }
 
 export interface RawMapData {
@@ -39,6 +122,14 @@ export interface RawMapData {
   roads: RawRoad[];
   buildings: RawBuilding[];
   signals?: Vec2Tuple[];
+  water?: RawWaterPolygon[];
+  waterLines?: RawWaterLine[];
+  zones?: RawZonePolygon[];
+  pois?: RawPoiTuple[];
+  trees?: Vec2Tuple[];
+  crossings?: Vec2Tuple[];
+  busStops?: RawBusStopTuple[];
+  walkways?: RawWalkway[];
 }
 
 export interface NormalizedRoad {
@@ -50,6 +141,8 @@ export interface NormalizedRoad {
   lanes?: number;
   width: number;
   isBridge: boolean;
+  isTunnel?: boolean;
+  layer?: number;
   isRamp?: boolean;
   priority: number;
   yOffset: number;
@@ -59,6 +152,10 @@ export interface NormalizedBuilding {
   p: Vec2Tuple[];
   height: number;
   name?: string;
+  category: BuildingCategory;
+  isFloatingSkybridge?: boolean;
+  isRafflesTower?: boolean;
+  isGrandTheatre?: boolean;
   minX: number;
   maxX: number;
   minZ: number;
@@ -69,11 +166,21 @@ export interface NormalizedBuilding {
 }
 
 export interface CityMapData {
+  version: number;
   halfSize: number;
+  envHalfSize: number;
   center: Vec2Tuple;
   roads: NormalizedRoad[];
   buildings: NormalizedBuilding[];
   signals: Vec2Tuple[];
+  water: WaterPolygon[];
+  waterLines: WaterLine[];
+  zones: ZonePolygon[];
+  pois: PoiItem[];
+  trees: Vec2Tuple[];
+  crossings: Vec2Tuple[];
+  busStops: BusStopItem[];
+  walkways: WalkwayItem[];
   sourceLabel: string;
 }
 

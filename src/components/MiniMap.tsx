@@ -48,6 +48,52 @@ export const MiniMap: React.FC<MiniMapProps> = ({
       : '#1c1824';
     ctx.fillRect(0, 0, texSize, texSize);
 
+    // Draw real Jialing & Yangtze rivers with island holes
+    if (mapData.water && mapData.water.length > 0) {
+      ctx.fillStyle = isDay
+        ? '#7ec4dc'
+        : isNight
+        ? '#12294d'
+        : '#2e3c5c';
+      for (const w of mapData.water) {
+        if (w.p.length < 3) continue;
+        ctx.beginPath();
+        ctx.moveTo(toPx(w.p[0][0]), toPx(w.p[0][1]));
+        for (let i = 1; i < w.p.length; i++) {
+          ctx.lineTo(toPx(w.p[i][0]), toPx(w.p[i][1]));
+        }
+        ctx.closePath();
+        for (const hole of w.h) {
+          if (hole.length < 3) continue;
+          ctx.moveTo(toPx(hole[0][0]), toPx(hole[0][1]));
+          for (let i = 1; i < hole.length; i++) {
+            ctx.lineTo(toPx(hole[i][0]), toPx(hole[i][1]));
+          }
+          ctx.closePath();
+        }
+        ctx.fill('evenodd');
+      }
+    }
+
+    // Draw park green zones lightly
+    if (mapData.zones && mapData.zones.length > 0) {
+      ctx.fillStyle = isDay
+        ? 'rgba(110, 166, 98, 0.45)'
+        : isNight
+        ? 'rgba(30, 68, 48, 0.42)'
+        : 'rgba(58, 92, 64, 0.4)';
+      for (const z of mapData.zones) {
+        if (z.k !== 'g' || z.p.length < 3) continue;
+        ctx.beginPath();
+        ctx.moveTo(toPx(z.p[0][0]), toPx(z.p[0][1]));
+        for (let i = 1; i < z.p.length; i++) {
+          ctx.lineTo(toPx(z.p[i][0]), toPx(z.p[i][1]));
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     // Subtle buildings layer
     ctx.fillStyle = isDay
       ? 'rgba(130, 148, 168, 0.34)'
