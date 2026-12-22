@@ -724,12 +724,12 @@ function buildRoadGeometries(
 
             const groundedGuard = my < 1.3;
             if (
-              isPointInsideOtherElevatedDeck(mx, my, mz, roadIdx, elevatedSegs) ||
-              isPointInsideOtherElevatedDeck(sx, sy, sz, roadIdx, elevatedSegs) ||
-              isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs) ||
-              isPointInsideJointCap(mx, my, mz, jointCaps, 0.2) ||
-              isPointInsideJointCap(sx, sy, sz, jointCaps, 0.2) ||
-              isPointInsideJointCap(ex, ey, ez, jointCaps, 0.2) ||
+              isPointInsideOtherElevatedDeck(mx, my, mz, roadIdx, elevatedSegs, 0.72, 2.8) ||
+              isPointInsideOtherElevatedDeck(sx, sy, sz, roadIdx, elevatedSegs, 0.72, 2.8) ||
+              isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs, 0.72, 2.8) ||
+              isPointInsideJointCap(mx, my, mz, jointCaps, 0.55) ||
+              isPointInsideJointCap(sx, sy, sz, jointCaps, 0.55) ||
+              isPointInsideJointCap(ex, ey, ez, jointCaps, 0.55) ||
               (groundedGuard && isPointInPlazaOrWalkway(mx, mz, plazas, walkways))
             ) {
               continue;
@@ -1166,8 +1166,8 @@ function buildBridgeReflectors(
         const lx = cx - uz * rOff;
         const lz = cz + ux * rOff;
         if (
-          !isPointInsideOtherElevatedDeck(lx, baseY, lz, roadIdx, elevatedSegs) &&
-          !isPointInsideJointCap(lx, baseY, lz, jointCaps, 0.2)
+          !isPointInsideOtherElevatedDeck(lx, baseY, lz, roadIdx, elevatedSegs, 0.72, 2.8) &&
+          !isPointInsideJointCap(lx, baseY, lz, jointCaps, 0.55)
         ) {
           positions.push([lx, cy, lz]);
         }
@@ -1175,8 +1175,8 @@ function buildBridgeReflectors(
         const rx = cx + uz * rOff;
         const rz = cz - ux * rOff;
         if (
-          !isPointInsideOtherElevatedDeck(rx, baseY, rz, roadIdx, elevatedSegs) &&
-          !isPointInsideJointCap(rx, baseY, rz, jointCaps, 0.2)
+          !isPointInsideOtherElevatedDeck(rx, baseY, rz, roadIdx, elevatedSegs, 0.72, 2.8) &&
+          !isPointInsideJointCap(rx, baseY, rz, jointCaps, 0.55)
         ) {
           positions.push([rx, cy, rz]);
         }
@@ -1218,9 +1218,11 @@ function buildHorizonMountains(halfSize: number, mat: THREE.MeshStandardMaterial
   const geos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < count; i++) {
     const a = (i / count) * Math.PI * 2;
-    const dist = halfSize * (1.28 + (i % 3) * 0.18);
     const radius = 380 + (i % 4) * 140;
-    const height = 145 + ((i * 53) % 155);
+    const maxFootprintR = radius * 1.45;
+    // Keep inner edge of every mountain strictly outside the city corners (sqrt(2)*envHalfSize)
+    const dist = halfSize * 1.48 + maxFootprintR + (i % 3) * 220;
+    const height = 165 + ((i * 53) % 165);
     const hill = new THREE.ConeGeometry(radius, height, 10);
     hill.scale(1.45, 0.85, 1.25);
     hill.translate(

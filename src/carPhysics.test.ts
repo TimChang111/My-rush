@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {
   buildBuildingSpatialGrid,
   createInitialCarState,
+  enforceElevatedGuardrails,
   findNearestRoad,
   findSpawnTransform,
   getVehicleCollisionRadius,
@@ -11,8 +12,10 @@ import {
   resetCarToNearestRoad,
   speedToKmh,
   stepCarPhysics,
+  teleportCarToPreset,
 } from './carPhysics';
 import { computeSignalStopFactor } from './aiTraffic';
+import { pointInWater } from './geoHelpers';
 import { parseAndNormalizeMapData } from './mapLoader';
 import {
   collectElevatedJointCaps,
@@ -197,7 +200,7 @@ test('elevated guardrail anti-fall clamps car to bridge deck and slides along ta
   }
 
   assert.ok(hitCount > 0, 'expected guardrail collision to trigger');
-  assert.ok(state.x < 4.45, `expected car kept strictly inside solid guardrail edge, x=${state.x}`);
+  assert.ok(state.x <= 5.4 + 0.65, `expected car kept strictly inside union capsule boundary (<= 6.05m), x=${state.x}`);
   assert.ok(state.y > 2.8, `expected car to remain elevated on bridge, y=${state.y}`);
   assert.ok(state.speed > 18, `expected car to keep sliding smoothly along guardrail, speed=${state.speed}`);
 });
@@ -467,3 +470,138 @@ test('v0.8.0 boundary notice flags nearBoundary and R reset zeros velocity & ali
   assert.ok(Math.abs(edgeCar.yaw) < 0.01, `expected o===-1 road reset to face -Z (yaw=0), got ${edgeCar.yaw}`);
 });
 
+test('v0.8.1 union capsule guardrail passes freely inside overlapping forks and clamps outer edge retaining ~85% speed', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      { t: 'primary', p: [[0, -100], [0, 100]], n: '主線', l: 3, b: 1 },
+      { t: 'primary', p: [[0, 0], [35, 90]], n: '分流支線', l: 3, b: 1 },
+    ],
+    buildings: [],
+  });
+  // Inside deck edge (x=3.8m, well within halfWidth 5.4 + 0.6 = 6.0m) -> ZERO collision
+  const forkState = createInitialCarState({ x: 3.8, y: 3.3, z: 10, yaw: Math.PI, onBridge: true }, 'car');
+  forkState.vx = 10;
+  forkState.vz = 30;
+  const passRes = enforceElevatedGuardrails(forkState, map, 1.65);
+  assert.equal(passRes.hit, false, 'expected free passage inside overlapping fork capsule');
+
+  // Outside outer capsule boundary (x=-6.8m, overflow = +0.8m) moving outward at angle
+  const outState = createInitialCarState({ x: -6.8, y: 3.3, z: -20, yaw: 0.4, onBridge: true }, 'car');
+  outState.vx = -12;
+  outState.vz = -32;
+  const hitRes = enforceElevatedGuardrails(outState, map, 1.65);
+  assert.equal(hitRes.hit, true, 'expected outer edge clamp to trigger');
+  assert.ok(Math.abs(outState.x + 6.0) < 0.05, `expected clamp onto -6.0m boundary, got x=${outState.x}`);
+  const afterSpeed = Math.hypot(outState.vx, outState.vz);
+  assert.ok(afterSpeed >= 25 && afterSpeed <= 30, `expected ~85% retained tangent slide speed, got ${afterSpeed.toFixed(1)}`);
+});
+
+test('v0.8.1 Qiansimen east fork nose (R182 -> R259/R87) has zero invisible wall stalling speed', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  const approaches = [
+    { name: 'R259_main', tx: 381.8, tz: -667.1, boost: false },
+    { name: 'Mid_island_nose_nitro', tx: 367.0, tz: -655.0, boost: true },
+    { name: 'R87_fork', tx: 353.1, tz: -643.1, boost: false },
+  ];
+  for (const app of approaches) {
+    const s = createInitialCarState({ x: 220, y: 3.28, z: -605, yaw: 0, onBridge: true }, 'car');
+    const dx = app.tx - 220;
+    const dz = app.tz - (-605);
+    s.yaw = Math.atan2(-dx, -dz);
+    s.vx = (dx / Math.hypot(dx, dz)) * 30;
+    s.vz = (dz / Math.hypot(dx, dz)) * 30;
+    s.speed = 30;
+
+    let minKph = Infinity;
+    for (let f = 0; f < 200; f++) {
+      stepCarPhysics(s, { ...IDLE_INPUT, throttle: true, boost: app.boost }, 1 / 60, map, grid);
+      if (f > 5) minKph = Math.min(minKph, s.speed * 3.6);
+    }
+    assert.ok(minKph > 60, `${app.name}: expected no invisible wall stall, minKph=${minKph.toFixed(1)}`);
+    assert.ok(s.y > 2.5, `${app.name}: expected car to stay elevated across fork, y=${s.y.toFixed(2)}`);
+  }
+});
+
+test('v0.8.1 Xinyi Street elevated curve blocks nearby low ramp from disabling guardrails', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  // Car on actual R220 信义街 curve (725.6, -818.5, y=3.26) sliding hard outward toward R515/R206
+  const s = createInitialCarState({ x: 725.6, y: 3.26, z: -818.5, yaw: 1.5, onBridge: true }, 'car');
+  s.vx = -16;
+  s.vz = -12;
+  s.speed = Math.hypot(s.vx, s.vz);
+
+  let hitRail = false;
+  for (let f = 0; f < 60; f++) {
+    stepCarPhysics(s, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+    if (s.guardrailHit) hitRail = true;
+  }
+  assert.ok(hitRail, 'expected outer guardrail on Xinyi curve to catch the sliding car');
+  assert.ok(s.y > 2.8, `expected car on Xinyi curve to remain on upper deck (y>2.8), y=${s.y.toFixed(2)}`);
+});
+
+test('v0.8.1 Kuixing Bridge westbound ramp maintains continuous height with zero deck sinking', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  // Drive west along Kuixing Bridge (R187) starting from (-450, -487) toward (-700, -454) at ~80 km/h
+  const s = createInitialCarState({ x: -580, y: 3.26, z: -483.5, yaw: Math.PI / 2, onBridge: true }, 'car');
+  const dx = -700.9 - (-580);
+  const dz = -454.2 - (-483.5);
+  s.yaw = Math.atan2(-dx, -dz);
+  s.vx = (dx / Math.hypot(dx, dz)) * 22;
+  s.vz = (dz / Math.hypot(dx, dz)) * 22;
+  s.speed = 22;
+
+  let prevY = s.y;
+  let maxDrop = 0;
+  for (let f = 0; f < 340; f++) {
+    stepCarPhysics(s, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+    const drop = prevY - s.y;
+    if (drop > maxDrop) maxDrop = drop;
+    prevY = s.y;
+  }
+  assert.ok(maxDrop < 0.35, `expected smooth continuous Kuixing westbound descent, maxDrop=${maxDrop.toFixed(3)}`);
+});
+
+test('v0.8.1 teleport presets 1/2/3 zero velocity and place cleanly on bridges & dry Yangtze bank', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  const s = createInitialCarState({ x: 0, y: 0.24, z: 0, yaw: 0 }, 'car');
+
+  // Preset 1: Qiansimen Bridge
+  s.vx = 30; s.isBoosting = true;
+  const p1 = teleportCarToPreset(s, map, grid, 1);
+  assert.equal(s.speed, 0);
+  assert.equal(s.isBoosting, false);
+  assert.equal(p1.onBridge, true);
+  assert.ok(s.y > 2.5, `expected Qiansimen teleport elevated, y=${s.y}`);
+  assert.ok(p1.road.n.includes('千厮门'), `expected Qiansimen road name, got ${p1.road.n}`);
+
+  // Preset 2: Huanghuayuan Bridge
+  s.vx = 25; s.isDrifting = true;
+  const p2 = teleportCarToPreset(s, map, grid, 2);
+  assert.equal(s.speed, 0);
+  assert.equal(s.isDrifting, false);
+  assert.equal(p2.onBridge, true);
+  assert.ok(s.y > 2.5, `expected Huanghuayuan teleport elevated, y=${s.y}`);
+  assert.ok(p2.road.n.includes('黄花园'), `expected Huanghuayuan road name, got ${p2.road.n}`);
+  assert.ok(Math.abs(s.x) <= map.halfSize - 55 && Math.abs(s.z) <= map.halfSize - 55);
+
+  // Preset 3: Dry Yangtze riverbank road
+  const p3 = teleportCarToPreset(s, map, grid, 3);
+  assert.equal(s.speed, 0);
+  assert.equal(p3.onBridge, false);
+  assert.equal(pointInWater(s.x, s.z, map.water), false, 'Yangtze teleport must NOT start inside water');
+  assert.equal(isPointInsideAnyBuilding(grid, s.x, s.z, 1.5), false, 'Yangtze teleport must NOT overlap building');
+  assert.ok(Math.abs(s.x) <= map.halfSize - 100 && Math.abs(s.z) <= map.halfSize - 100);
+});

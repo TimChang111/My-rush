@@ -11,6 +11,8 @@ import {
   resetCarToNearestRoad,
   speedToKmh,
   stepCarPhysics,
+  teleportCarToPreset,
+  TeleportPreset,
 } from '../carPhysics';
 import { isPointInsideTunnel } from '../geoHelpers';
 import { querySurfaceHeight } from '../surfaceHeight';
@@ -31,6 +33,11 @@ import {
 } from '../worldBuilder';
 import { PlayerPoseRef } from './MiniMap';
 
+export interface TeleportSignal {
+  preset: TeleportPreset;
+  count: number;
+}
+
 interface GameCanvasProps {
   mapData: CityMapData;
   phase: GamePhase;
@@ -40,6 +47,7 @@ interface GameCanvasProps {
   isMuted: boolean;
   resetSignal: number;
   hornSignal: number;
+  teleportSignal?: TeleportSignal;
   touchInputRef: React.MutableRefObject<CarInput>;
   playerPoseRef: React.MutableRefObject<PlayerPoseRef>;
   onTelemetry: (t: HudTelemetry) => void;
@@ -94,6 +102,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   isMuted,
   resetSignal,
   hornSignal,
+  teleportSignal,
   touchInputRef,
   playerPoseRef,
   onTelemetry,
@@ -111,8 +120,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const onErrorRef = useRef(onWebGLContextError);
   const resetCountRef = useRef(resetSignal);
   const hornCountRef = useRef(hornSignal);
+  const teleportCountRef = useRef(teleportSignal?.count ?? 0);
   const pendingResetRef = useRef(false);
   const pendingHornRef = useRef(false);
+  const pendingTeleportRef = useRef<TeleportPreset | null>(null);
 
   phaseRef.current = phase;
   lightingRef.current = lightingMode;
@@ -141,6 +152,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       pendingHornRef.current = true;
     }
   }, [hornSignal]);
+
+  useEffect(() => {
+    if (teleportSignal && teleportSignal.count !== teleportCountRef.current) {
+      teleportCountRef.current = teleportSignal.count;
+      pendingTeleportRef.current = teleportSignal.preset;
+    }
+  }, [teleportSignal]);
 
   // Trigger lighting changes seamlessly inside existing scene without remount
   const applyLightingCallbackRef = useRef<((mode: LightingMode) => void) | null>(null);
@@ -493,6 +511,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         emitTelemetry(true);
       }
 
+      // Handle test teleport preset [1] / [2] / [3] (clean zeroing & instant camera snap)
+      if (pendingTeleportRef.current !== null) {
+        const preset = pendingTeleportRef.current;
+        pendingTeleportRef.current = null;
+        physAccum = 0;
+        pendingCamSnap = true;
+        teleportCarToPreset(carState, mapData, grid, preset);
+        emitTelemetry(true);
+      }
+
       // Handle horn request
       if (pendingHornRef.current) {
         pendingHornRef.current = false;
@@ -717,10 +745,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             : (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
           const desiredX = carState.x - fx * dist;
           const desiredZ = carState.z - fz * dist;
-          const desiredFloor = querySurfaceHeight(mapData, desiredX, desiredZ, carState.y, 2.5).y + 1.8;
+          const isCarElevated = carState.y >= 0.75 || carState.onBridge;
+          const desiredMinY = isCarElevated
+            ? Math.max(
+                carState.y + 2.0,
+                querySurfaceHeight(mapData, desiredX, desiredZ, carState.y, 3.0).y + 1.8
+              )
+            : Math.max(0.8, carState.y + 1.4);
           _camTargetPos.set(
             desiredX,
-            Math.max(carState.y + height, desiredFloor),
+            Math.max(carState.y + height, desiredMinY),
             desiredZ
           );
           _camLookTarget.set(
@@ -734,11 +768,25 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           } else {
             const posDamp = 1 - Math.exp(-9.0 * dt);
             camera.position.lerp(_camTargetPos, posDamp);
+            // Decouple vertical height immediately if car dropped/changed layer so camera never gets stuck
+            const yDamp = 1 - Math.exp(-12.0 * dt);
+            camera.position.y += (_camTargetPos.y - camera.position.y) * yDamp;
           }
-          // Anti-clip protection: never allow chase camera to dip below bridge/road surface underneath it
-          const camFloorY = querySurfaceHeight(mapData, camera.position.x, camera.position.z, carState.y, 2.5).y + 1.8;
-          if (camera.position.y < camFloorY) {
-            camera.position.y = camFloorY;
+          // Anti-clip protection: track real carState.y cleanly; when elevated, stay above deck surface
+          if (isCarElevated) {
+            const surfaceYAtCam = querySurfaceHeight(
+              mapData,
+              camera.position.x,
+              camera.position.z,
+              carState.y,
+              3.0
+            ).y;
+            const camFloorY = Math.max(carState.y + 2.0, surfaceYAtCam + 1.8);
+            if (camera.position.y < camFloorY) {
+              camera.position.y = camFloorY;
+            }
+          } else if (camera.position.y < carState.y + 1.2) {
+            camera.position.y = carState.y + 1.2;
           }
           camera.lookAt(_camLookTarget);
           const targetFov = Math.min(76, 60 + speedRatio * 14 + boostFovBonus);

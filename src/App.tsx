@@ -14,9 +14,10 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { GameCanvas } from './components/GameCanvas';
+import { GameCanvas, TeleportSignal } from './components/GameCanvas';
 import { MiniMap, PlayerPoseRef } from './components/MiniMap';
 import { TouchControls } from './components/TouchControls';
+import { TeleportPreset } from './carPhysics';
 import { fetchBestMapData, loadCachedMap, readMapDataFile } from './mapLoader';
 import {
   CAMERA_LABELS,
@@ -73,6 +74,10 @@ export default function App() {
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState(0);
   const [hornSignal, setHornSignal] = useState(0);
+  const [teleportSignal, setTeleportSignal] = useState<TeleportSignal>({
+    preset: 1,
+    count: 0,
+  });
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() =>
     detectTouchDevice()
   );
@@ -157,6 +162,10 @@ export default function App() {
     setResetSignal((n) => n + 1);
   }, []);
 
+  const handleTeleport = useCallback((preset: TeleportPreset) => {
+    setTeleportSignal((prev) => ({ preset, count: prev.count + 1 }));
+  }, []);
+
   const handleOpenImport = useCallback(() => {
     setImportError(null);
     fileInputRef.current?.click();
@@ -208,12 +217,21 @@ export default function App() {
         } else if (e.code === 'KeyH') {
           e.preventDefault();
           handleHorn();
+        } else if (e.code === 'Digit1') {
+          e.preventDefault();
+          handleTeleport(1);
+        } else if (e.code === 'Digit2') {
+          e.preventDefault();
+          handleTeleport(2);
+        } else if (e.code === 'Digit3') {
+          e.preventDefault();
+          handleTeleport(3);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, handleStart, handleCycleCamera, handleReset, handleToggleVehicle, handleHorn]);
+  }, [phase, handleStart, handleCycleCamera, handleReset, handleToggleVehicle, handleHorn, handleTeleport]);
 
   const isDay = lightingMode === 'day';
   const hudPanelStyle = isDay
@@ -255,6 +273,7 @@ export default function App() {
           isMuted={isMuted}
           resetSignal={resetSignal}
           hornSignal={hornSignal}
+          teleportSignal={teleportSignal}
           touchInputRef={touchInputRef}
           playerPoseRef={playerPoseRef}
           onTelemetry={setTelemetry}
@@ -364,9 +383,9 @@ export default function App() {
             </div>
             <span
               data-testid="version-badge"
-              className="font-speed rounded border border-white/15 bg-black/40 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/65"
+              className="font-speed rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
             >
-              v0.8.0
+              v0.8.1
             </span>
           </div>
 
@@ -501,19 +520,15 @@ export default function App() {
       {/* Active Playing HUD (minimal perimeter clusters, >=85% clear center) */}
       {phase === 'playing' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-10">
-          {/* Top-Center (desktop) / Top-Left (mobile) Street Name */}
+          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v0.8.1 badge */}
           <div
-            className={`fixed top-3 z-20 sm:left-1/2 sm:top-4 sm:-translate-x-1/2 ${
-              showTouchControls
-                ? 'left-3 max-w-[44vw] sm:max-w-none'
-                : 'left-1/2 -translate-x-1/2'
-            }`}
+            className="fixed left-3 top-3 z-20 flex max-w-[52vw] items-center gap-1.5 sm:left-1/2 sm:top-4 sm:max-w-none sm:-translate-x-1/2"
           >
             <div
               className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 shadow-lg sm:px-5 sm:py-2 ${hudPanelStyle}`}
             >
               <span
-                className="max-w-[34vw] truncate text-sm font-bold tracking-wide sm:max-w-[300px] sm:text-base"
+                className="max-w-[30vw] truncate text-sm font-bold tracking-wide sm:max-w-[300px] sm:text-base"
                 data-testid="street-name"
               >
                 {telemetry.roadName}
@@ -532,16 +547,66 @@ export default function App() {
                 </span>
               )}
             </div>
+            <span
+              data-testid="version-badge"
+              className={`font-speed shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider shadow ${
+                isDay
+                  ? 'border-slate-900/18 bg-white/84 text-slate-800'
+                  : 'border-white/18 bg-[#12111d]/84 text-white/85'
+              }`}
+            >
+              v0.8.1
+            </span>
           </div>
 
-          {/* Top-Left (when touch controls visible) or Bottom-Left (desktop): MiniMap */}
+          {/* Top-Left (when touch controls visible) or Bottom-Left (desktop): MiniMap + subtle teleport hint */}
           <div
-            className={`pointer-events-auto fixed z-20 ${
+            className={`pointer-events-auto fixed z-20 flex flex-col gap-1 ${
               showTouchControls
                 ? 'left-3 top-14 sm:left-5 sm:top-16'
                 : 'bottom-4 left-4 sm:bottom-6 sm:left-6'
             }`}
           >
+            <div
+              data-testid="teleport-hint"
+              className={`hud-text-shadow flex items-center gap-1.5 text-[10px] font-medium ${
+                isDay ? 'text-slate-800/85' : 'text-white/75'
+              }`}
+            >
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleTeleport(1);
+                }}
+                className="cursor-pointer rounded bg-black/35 px-1 py-0.5 text-white/90 hover:bg-black/55"
+              >
+                [1]千廝門
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleTeleport(2);
+                }}
+                className="cursor-pointer rounded bg-black/35 px-1 py-0.5 text-white/90 hover:bg-black/55"
+              >
+                [2]黃花園
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleTeleport(3);
+                }}
+                className="cursor-pointer rounded bg-black/35 px-1 py-0.5 text-white/90 hover:bg-black/55"
+              >
+                [3]長江岸
+              </button>
+            </div>
             <MiniMap
               mapData={mapData}
               playerPoseRef={playerPoseRef}
@@ -694,16 +759,6 @@ export default function App() {
                 );
               })}
             </div>
-            <span
-              data-testid="version-badge"
-              className={`font-speed rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
-                isDay
-                  ? 'border-slate-900/15 bg-white/75 text-slate-800'
-                  : 'border-white/15 bg-black/50 text-white/80'
-              }`}
-            >
-              v0.8.0
-            </span>
           </div>
 
           {/* Speedometer + Compact Nitro Bar */}
