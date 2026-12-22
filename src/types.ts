@@ -223,6 +223,7 @@ export interface CarState {
   driftIntensity: number;
   brakeStopTimer: number;
   reverseArmed: boolean;
+  nearBoundary: boolean;
   vehicleType: VehicleType;
 }
 
@@ -239,6 +240,7 @@ export interface HudTelemetry {
   z: number;
   yaw: number;
   steerAngle: number;
+  nearBoundary: boolean;
 }
 
 export const ROAD_PRIORITY: Record<string, number> = {

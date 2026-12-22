@@ -674,63 +674,109 @@ export function buildChongqingV2Environment(
   }
 
   if (map.busStops.length > 0) {
-    const count = map.busStops.length;
-    const roofGeo = new THREE.BoxGeometry(1.6, 0.12, 4.2);
-    roofGeo.translate(0, 2.55, 0);
-    const postGeo = new THREE.BoxGeometry(0.14, 2.55, 0.14);
-    const backGeo = new THREE.BoxGeometry(0.1, 1.9, 3.8);
-    backGeo.translate(-0.68, 1.45, 0);
-    const signGeo = new THREE.BoxGeometry(0.14, 0.85, 0.52);
-    signGeo.translate(0.55, 2.15, 2.35);
+    const insideAnyRoadOrBridge = (x: number, z: number): boolean => {
+      for (const r of map.roads) {
+        const hw = r.width * 0.5 + (r.isBridge ? 1.5 : 1.0);
+        const hwSq = hw * hw;
+        for (let i = 0; i < r.p.length - 1; i++) {
+          const [ax, az] = r.p[i];
+          const [bx, bz] = r.p[i + 1];
+          if (
+            x < Math.min(ax, bx) - hw ||
+            x > Math.max(ax, bx) + hw ||
+            z < Math.min(az, bz) - hw ||
+            z > Math.max(az, bz) + hw
+          ) continue;
+          const dx = bx - ax;
+          const dz = bz - az;
+          const lsq = dx * dx + dz * dz;
+          const t = lsq > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lsq)) : 0;
+          const ox = x - (ax + dx * t);
+          const oz = z - (az + dz * t);
+          if (ox * ox + oz * oz <= hwSq) return true;
+        }
+      }
+      return false;
+    };
 
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.45, metalness: 0.7 });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x9cd8f5,
-      transparent: true,
-      opacity: 0.48,
-      roughness: 0.12,
-      metalness: 0.25,
-    });
-    const signMat = new THREE.MeshBasicMaterial({ color: 0x2082d9 });
-
-    const roofs = new THREE.InstancedMesh(roofGeo, frameMat, count);
-    const backs = new THREE.InstancedMesh(backGeo, glassMat, count);
-    const posts = new THREE.InstancedMesh(postGeo, frameMat, count * 2);
-    const signs = new THREE.InstancedMesh(signGeo, signMat, count);
-
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < count; i++) {
-      const bs = map.busStops[i];
+    const validBusStops: Array<{ x: number; z: number; yaw: number }> = [];
+    for (const bs of map.busStops) {
       const h = findNearestRoadHeading(map.roads, bs.x, bs.z, true);
-      const yaw = h ? h.yaw : 0;
-      const sx = h ? h.x + Math.cos(yaw) * (h.width * 0.5 + 1.5) : bs.x;
-      const sz = h ? h.z - Math.sin(yaw) * (h.width * 0.5 + 1.5) : bs.z;
-      dummy.position.set(sx, 0, sz);
-      dummy.rotation.set(0, yaw, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      roofs.setMatrixAt(i, dummy.matrix);
-      backs.setMatrixAt(i, dummy.matrix);
-      signs.setMatrixAt(i, dummy.matrix);
-
-      for (let p = 0; p < 2; p++) {
-        const zOff = p === 0 ? -1.8 : 1.8;
-        dummy.position.set(
-          sx - Math.cos(yaw) * 0.65 + Math.sin(yaw) * zOff,
-          1.275,
-          sz + Math.sin(yaw) * 0.65 + Math.cos(yaw) * zOff
-        );
-        dummy.rotation.set(0, yaw, 0);
-        dummy.updateMatrix();
-        posts.setMatrixAt(i * 2 + p, dummy.matrix);
+      if (!h) continue;
+      const nx = Math.cos(h.yaw);
+      const nz = -Math.sin(h.yaw);
+      const offsetDist = h.width * 0.5 + 2.5;
+      const sideDot = (bs.x - h.x) * nx + (bs.z - h.z) * nz;
+      const sideOrder = sideDot >= 0 ? [1, -1] : [-1, 1];
+      for (const side of sideOrder) {
+        const sx = h.x + nx * offsetDist * side;
+        const sz = h.z + nz * offsetDist * side;
+        if (
+          !pointInWater(sx, sz, map.water) &&
+          !insideAnyRoadOrBridge(sx, sz) &&
+          !nearAnyBuilding(sx, sz, 0.9)
+        ) {
+          validBusStops.push({ x: sx, z: sz, yaw: h.yaw + (side === 1 ? 0 : Math.PI) });
+          break;
+        }
       }
     }
-    roofs.instanceMatrix.needsUpdate = true;
-    backs.instanceMatrix.needsUpdate = true;
-    posts.instanceMatrix.needsUpdate = true;
-    signs.instanceMatrix.needsUpdate = true;
-    group.add(roofs, backs, posts, signs);
-    disposables.push(roofGeo, postGeo, backGeo, signGeo, frameMat, glassMat, signMat);
+
+    if (validBusStops.length > 0) {
+      const count = validBusStops.length;
+      const roofGeo = new THREE.BoxGeometry(1.6, 0.12, 4.2);
+      roofGeo.translate(0, 2.55, 0);
+      const postGeo = new THREE.BoxGeometry(0.14, 2.55, 0.14);
+      const backGeo = new THREE.BoxGeometry(0.1, 1.9, 3.8);
+      backGeo.translate(-0.68, 1.45, 0);
+      const signGeo = new THREE.BoxGeometry(0.14, 0.85, 0.52);
+      signGeo.translate(0.55, 2.15, 2.35);
+
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.45, metalness: 0.7 });
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0x9cd8f5,
+        transparent: true,
+        opacity: 0.48,
+        roughness: 0.12,
+        metalness: 0.25,
+      });
+      const signMat = new THREE.MeshBasicMaterial({ color: 0x2082d9 });
+
+      const roofs = new THREE.InstancedMesh(roofGeo, frameMat, count);
+      const backs = new THREE.InstancedMesh(backGeo, glassMat, count);
+      const posts = new THREE.InstancedMesh(postGeo, frameMat, count * 2);
+      const signs = new THREE.InstancedMesh(signGeo, signMat, count);
+
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < count; i++) {
+        const bs = validBusStops[i];
+        dummy.position.set(bs.x, 0, bs.z);
+        dummy.rotation.set(0, bs.yaw, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        roofs.setMatrixAt(i, dummy.matrix);
+        backs.setMatrixAt(i, dummy.matrix);
+        signs.setMatrixAt(i, dummy.matrix);
+
+        for (let p = 0; p < 2; p++) {
+          const zOff = p === 0 ? -1.8 : 1.8;
+          dummy.position.set(
+            bs.x - Math.cos(bs.yaw) * 0.65 + Math.sin(bs.yaw) * zOff,
+            1.275,
+            bs.z + Math.sin(bs.yaw) * 0.65 + Math.cos(bs.yaw) * zOff
+          );
+          dummy.rotation.set(0, bs.yaw, 0);
+          dummy.updateMatrix();
+          posts.setMatrixAt(i * 2 + p, dummy.matrix);
+        }
+      }
+      roofs.instanceMatrix.needsUpdate = true;
+      backs.instanceMatrix.needsUpdate = true;
+      posts.instanceMatrix.needsUpdate = true;
+      signs.instanceMatrix.needsUpdate = true;
+      group.add(roofs, backs, posts, signs);
+      disposables.push(roofGeo, postGeo, backGeo, signGeo, frameMat, glassMat, signMat);
+    }
   }
 
   // 5. ICONIC CABLE-STAYED BRIDGE TOWERS (千厮门大桥 & 东水门大桥)

@@ -3,11 +3,17 @@ import {
   DeckJointCap,
 } from './elevatedGeometry';
 import {
+  closestPointOnSeg2D,
+  pointInWater,
+} from './geoHelpers';
+import { querySurfaceHeight } from './surfaceHeight';
+import {
   CarInput,
   CarState,
   CityMapData,
   NormalizedBuilding,
   NormalizedRoad,
+  Vec2Tuple,
   VehicleType,
 } from './types';
 
@@ -298,6 +304,7 @@ export function createInitialCarState(
     driftIntensity: 0,
     brakeStopTimer: 0,
     reverseArmed: false,
+    nearBoundary: false,
     vehicleType,
   };
 }
@@ -311,103 +318,8 @@ export function queryRoadElevation(
   y: number;
   onBridge: boolean;
 } {
-  let hasMatch = false;
-  let bestDistDiff = Infinity;
-  let bestY = 0.24;
-  let bestOnBridge = false;
-
-  let fallbackGroundY = 0.24;
-  let foundGround = false;
-  let highestElevatedY = -Infinity;
-  let foundElevated = false;
-
-  for (const road of map.roads) {
-    const isElev = Boolean(road.isBridge || road.isRamp);
-    const halfW = isElev ? road.width * 0.5 + 2.2 : road.width * 0.65;
-    const halfWSq = halfW * halfW;
-    for (let i = 0; i < road.p.length - 1; i++) {
-      const [ax, az] = road.p[i];
-      const [bx, bz] = road.p[i + 1];
-      const minX = Math.min(ax, bx) - halfW;
-      const maxX = Math.max(ax, bx) + halfW;
-      const minZ = Math.min(az, bz) - halfW;
-      const maxZ = Math.max(az, bz) + halfW;
-      if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
-
-      const dx = bx - ax;
-      const dz = bz - az;
-      const lenSq = dx * dx + dz * dz;
-      let t = 0;
-      if (lenSq > 1e-9) {
-        t = ((x - ax) * dx + (z - az) * dz) / lenSq;
-        if (t < 0) t = 0;
-        else if (t > 1) t = 1;
-      }
-      const cx = ax + dx * t;
-      const cz = az + dz * t;
-      const ox = x - cx;
-      const oz = z - cz;
-      const distSq = ox * ox + oz * oz;
-
-      if (distSq <= halfWSq) {
-        const yA = road.py ? road.py[i] : road.yOffset;
-        const yB = road.py ? road.py[i + 1] : road.yOffset;
-        const segY = yA + (yB - yA) * t;
-        const elevated = Boolean(road.isBridge || road.isRamp);
-
-        if (currentY !== undefined) {
-          const diff = Math.abs(segY - currentY);
-          if (!hasMatch || diff < bestDistDiff - 0.01 || (Math.abs(diff - bestDistDiff) <= 0.01 && segY > bestY)) {
-            hasMatch = true;
-            bestDistDiff = diff;
-            bestY = segY;
-            bestOnBridge = road.isBridge && segY > 1.2;
-          }
-        }
-
-        if (elevated) {
-          foundElevated = true;
-          if (segY > highestElevatedY) highestElevatedY = segY;
-        } else {
-          foundGround = true;
-          if (segY > fallbackGroundY) fallbackGroundY = segY;
-        }
-      }
-    }
-  }
-
-  // Treat V-notch deck joint caps between adjacent elevated ramps/bridges as smooth flat deck
-  // without overriding closer real road segments (keeps ramp descents flush to ground)
-  const jointCaps = getMapJointCaps(map);
-  for (const cap of jointCaps) {
-    if (cap.y < 0.9) continue;
-    const dx = x - cap.x;
-    const dz = z - cap.z;
-    const lim = cap.radius + 0.6;
-    if (dx * dx + dz * dz <= lim * lim) {
-      if (currentY !== undefined) {
-        if (currentY < 0.9) continue;
-        const diff = Math.abs(cap.y - currentY);
-        if (diff <= 2.4 && (!hasMatch || diff < bestDistDiff - 0.05)) {
-          hasMatch = true;
-          bestDistDiff = diff;
-          bestY = cap.y;
-          bestOnBridge = cap.y > 1.2;
-        }
-      } else if (!foundElevated) {
-        foundElevated = true;
-        highestElevatedY = cap.y;
-      }
-    }
-  }
-
-  if (currentY !== undefined && hasMatch) {
-    return { y: bestY, onBridge: bestOnBridge };
-  }
-  if (foundElevated) {
-    return { y: highestElevatedY, onBridge: highestElevatedY > 1.2 };
-  }
-  return { y: foundGround ? fallbackGroundY : 0.24, onBridge: false };
+  const res = querySurfaceHeight(map, x, z, currentY, 2.5);
+  return { y: res.y, onBridge: res.onBridge };
 }
 
 function resolveBuildingCollisions(
@@ -504,13 +416,137 @@ function resolveBuildingCollisions(
 }
 
 /**
+ * Hard riverbank anti-water collision for ground-level vehicles (y < 1.0).
+ * Elevated bridges (y >= 1.0) pass freely above water.
+ * Keeps vehicles at least `radius + 1.5m` inland from every river/island shoreline
+ * with tangent slide + damped bounce; if deeply trapped inside water, auto-rescues
+ * to the nearest valid ground road outside water.
+ */
+export function enforceWaterBankCollision(
+  state: CarState,
+  map: CityMapData,
+  radius: number
+): boolean {
+  if (!map.water || map.water.length === 0 || state.y >= 1.0) {
+    return false;
+  }
+
+  const bankMargin = radius + 1.5;
+  const insideWater = pointInWater(state.x, state.z, map.water);
+
+  let bestDistSq = Infinity;
+  let bestEx = state.x;
+  let bestEz = state.z;
+
+  const checkRing = (ring: Vec2Tuple[]) => {
+    for (let i = 0; i < ring.length; i++) {
+      const [ax, az] = ring[i];
+      const [bx, bz] = ring[(i + 1) % ring.length];
+      const cp = closestPointOnSeg2D(state.x, state.z, ax, az, bx, bz);
+      if (cp.distSq < bestDistSq) {
+        bestDistSq = cp.distSq;
+        bestEx = cp.x;
+        bestEz = cp.z;
+      }
+    }
+  };
+
+  // Only scan water polygons whose expanded bbox overlaps our query point (fast reject)
+  const scanPad = insideWater ? 1500 : bankMargin + 2.0;
+  for (const w of map.water) {
+    if (
+      state.x < w.minX - scanPad ||
+      state.x > w.maxX + scanPad ||
+      state.z < w.minZ - scanPad ||
+      state.z > w.maxZ + scanPad
+    ) {
+      continue;
+    }
+    checkRing(w.p);
+    for (const hole of w.h) {
+      checkRing(hole);
+    }
+  }
+
+  const dist = Math.sqrt(bestDistSq);
+  if (!insideWater && dist >= bankMargin) {
+    return false;
+  }
+
+  // Deep inside water (e.g. teleported or rare corner): rescue to nearest dry ground road
+  if (insideWater && dist > 4.0) {
+    let bestRoadDistSq = Infinity;
+    let rescueX = state.x;
+    let rescueZ = state.z;
+    let rescueYaw = state.yaw;
+    for (const r of map.roads) {
+      if (r.isBridge || r.isRamp) continue;
+      for (let i = 0; i < r.p.length - 1; i++) {
+        const [ax, az] = r.p[i];
+        const [bx, bz] = r.p[i + 1];
+        const mx = (ax + bx) * 0.5;
+        const mz = (az + bz) * 0.5;
+        if (pointInWater(mx, mz, map.water)) continue;
+        const dSq = (mx - state.x) ** 2 + (mz - state.z) ** 2;
+        if (dSq < bestRoadDistSq) {
+          bestRoadDistSq = dSq;
+          rescueX = mx;
+          rescueZ = mz;
+          const dx = r.o === -1 ? ax - bx : bx - ax;
+          const dz = r.o === -1 ? az - bz : bz - az;
+          rescueYaw = Math.atan2(-dx, -dz);
+        }
+      }
+    }
+    state.x = rescueX;
+    state.z = rescueZ;
+    state.yaw = rescueYaw;
+    state.vx = 0;
+    state.vz = 0;
+    state.speed = 0;
+    state.signedSpeed = 0;
+    return true;
+  }
+
+  // Normal pointing from shoreline edge back toward dry land
+  let nx = state.x - bestEx;
+  let nz = state.z - bestEz;
+  const nLen = Math.hypot(nx, nz);
+  if (nLen > 1e-5) {
+    nx /= nLen;
+    nz /= nLen;
+  } else {
+    nx = 0;
+    nz = 1;
+  }
+  if (insideWater) {
+    nx = -nx;
+    nz = -nz;
+  }
+
+  state.x = bestEx + nx * (bankMargin + 0.05);
+  state.z = bestEz + nz * (bankMargin + 0.05);
+
+  // Tangent slide + damped bounce away from river embankment
+  const vn = state.vx * nx + state.vz * nz;
+  if (vn < 0) {
+    const tx = -nz;
+    const tz = nx;
+    const vt = state.vx * tx + state.vz * tz;
+    const bounceVn = -vn * 0.25;
+    const slideVt = vt * 0.82;
+    state.vx = nx * bounceVn + tx * slideVt;
+    state.vz = nz * bounceVn + tz * slideVt;
+  }
+
+  return true;
+}
+
+/**
  * Physical guardrail anti-fall containment for elevated bridge decks & ramps.
- * Tests against the UNION of all elevated (isBridge || isRamp) road segments with
- * generous link/fork clearance so interchanges like 魁星桥 / *_link stay open
- * and wedge dividers never trap the vehicle.
- * If the next position leaves all elevated segments, clamps back inside the
- * closest valid deck edge and projects velocity along the guardrail tangent
- * retaining ~87% tangential speed (13% scrape loss).
+ * Solid unbreakable containment: strictly clamps vehicle within
+ * (halfWidth - carHalfWidth) against the union of all elevated decks & high joint caps.
+ * Projects velocity along the guardrail tangent retaining ~80% speed on impact.
  */
 export function enforceElevatedGuardrails(
   state: CarState,
@@ -533,13 +569,13 @@ export function enforceElevatedGuardrails(
   let insideAny = false;
   let nearGroundedExit = false;
 
-  // Treat V-notch junction caps between merging elevated bridges/ramps as fully connected
+  // Treat high V-notch junction caps between merging elevated bridges/ramps as connected
   const jointCaps = getMapJointCaps(map);
   for (const cap of jointCaps) {
-    if (Math.abs(cap.y - state.y) > 2.6) continue;
+    if (cap.y < 2.2 || Math.abs(cap.y - state.y) > 2.4) continue;
     const dx = state.x - cap.x;
     const dz = state.z - cap.z;
-    const lim = cap.radius + 0.8;
+    const lim = Math.max(2.0, cap.radius - radius * 0.45);
     if (dx * dx + dz * dz <= lim * lim) {
       insideAny = true;
       break;
@@ -549,64 +585,60 @@ export function enforceElevatedGuardrails(
   if (!insideAny) {
     for (const road of map.roads) {
       if (!road.isBridge && !road.isRamp) continue;
-      const isLink = road.t.endsWith('_link');
-      // Smooth widened union margin (+1.8m bridges, +2.5m ramps/links) so V-notches never push back
-      const effHalfW = Math.max(
-        3.5,
-        road.width * 0.5 - radius * 0.2 + (isLink ? 2.5 : 1.8)
-      );
+      // Solid unbreakable edge strictly inside the rendered guardrail
+      const effHalfW = Math.max(3.1, road.width * 0.5 - radius * 0.65);
 
-    for (let i = 0; i < road.p.length - 1; i++) {
-      const [ax, az] = road.p[i];
-      const [bx, bz] = road.p[i + 1];
-      const dx = bx - ax;
-      const dz = bz - az;
-      const lenSq = dx * dx + dz * dz;
-      if (lenSq < 1e-6) continue;
-      const len = Math.sqrt(lenSq);
-      const ux = dx / len;
-      const uz = dz / len;
+      for (let i = 0; i < road.p.length - 1; i++) {
+        const [ax, az] = road.p[i];
+        const [bx, bz] = road.p[i + 1];
+        const dx = bx - ax;
+        const dz = bz - az;
+        const lenSq = dx * dx + dz * dz;
+        if (lenSq < 1e-6) continue;
+        const len = Math.sqrt(lenSq);
+        const ux = dx / len;
+        const uz = dz / len;
 
-      let t = ((state.x - ax) * dx + (state.z - az) * dz) / lenSq;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
+        let t = ((state.x - ax) * dx + (state.z - az) * dz) / lenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
 
-      const cx = ax + dx * t;
-      const cz = az + dz * t;
-      const yA = road.py ? road.py[i] : road.yOffset;
-      const yB = road.py ? road.py[i + 1] : road.yOffset;
-      const segY = yA + (yB - yA) * t;
+        const cx = ax + dx * t;
+        const cz = az + dz * t;
+        const yA = road.py ? road.py[i] : road.yOffset;
+        const yB = road.py ? road.py[i + 1] : road.yOffset;
+        const segY = yA + (yB - yA) * t;
 
-      // Ignore decks at wildly different vertical levels (e.g. stacked viaducts)
-      if (Math.abs(segY - state.y) > 2.4) continue;
+        // Ignore decks at wildly different vertical levels (e.g. stacked viaducts)
+        if (Math.abs(segY - state.y) > 2.4) continue;
 
-      const ox = state.x - cx;
-      const oz = state.z - cz;
-      const dist = Math.hypot(ox, oz);
+        const ox = state.x - cx;
+        const oz = state.z - cz;
+        const dist = Math.hypot(ox, oz);
 
-      if (dist <= effHalfW + 0.05) {
-        insideAny = true;
-        break;
+        if (dist <= effHalfW + 0.02) {
+          insideAny = true;
+          break;
+        }
+
+        // If near the grounded end of a ramp, allow smooth exit onto ground street
+        if (segY <= 0.9 && dist <= effHalfW + 3.5) {
+          nearGroundedExit = true;
+        }
+
+        const gap = dist - effHalfW;
+        if (gap < bestGap) {
+          bestGap = gap;
+          const nx = dist > 1e-5 ? ox / dist : -uz;
+          const nz = dist > 1e-5 ? oz / dist : ux;
+          bestOutNx = nx;
+          bestOutNz = nz;
+          bestClampedX = cx + nx * (effHalfW - 0.04);
+          bestClampedZ = cz + nz * (effHalfW - 0.04);
+          bestUx = ux;
+          bestUz = uz;
+        }
       }
-
-      // If near the grounded end of a ramp, allow smooth exit onto ground street
-      if (segY <= 0.9 && dist <= effHalfW + 3.5) {
-        nearGroundedExit = true;
-      }
-
-      const gap = dist - effHalfW;
-      if (gap < bestGap) {
-        bestGap = gap;
-        const nx = dist > 1e-5 ? ox / dist : -uz;
-        const nz = dist > 1e-5 ? oz / dist : ux;
-        bestOutNx = nx;
-        bestOutNz = nz;
-        bestClampedX = cx + nx * (effHalfW - 0.08);
-        bestClampedZ = cz + nz * (effHalfW - 0.08);
-        bestUx = ux;
-        bestUz = uz;
-      }
-    }
       if (insideAny) break;
     }
   }
@@ -615,29 +647,26 @@ export function enforceElevatedGuardrails(
     return { hit: false, intensity: 0 };
   }
 
-  // Only clamp if we're within reasonable proximity of a bridge/ramp edge
-  // (avoids pulling cars unexpectedly if teleported far away)
-  if (bestGap > 18) {
+  // Only clamp if within reasonable proximity of a bridge/ramp edge
+  if (bestGap > 24) {
     return { hit: false, intensity: 0 };
   }
 
   state.x = bestClampedX;
   state.z = bestClampedZ;
 
-  // Project velocity onto guardrail tangent with smooth arcade scrape physics:
-  // Apply ~13% speed loss only on genuine angled impact (outSpeed > 2.5),
-  // and tiny rubbing drag during continuous scraping so speed never collapses.
+  // Project velocity onto guardrail tangent, retaining ~80% speed on impact
   const outSpeed = state.vx * bestOutNx + state.vz * bestOutNz;
   const tangentDot = state.vx * bestUx + state.vz * bestUz;
 
   if (outSpeed > 0.05) {
     const origSpeed = Math.hypot(state.vx, state.vz);
     const tangentSign = tangentDot >= 0 ? 1 : -1;
-    const isHardImpact = outSpeed > 3.5;
-    const retainedFactor = isHardImpact ? 0.87 : 0.992;
+    const isHardImpact = outSpeed > 2.5;
+    const retainedFactor = isHardImpact ? 0.80 : 0.985;
     const slideSpeed = Math.max(
       Math.abs(tangentDot) * retainedFactor,
-      origSpeed * (isHardImpact ? 0.82 : 0.97)
+      origSpeed * (isHardImpact ? 0.78 : 0.96)
     );
     state.vx = bestUx * tangentSign * slideSpeed;
     state.vz = bestUz * tangentSign * slideSpeed;
@@ -650,7 +679,7 @@ export function enforceElevatedGuardrails(
     while (dyaw > Math.PI) dyaw -= Math.PI * 2;
     while (dyaw < -Math.PI) dyaw += Math.PI * 2;
     if (Math.abs(dyaw) < Math.PI * 0.45) {
-      state.yaw += dyaw * 0.14;
+      state.yaw += dyaw * 0.16;
     }
 
     const intensity = Math.min(1, outSpeed / 12 + 0.18);
@@ -673,12 +702,14 @@ export function stepCarPhysics(
   const isScooter = state.vehicleType === 'scooter';
   const radius = getVehicleCollisionRadius(state.vehicleType);
 
-  // Distinct handling profiles: Sports Car (fast, wide drift) vs Scooter (nimble, leans, narrow)
-  const BASE_MAX_FORWARD = isScooter ? 38 : 48;
-  const BOOST_MAX_FORWARD = isScooter ? 53 : 64;
+  // Distinct real-world handling profiles (1 unit = 1m, speed = m/s -> km/h = m/s * 3.6)
+  // Sports Car: 52 m/s (187 km/h) base, 58.3 m/s (210 km/h) boost
+  // Scooter:    34 m/s (122 km/h) base, 38.9 m/s (140 km/h) boost
+  const BASE_MAX_FORWARD = isScooter ? 34 : 52;
+  const BOOST_MAX_FORWARD = isScooter ? 38.9 : 58.3;
   const MAX_REVERSE = isScooter ? 12 : 16;
-  const BASE_ACCEL = isScooter ? 34 : 30;
-  const BOOST_ACCEL = isScooter ? 24 : 26;
+  const BASE_ACCEL = isScooter ? 28 : 34;
+  const BOOST_ACCEL = isScooter ? 18 : 22;
   const BRAKE_DECEL = isScooter ? 46 : 42;
   const REVERSE_ACCEL = isScooter ? 16 : 18;
   const MAX_STEER = isScooter ? 0.72 : 0.62;
@@ -713,10 +744,13 @@ export function stepCarPhysics(
     if (forwardVel < -1) {
       forwardVel += BRAKE_DECEL * dt;
       isBraking = true;
-    } else {
+    } else if (forwardVel < activeMaxForward) {
       const speedRatio = Math.min(1, Math.abs(forwardVel) / activeMaxForward);
       const accelCurve = 1 - speedRatio * 0.4;
-      forwardVel += (BASE_ACCEL * accelCurve + (isBoosting ? BOOST_ACCEL : 0)) * dt;
+      forwardVel = Math.min(
+        activeMaxForward,
+        forwardVel + (BASE_ACCEL * accelCurve + (isBoosting ? BOOST_ACCEL : 0)) * dt
+      );
     }
   } else if (input.brake) {
     if (forwardVel > 0.35) {
@@ -817,37 +851,53 @@ export function stepCarPhysics(
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
-  // Map boundary soft bounce
-  const limit = Math.max(100, map.halfSize - 18);
+  // Hard map boundary clamp at ±(halfSize - 20) -> 1480m on 1500m city map
+  const limit = Math.max(100, map.halfSize - 20);
   let boundaryHit = false;
   if (state.x > limit) {
     state.x = limit;
     if (state.vx > 0) state.vx *= -0.35;
+    state.vz *= 0.85;
     boundaryHit = true;
   } else if (state.x < -limit) {
     state.x = -limit;
     if (state.vx < 0) state.vx *= -0.35;
+    state.vz *= 0.85;
     boundaryHit = true;
   }
   if (state.z > limit) {
     state.z = limit;
     if (state.vz > 0) state.vz *= -0.35;
+    state.vx *= 0.85;
     boundaryHit = true;
   } else if (state.z < -limit) {
     state.z = -limit;
     if (state.vz < 0) state.vz *= -0.35;
+    state.vx *= 0.85;
     boundaryHit = true;
   }
+  state.nearBoundary =
+    boundaryHit ||
+    Math.abs(state.x) >= limit - 10 ||
+    Math.abs(state.z) >= limit - 10;
 
   // Building collision push-out & slide (narrower radius for scooter)
   const buildingHit = resolveBuildingCollisions(state, grid, radius);
 
-  // Elevated bridge/ramp physical guardrail containment & tangent slide
+  // Hard riverbank anti-water collision (ground level y < 1.0 only; bridges cross above)
+  const waterHit = enforceWaterBankCollision(state, map, radius);
+
+  // Elevated bridge/ramp solid physical guardrail containment & tangent slide
   const guardResult = enforceElevatedGuardrails(state, map, radius);
 
-  // Smooth elevation tracking along sloped bridge decks and ramps
-  const elev = queryRoadElevation(map, state.x, state.z, state.y);
-  state.y += (elev.y - state.y) * (1 - Math.exp(-16 * dt));
+  // Single-source-of-truth elevation tracking along sloped bridge decks and ramps
+  const elev = querySurfaceHeight(map, state.x, state.z, state.y, 2.5);
+  if (elev.y > state.y && elev.y - state.y <= 0.4) {
+    // Prevent tires/bumper from sinking underneath ascending bridge ramps
+    state.y = elev.y;
+  } else {
+    state.y += (elev.y - state.y) * (1 - Math.exp(-28 * dt));
+  }
   state.onBridge = elev.onBridge;
 
   // Update derived readouts
@@ -857,7 +907,7 @@ export function stepCarPhysics(
   state.isBraking = isBraking;
   state.isReversing = isReversing && state.signedSpeed < -0.5;
   state.isBoosting = isBoosting;
-  state.collided = boundaryHit || buildingHit;
+  state.collided = boundaryHit || buildingHit || waterHit;
   state.guardrailHit = guardResult.hit;
   state.guardrailHitIntensity = guardResult.intensity;
   state.aiHit = false;
@@ -885,54 +935,129 @@ export function resetCarToNearestRoad(
   map: CityMapData,
   grid: BuildingSpatialGrid
 ): RoadMatch {
-  const match = findNearestRoad(map, state.x, state.z, false);
+  const radius = getVehicleCollisionRadius(state.vehicleType);
+  const caps = getMapJointCaps(map);
+  const isNearCap = (px: number, pz: number, pad = 15) =>
+    caps.some((c) => Math.hypot(px - c.x, pz - c.z) < c.radius + pad);
+
+  const wasElevated = state.onBridge || state.y > 1.2;
+  let match = findNearestRoad(map, state.x, state.z, false);
+  let chosenRoad = match.road;
   let rx = match.x;
   let rz = match.z;
-  let ryaw = match.yaw;
-  const radius = getVehicleCollisionRadius(state.vehicleType);
+  let segAx = match.x;
+  let segAz = match.z;
+  let segBx = match.x - Math.sin(match.yaw);
+  let segBz = match.z - Math.cos(match.yaw);
+  let targetYHint: number | undefined = match.road.isBridge ? match.road.yOffset : 0.24;
 
-  // If snapping onto an elevated road near a V-notch/ramp fork seam, gently shift to
-  // the midpoint of a straight segment away from joint caps so launch stays unobstructed.
-  if (match.road.isBridge || match.road.isRamp) {
-    const caps = getMapJointCaps(map);
-    const isNearCap = (px: number, pz: number, pad = 12) =>
-      caps.some((c) => Math.hypot(px - c.x, pz - c.z) < c.radius + pad);
-
-    if (isNearCap(rx, rz, 10) && match.road.p.length >= 2) {
-      let bestScore = Infinity;
-      for (let i = 0; i < match.road.p.length - 1; i++) {
-        const [ax, az] = match.road.p[i];
-        const [bx, bz] = match.road.p[i + 1];
+  // Locate exact closest segment tangent on match.road (or prefer highest straight elevated bridge when near one)
+  if (wasElevated) {
+    let bestScore = Infinity;
+    let foundElev = false;
+    for (const r of map.roads) {
+      if (!r.isBridge) continue;
+      for (let i = 0; i < r.p.length - 1; i++) {
+        const [ax, az] = r.p[i];
+        const [bx, bz] = r.p[i + 1];
         const segLen = Math.hypot(bx - ax, bz - az);
-        if (segLen < 8) continue;
-        // Try midpoint and 30%/70% along long straight spans
-        const fracs = segLen >= 40 ? [0.5, 0.3, 0.7] : [0.5];
+        if (segLen < 12) continue;
+        const cp = closestPointOnSeg2D(state.x, state.z, ax, az, bx, bz);
+        const dist = Math.sqrt(cp.distSq);
+        if (dist > 50) continue;
+        // Prefer straight segment with >= 15m clearance ahead & behind from caps
+        const fracs = segLen >= 40 ? [0.5, 0.35, 0.65] : [0.5];
         for (const t of fracs) {
           const cx = ax + (bx - ax) * t;
           const cz = az + (bz - az) * t;
-          if (isNearCap(cx, cz, 8)) continue;
-          const d = Math.hypot(cx - match.x, cz - match.z);
-          if (d < bestScore) {
-            bestScore = d;
+          const clearAhead = segLen * (1 - t);
+          const clearBehind = segLen * t;
+          const capPenalty = isNearCap(cx, cz, 12) ? 65 : 0;
+          const shortPenalty = (clearAhead < 15 || clearBehind < 15) ? 40 : 0;
+          const segY = r.py ? r.py[i] + (r.py[i + 1] - r.py[i]) * t : r.yOffset;
+          const dCar = Math.hypot(cx - state.x, cz - state.z);
+          const score = dCar + capPenalty + shortPenalty - segY * 4.0;
+          if (score < bestScore) {
+            bestScore = score;
+            foundElev = true;
+            chosenRoad = r;
             rx = cx;
             rz = cz;
-            ryaw = Math.atan2(-(bx - ax), -(bz - az));
+            segAx = ax;
+            segAz = az;
+            segBx = bx;
+            segBz = bz;
+            targetYHint = segY;
           }
         }
       }
     }
+    if (foundElev) {
+      match = {
+        road: chosenRoad,
+        x: rx,
+        z: rz,
+        yaw: match.yaw,
+        dist: Math.hypot(rx - state.x, rz - state.z),
+        onBridge: true,
+      };
+    }
+  } else {
+    // Ground reset: grab exact segment endpoints so o === -1 direction flip is 100% accurate
+    let bestDSq = Infinity;
+    for (let i = 0; i < chosenRoad.p.length - 1; i++) {
+      const [ax, az] = chosenRoad.p[i];
+      const [bx, bz] = chosenRoad.p[i + 1];
+      const cp = closestPointOnSeg2D(rx, rz, ax, az, bx, bz);
+      if (cp.distSq < bestDSq) {
+        bestDSq = cp.distSq;
+        segAx = ax;
+        segAz = az;
+        segBx = bx;
+        segBz = bz;
+      }
+    }
   }
 
-  if (isPointInsideAnyBuilding(grid, rx, rz, radius)) {
+  // Strictly align heading yaw with segment tangent; flip when one-way o === -1
+  let tdx = segBx - segAx;
+  let tdz = segBz - segAz;
+  if (Math.hypot(tdx, tdz) < 1e-4) {
+    tdx = -Math.sin(match.yaw);
+    tdz = -Math.cos(match.yaw);
+  }
+  if (chosenRoad.o === -1) {
+    tdx = -tdx;
+    tdz = -tdz;
+  }
+  let ryaw = Math.atan2(-tdx, -tdz);
+
+  // Two-way road: shift gently to right-hand lane if clear of buildings & water
+  if (chosenRoad.o === undefined) {
+    const laneOff = Math.min(1.6, chosenRoad.width * 0.18);
+    const lx = rx + Math.cos(ryaw) * laneOff;
+    const lz = rz - Math.sin(ryaw) * laneOff;
+    const inWater = !chosenRoad.isBridge && map.water.length > 0 && pointInWater(lx, lz, map.water);
+    if (!inWater && !isPointInsideAnyBuilding(grid, lx, lz, radius + 0.2)) {
+      rx = lx;
+      rz = lz;
+    }
+  }
+
+  const badGroundWater = !chosenRoad.isBridge && map.water.length > 0 && pointInWater(rx, rz, map.water);
+  if (isPointInsideAnyBuilding(grid, rx, rz, radius) || badGroundWater) {
     const safeSpawn = findSpawnTransform(map, grid);
     rx = safeSpawn.x;
     rz = safeSpawn.z;
     ryaw = safeSpawn.yaw;
+    targetYHint = safeSpawn.onBridge ? safeSpawn.y : 0.24;
   }
-  const limit = Math.max(100, map.halfSize - 19);
+
+  const limit = Math.max(100, map.halfSize - 21);
   rx = Math.max(-limit, Math.min(limit, rx));
   rz = Math.max(-limit, Math.min(limit, rz));
-  const resetElev = queryRoadElevation(map, rx, rz);
+
+  const resetElev = querySurfaceHeight(map, rx, rz, targetYHint, 2.5);
   state.x = rx;
   state.y = resetElev.y;
   state.z = rz;
@@ -943,11 +1068,12 @@ export function resetCarToNearestRoad(
   state.signedSpeed = 0;
   state.steerAngle = 0;
   state.leanAngle = 0;
+  state.wheelSpin = 0;
   state.isDrifting = false;
   state.isBraking = false;
   state.isReversing = false;
   state.isBoosting = false;
-  state.onBridge = match.onBridge;
+  state.onBridge = resetElev.onBridge;
   state.collided = false;
   state.guardrailHit = false;
   state.guardrailHitIntensity = 0;
@@ -955,7 +1081,8 @@ export function resetCarToNearestRoad(
   state.driftIntensity = 0;
   state.brakeStopTimer = 0;
   state.reverseArmed = false;
-  return match;
+  state.nearBoundary = false;
+  return { ...match, x: rx, z: rz, yaw: ryaw, onBridge: resetElev.onBridge };
 }
 
 export function speedToKmh(speedMs: number): number {

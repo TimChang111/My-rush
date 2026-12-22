@@ -56,6 +56,7 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   z: 0,
   yaw: 0,
   steerAngle: 0,
+  nearBoundary: false,
 };
 
 export default function App() {
@@ -231,6 +232,7 @@ export default function App() {
       data-speed={telemetry.speedKmh}
       data-nitro={telemetry.nitro}
       data-road={telemetry.roadName}
+      data-boundary={telemetry.nearBoundary ? '1' : '0'}
     >
       {/* Hidden file picker for manual map_data.json import */}
       <input
@@ -360,6 +362,12 @@ export default function App() {
                 );
               })}
             </div>
+            <span
+              data-testid="version-badge"
+              className="font-speed rounded border border-white/15 bg-black/40 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/65"
+            >
+              v0.8.0
+            </span>
           </div>
 
           {/* Center-left Title Lockup & Primary Actions */}
@@ -513,6 +521,14 @@ export default function App() {
               {telemetry.onBridge && (
                 <span className="whitespace-nowrap text-[11px] font-bold text-amber-400">
                   高架
+                </span>
+              )}
+              {telemetry.nearBoundary && (
+                <span
+                  data-testid="boundary-notice"
+                  className="whitespace-nowrap text-[11px] font-bold text-red-400"
+                >
+                  已達邊界
                 </span>
               )}
             </div>
@@ -678,6 +694,16 @@ export default function App() {
                 );
               })}
             </div>
+            <span
+              data-testid="version-badge"
+              className={`font-speed rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
+                isDay
+                  ? 'border-slate-900/15 bg-white/75 text-slate-800'
+                  : 'border-white/15 bg-black/50 text-white/80'
+              }`}
+            >
+              v0.8.0
+            </span>
           </div>
 
           {/* Speedometer + Compact Nitro Bar */}

@@ -20,6 +20,7 @@ import {
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
 } from './elevatedGeometry';
+import { querySurfaceHeight } from './surfaceHeight';
 import { CarInput, getSignalLightState } from './types';
 
 const IDLE_INPUT: CarInput = {
@@ -126,19 +127,21 @@ test('map boundary clamp prevents leaving playable world extent', () => {
   assert.ok(state.x <= map.halfSize - 17.5, `expected car clamped inside boundary, x=${state.x}`);
 });
 
-test('bridge detection raises car smoothly and reset snaps back to nearest road', () => {
+test('bridge layer stays elevated while reset snaps back to nearest road', () => {
   const map = makeSimpleMap();
   const grid = buildBuildingSpatialGrid(map.buildings);
-  const state = createInitialCarState({ x: 120, y: 0.25, z: 0, yaw: 0 });
+  const state = createInitialCarState({ x: 120, y: 3.3, z: 0, yaw: 0, onBridge: true });
   for (let i = 0; i < 40; i++) {
     stepCarPhysics(state, IDLE_INPUT, 1 / 60, map, grid);
   }
   assert.equal(state.onBridge, true);
-  assert.ok(state.y > 2.5, `expected car elevated on bridge deck, y=${state.y}`);
+  assert.ok(state.y > 3.0, `expected car elevated on bridge deck, y=${state.y}`);
 
   // Move off-road and reset
   state.x = -120;
   state.z = 5;
+  state.y = 0.24;
+  state.onBridge = false;
   state.vx = 20;
   const match = resetCarToNearestRoad(state, map, grid);
   assert.equal(state.speed, 0);
@@ -194,7 +197,7 @@ test('elevated guardrail anti-fall clamps car to bridge deck and slides along ta
   }
 
   assert.ok(hitCount > 0, 'expected guardrail collision to trigger');
-  assert.ok(state.x < 7.3, `expected car kept inside bridge deck edge (+1.8m tolerance), x=${state.x}`);
+  assert.ok(state.x < 4.45, `expected car kept strictly inside solid guardrail edge, x=${state.x}`);
   assert.ok(state.y > 2.8, `expected car to remain elevated on bridge, y=${state.y}`);
   assert.ok(state.speed > 18, `expected car to keep sliding smoothly along guardrail, speed=${state.speed}`);
 });
@@ -357,3 +360,110 @@ test('brake key (S) stops at 0 km/h first and delays ~0.45s before reversing (or
   stepCarPhysics(state2, { ...IDLE_INPUT, brake: true }, 1 / 60, map, grid);
   assert.ok(state2.signedSpeed < 0, 'expected re-press of S from standstill to reverse right away');
 });
+
+test('v0.8.0 real-world speed scale: 180 km/h (50 m/s) travels ~500m in 10.0s wall-clock steps', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1500 },
+    roads: [{ t: 'trunk', p: [[0, -1000], [0, 1000]], l: 4 }],
+    buildings: [],
+  });
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const state = createInitialCarState({ x: 0, y: 0.25, z: 500, yaw: 0 }, 'car');
+  state.vx = 0;
+  state.vz = -50; // exact 180 km/h
+  state.speed = 50;
+  assert.equal(speedToKmh(state.speed), 180);
+
+  for (let i = 0; i < 600; i++) {
+    stepCarPhysics(state, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+  }
+  const dist = Math.abs(state.z - 500);
+  assert.ok(dist >= 485 && dist <= 530, `expected ~500m in 10s at ~180 km/h, got ${dist.toFixed(1)}m`);
+});
+
+test('v0.8.0 multi-layer surfaceHeight strictly isolates elevated decks from ground roads below', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      { t: 'primary', p: [[-100, 0], [100, 0]], n: '地面主幹道', l: 3 },
+      { t: 'trunk', p: [[0, -100], [0, 100]], n: '上層高架', l: 3, b: 1 },
+    ],
+    buildings: [],
+  });
+  const upper = querySurfaceHeight(map, 0, 0, 3.3, 2.5);
+  assert.equal(upper.onBridge, true);
+  assert.ok(upper.y > 3.0, `expected vehicle on elevated bridge to stay > 3.0m, got ${upper.y}`);
+
+  const lower = querySurfaceHeight(map, 0, 0, 0.24, 2.5);
+  assert.equal(lower.onBridge, false);
+  assert.ok(lower.y < 0.6, `expected vehicle underneath bridge to stay on ground road, got ${lower.y}`);
+});
+
+test('v0.8.0 hard riverbank blocks ground cars at >= 1.5m margin while bridges cross freely', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1000 },
+    roads: [
+      { t: 'primary', p: [[-100, 0], [100, 0]], n: '濱江路', l: 3 },
+      { t: 'trunk', p: [[0, -200], [0, 200]], n: '跨江大橋', l: 3, b: 1 },
+    ],
+    buildings: [],
+    water: [
+      { p: [[-300, 20], [300, 20], [300, 160], [-300, 160]], n: '嘉陵江' },
+    ],
+  });
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  // Ground car driving south (+Z -> yaw=PI) toward riverbank at z=20
+  const groundCar = createInitialCarState({ x: 30, y: 0.24, z: 5, yaw: Math.PI }, 'car');
+  for (let i = 0; i < 120; i++) {
+    stepCarPhysics(groundCar, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+  }
+  assert.ok(
+    groundCar.z <= 20 - 1.5,
+    `expected ground car blocked >= 1.5m inland from z=20 river edge, got z=${groundCar.z}`
+  );
+
+  // Elevated bridge car crosses freely over z=20..160 river!
+  const bridgeCar = createInitialCarState({ x: 0, y: 3.3, z: -10, yaw: Math.PI, onBridge: true }, 'car');
+  for (let i = 0; i < 140; i++) {
+    stepCarPhysics(bridgeCar, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+  }
+  assert.ok(bridgeCar.z > 40, `expected bridge car to cross freely over water, got z=${bridgeCar.z}`);
+});
+
+test('v0.8.0 boundary notice flags nearBoundary and R reset zeros velocity & aligns o === -1', () => {
+  const map = parseAndNormalizeMapData({
+    meta: { halfSize: 1500 },
+    roads: [
+      { t: 'trunk', p: [[0, -100], [0, 100]], o: -1, l: 3 },
+    ],
+    buildings: [],
+  });
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  const edgeCar = createInitialCarState({ x: 1475, y: 0.24, z: 0, yaw: -Math.PI / 2 }, 'car');
+  for (let i = 0; i < 30; i++) {
+    stepCarPhysics(edgeCar, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+  }
+  assert.ok(edgeCar.x <= 1480.01, `expected hard boundary clamp at 1480m, got ${edgeCar.x}`);
+  assert.equal(edgeCar.nearBoundary, true);
+
+  // Trigger R reset on one-way o === -1 road (segments point +Z -> flipped to -Z -> yaw === 0)
+  edgeCar.x = 2;
+  edgeCar.z = 0;
+  edgeCar.vx = 25;
+  edgeCar.vz = 15;
+  edgeCar.brakeStopTimer = 0.35;
+  edgeCar.isDrifting = true;
+  edgeCar.isBoosting = true;
+  resetCarToNearestRoad(edgeCar, map, grid);
+  assert.equal(edgeCar.vx, 0);
+  assert.equal(edgeCar.vz, 0);
+  assert.equal(edgeCar.speed, 0);
+  assert.equal(edgeCar.brakeStopTimer, 0);
+  assert.equal(edgeCar.isDrifting, false);
+  assert.equal(edgeCar.isBoosting, false);
+  assert.equal(edgeCar.nearBoundary, false);
+  assert.ok(Math.abs(edgeCar.yaw) < 0.01, `expected o===-1 road reset to face -Z (yaw=0), got ${edgeCar.yaw}`);
+});
+

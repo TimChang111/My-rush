@@ -13,6 +13,7 @@ import {
   stepCarPhysics,
 } from '../carPhysics';
 import { isPointInsideTunnel } from '../geoHelpers';
+import { querySurfaceHeight } from '../surfaceHeight';
 import {
   CameraMode,
   CarInput,
@@ -386,6 +387,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     let lastHudEmit = 0;
     let lastRoadCheck = 0;
     let currentRoadName = findNearestRoad(mapData, carState.x, carState.z).road.n || '無名街道';
+    const PHYS_STEP = 1 / 60;
+    let physAccum = 0;
+    let pendingCamSnap = false;
     let lastFrameTime = performance.now();
     let elapsed = 0;
     let frameId = 0;
@@ -415,6 +419,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         z: carState.z,
         yaw: carState.yaw,
         steerAngle: carState.steerAngle,
+        nearBoundary: carState.nearBoundary,
       });
     };
 
@@ -458,9 +463,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (disposed) return;
 
       const now = performance.now();
-      const dt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.05);
+      // Real elapsed wall-clock time (capped at 0.25s to avoid tab-switch spikes)
+      const frameDt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.25);
+      const dt = Math.min(frameDt, 0.05);
       lastFrameTime = now;
-      elapsed += dt;
+      elapsed += frameDt;
 
       // Update traffic signals cycle & v2 environment (river ripples + nearby POI signs)
       if (world.signals) {
@@ -477,9 +484,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         emitTelemetry(true);
       }
 
-      // Handle reset request
+      // Handle reset request (zero accumulator & snap camera behind tail immediately)
       if (pendingResetRef.current) {
         pendingResetRef.current = false;
+        physAccum = 0;
+        pendingCamSnap = true;
         resetCarToNearestRoad(carState, mapData, grid);
         emitTelemetry(true);
       }
@@ -505,7 +514,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           boost: keys.has('ShiftLeft') || keys.has('ShiftRight') || ti.boost,
         };
 
-        stepCarPhysics(carState, input, dt, mapData, grid);
+        // Fixed-timestep accumulator keeps 180 km/h (50 m/s) == 500m in ~10.0s real wall-clock
+        physAccum = Math.min(physAccum + frameDt, PHYS_STEP * 15);
+        let anyGuardrailHit = false;
+        let maxGuardrailIntensity = 0;
+        while (physAccum >= PHYS_STEP) {
+          stepCarPhysics(carState, input, PHYS_STEP, mapData, grid);
+          if (carState.guardrailHit) {
+            anyGuardrailHit = true;
+            if (carState.guardrailHitIntensity > maxGuardrailIntensity) {
+              maxGuardrailIntensity = carState.guardrailHitIntensity;
+            }
+          }
+          physAccum -= PHYS_STEP;
+        }
+        carState.guardrailHit = anyGuardrailHit;
+        carState.guardrailHitIntensity = maxGuardrailIntensity;
 
         // Guardrail scrape sparks + audio feedback
         if (carState.guardrailHit) {
@@ -517,7 +541,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
         // Emit drift tire smoke + amber sparks from rear wheel(s)
         if (carState.isDrifting && carState.speed > 7) {
-          smokeSpawnAcc += dt * (20 + carState.driftIntensity * 24);
+          smokeSpawnAcc += frameDt * (20 + carState.driftIntensity * 24);
           while (smokeSpawnAcc >= 1) {
             smokeSpawnAcc -= 1;
             const sin = Math.sin(carState.yaw);
@@ -548,7 +572,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           spawnSpark(carState.x + rearDist * sin, carState.y + 0.15, carState.z + rearDist * cos, true);
         }
       } else {
-        tourAngle += dt * 0.14;
+        physAccum = 0;
+        tourAngle += frameDt * 0.14;
       }
 
       // Update AI traffic (runs on Title screen too so city feels alive!)
@@ -563,7 +588,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // Update procedural Web Audio engine/drift/nitro mix
       sound.update({
         active: isPlaying,
-        speedRatio: carState.speed / (carState.vehicleType === 'scooter' ? 38 : 48),
+        speedRatio: carState.speed / (carState.vehicleType === 'scooter' ? 34 : 52),
         isDrifting: carState.isDrifting,
         driftIntensity: carState.driftIntensity,
         isBoosting: carState.isBoosting,
@@ -679,7 +704,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         camera.updateProjectionMatrix();
       } else {
         const mode = cameraModeRef.current;
-        const speedRatio = Math.min(1.25, carState.speed / 44);
+        const speedRatio = Math.min(1.25, carState.speed / 52);
         const boostFovBonus = carState.isBoosting ? 4.5 : 0;
 
         if (mode === 'chase') {
@@ -690,18 +715,31 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const height = inTunnel
             ? (isScooter ? 2.4 : 2.75)
             : (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
+          const desiredX = carState.x - fx * dist;
+          const desiredZ = carState.z - fz * dist;
+          const desiredFloor = querySurfaceHeight(mapData, desiredX, desiredZ, carState.y, 2.5).y + 1.8;
           _camTargetPos.set(
-            carState.x - fx * dist,
-            carState.y + height,
-            carState.z - fz * dist
+            desiredX,
+            Math.max(carState.y + height, desiredFloor),
+            desiredZ
           );
           _camLookTarget.set(
             carState.x + fx * 9.5,
             carState.y + 1.5,
             carState.z + fz * 9.5
           );
-          const posDamp = 1 - Math.exp(-9.0 * dt);
-          camera.position.lerp(_camTargetPos, posDamp);
+          if (pendingCamSnap) {
+            pendingCamSnap = false;
+            camera.position.copy(_camTargetPos);
+          } else {
+            const posDamp = 1 - Math.exp(-9.0 * dt);
+            camera.position.lerp(_camTargetPos, posDamp);
+          }
+          // Anti-clip protection: never allow chase camera to dip below bridge/road surface underneath it
+          const camFloorY = querySurfaceHeight(mapData, camera.position.x, camera.position.z, carState.y, 2.5).y + 1.8;
+          if (camera.position.y < camFloorY) {
+            camera.position.y = camFloorY;
+          }
           camera.lookAt(_camLookTarget);
           const targetFov = Math.min(76, 60 + speedRatio * 14 + boostFovBonus);
           camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.8 * dt));
@@ -714,12 +752,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             carState.z + fz * (8 + speedRatio * 10) + 10
           );
           _camLookTarget.set(carState.x + fx * 4, carState.y, carState.z + fz * 4);
-          camera.position.lerp(_camTargetPos, 1 - Math.exp(-7.5 * dt));
+          if (pendingCamSnap) {
+            pendingCamSnap = false;
+            camera.position.copy(_camTargetPos);
+          } else {
+            camera.position.lerp(_camTargetPos, 1 - Math.exp(-7.5 * dt));
+          }
           camera.lookAt(_camLookTarget);
           camera.fov += (54 - camera.fov) * (1 - Math.exp(-6 * dt));
           camera.updateProjectionMatrix();
         } else {
           // Hood / handlebar cam
+          pendingCamSnap = false;
           const fwdOff = isScooter ? 0.35 : 0.65;
           const camH = isScooter ? 1.72 : 1.62;
           _camTargetPos.set(

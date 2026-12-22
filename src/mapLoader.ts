@@ -137,9 +137,14 @@ function polylineLength(pts: Vec2Tuple[]): number {
   return total;
 }
 
+function smoothstep01(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
 /**
- * Splits a bridge polyline if needed and linearly tapers the elevation `py`
- * over `taperLen` meters from either the start or end down to `targetY`.
+ * Splits a bridge polyline at ~2.5m intervals along `taperLen` meters and smoothly
+ * eases elevation `py` down to `targetY` with zero jagged steps.
  */
 function taperBridgeEnd(
   pts: Vec2Tuple[],
@@ -148,67 +153,103 @@ function taperBridgeEnd(
   taperLen: number,
   targetY: number
 ): { p: Vec2Tuple[]; py: number[] } {
-  if (pts.length < 2 || taperLen <= 0.1) return { p: pts, py };
+  if (pts.length < 2 || taperLen <= 0.5) return { p: pts, py };
 
   const workP = fromStart ? [...pts] : [...pts].reverse();
   const workY = fromStart ? [...py] : [...py].reverse();
 
-  // First ensure there is an exact cut vertex at distance `taperLen` from index 0
+  // Subdivide the first `taperLen` meters roughly every 2.5m for continuous smooth slope
+  const stepDist = 2.5;
+  const subP: Vec2Tuple[] = [workP[0]];
+  const subY: number[] = [workY[0]];
   let accum = 0;
+
   for (let i = 0; i < workP.length - 1; i++) {
     const [ax, az] = workP[i];
     const [bx, bz] = workP[i + 1];
+    const ya = workY[i];
+    const yb = workY[i + 1];
     const segLen = Math.hypot(bx - ax, bz - az);
-    if (accum + segLen > taperLen + 0.05) {
-      const remain = taperLen - accum;
-      if (remain > 0.05 && segLen > 1e-5) {
-        const t = remain / segLen;
-        const cutX = ax + (bx - ax) * t;
-        const cutZ = az + (bz - az) * t;
-        const cutY = workY[i] + (workY[i + 1] - workY[i]) * t;
-        workP.splice(i + 1, 0, [cutX, cutZ]);
-        workY.splice(i + 1, 0, cutY);
+
+    if (accum < taperLen && segLen > 0.05) {
+      const startD = accum;
+      const endD = accum + segLen;
+      const limitD = Math.min(endD, taperLen);
+      for (let d = Math.floor(startD / stepDist + 1) * stepDist; d < limitD - 0.1; d += stepDist) {
+        const t = (d - startD) / segLen;
+        subP.push([ax + (bx - ax) * t, az + (bz - az) * t]);
+        subY.push(ya + (yb - ya) * t);
       }
-      break;
+      if (endD > taperLen + 0.1) {
+        const tCut = (taperLen - startD) / segLen;
+        subP.push([ax + (bx - ax) * tCut, az + (bz - az) * tCut]);
+        subY.push(ya + (yb - ya) * tCut);
+      }
     }
+    subP.push([bx, bz]);
+    subY.push(yb);
     accum += segLen;
   }
 
-  // Apply linear slope from targetY at index 0 up to bridge deck height at taperLen
+  // Apply smoothstep slope from targetY at index 0 up to bridge deck height at taperLen
   const totalLen = Math.max(taperLen, 0.001);
+  const startBaseY = subY[0];
   let d = 0;
-  const startBaseY = workY[0];
-  workY[0] = Math.min(workY[0], targetY);
-  for (let i = 0; i < workP.length - 1; i++) {
-    const segLen = Math.hypot(
-      workP[i + 1][0] - workP[i][0],
-      workP[i + 1][1] - workP[i][1]
-    );
+  subY[0] = Math.min(subY[0], targetY);
+  for (let i = 0; i < subP.length - 1; i++) {
+    const segLen = Math.hypot(subP[i + 1][0] - subP[i][0], subP[i + 1][1] - subP[i][1]);
     d += segLen;
     if (d <= taperLen + 0.05) {
-      const ratio = Math.min(1, d / totalLen);
+      const ratio = smoothstep01(d / totalLen);
       const slopeY = targetY + (startBaseY - targetY) * ratio;
-      workY[i + 1] = Math.min(workY[i + 1], slopeY);
+      subY[i + 1] = Math.min(subY[i + 1], slopeY);
     } else {
       break;
     }
   }
 
   if (!fromStart) {
-    workP.reverse();
-    workY.reverse();
+    subP.reverse();
+    subY.reverse();
   }
-  return { p: workP, py: workY };
+  return { p: subP, py: subY };
+}
+
+/**
+ * Generates a subdivided (~2.5m spacing) sloped connector ramp between a bridge tip
+ * and a ground road point so mesh and physics match vertex-for-vertex.
+ */
+function buildSubdividedRamp(
+  startPt: Vec2Tuple,
+  endPt: Vec2Tuple,
+  startY: number,
+  endY: number
+): { p: Vec2Tuple[]; py: number[] } {
+  const len = Math.hypot(endPt[0] - startPt[0], endPt[1] - startPt[1]);
+  const segs = Math.max(1, Math.ceil(len / 2.5));
+  const p: Vec2Tuple[] = [];
+  const py: number[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    p.push([
+      startPt[0] + (endPt[0] - startPt[0]) * t,
+      startPt[1] + (endPt[1] - startPt[1]) * t,
+    ]);
+    py.push(startY + (endY - startY) * smoothstep01(t));
+  }
+  return { p, py };
 }
 
 /**
  * Detects isolated b:1 bridge endpoints (> 8m from any other b:1 endpoint).
- * - Within 20m of a non-bridge road: adds a sloped asphalt connector ramp with low guardrails
- *   (and tapers the bridge tip slightly if the gap is very short so the slope stays smooth).
+ * - Boundary-clipped endpoints (|x| or |z| >= halfSize - 5): keep FULL elevated bridge
+ *   deck height right up to the map edge so cross-river bridges never plunge into water!
+ * - Within 20m of a non-bridge road: adds a smooth subdivided connector ramp.
  * - Otherwise: smoothly tapers the final 30m of the bridge down to ground level.
  */
 export function connectBridgeEndpointsAndRamps(
-  roads: NormalizedRoad[]
+  roads: NormalizedRoad[],
+  halfSize = 1500
 ): NormalizedRoad[] {
   const bridgeIndices: number[] = [];
   const groundRoads: NormalizedRoad[] = [];
@@ -222,6 +263,9 @@ export function connectBridgeEndpointsAndRamps(
   }
 
   if (bridgeIndices.length === 0) return roads;
+
+  const isBoundaryClipped = (ex: number, ez: number): boolean =>
+    Math.abs(ex) >= halfSize - 5 || Math.abs(ez) >= halfSize - 5;
 
   const isEndpointConnected = (
     selfIdx: number,
@@ -286,12 +330,14 @@ export function connectBridgeEndpointsAndRamps(
     let pts = road.p;
     let py = road.p.map(() => baseY);
 
-    const startIsolated = !isEndpointConnected(bIdx, pts[0][0], pts[0][1]);
-    const endIsolated = !isEndpointConnected(
-      bIdx,
-      pts[pts.length - 1][0],
-      pts[pts.length - 1][1]
-    );
+    const startPt0 = pts[0];
+    const endPt0 = pts[pts.length - 1];
+    const startIsolated =
+      !isBoundaryClipped(startPt0[0], startPt0[1]) &&
+      !isEndpointConnected(bIdx, startPt0[0], startPt0[1]);
+    const endIsolated =
+      !isBoundaryClipped(endPt0[0], endPt0[1]) &&
+      !isEndpointConnected(bIdx, endPt0[0], endPt0[1]);
 
     const totalLen = polylineLength(pts);
     const maxPerEnd =
@@ -309,13 +355,11 @@ export function connectBridgeEndpointsAndRamps(
         const gap = near.dist;
         let rampStartY = baseY;
 
-        if (gap <= 0.35) {
-          // Endpoint essentially sits on the normal road: taper the bridge deck directly down
+        if (gap <= 1.2) {
           const tapered = taperBridgeEnd(pts, py, fromStart, maxPerEnd, targetY);
           pts = tapered.p;
           py = tapered.py;
         } else {
-          // Keep total descent run smooth (~30m): if gap is short, share slope with bridge end
           const bridgeShareLen = Math.min(maxPerEnd, Math.max(0, BRIDGE_TAPER_LEN - gap));
           if (bridgeShareLen > 0.5) {
             const totalRun = gap + bridgeShareLen;
@@ -325,13 +369,11 @@ export function connectBridgeEndpointsAndRamps(
             py = tapered.py;
           }
 
+          const rampGeom = buildSubdividedRamp([ex, ez], [near.x, near.z], rampStartY, targetY);
           generatedRamps.push({
             t: road.t,
-            p: [
-              [ex, ez],
-              [near.x, near.z],
-            ],
-            py: [rampStartY, targetY],
+            p: rampGeom.p,
+            py: rampGeom.py,
             n: road.n || near.road.n,
             width: Math.max(8.8, Math.min(road.width, Math.max(road.width * 0.94, near.road.width))),
             isBridge: false,
@@ -341,7 +383,6 @@ export function connectBridgeEndpointsAndRamps(
           });
         }
       } else {
-        // No normal road within 20m: smoothly taper final 30m down to ground level
         const tapered = taperBridgeEnd(pts, py, fromStart, maxPerEnd, 0.08);
         pts = tapered.p;
         py = tapered.py;
@@ -642,7 +683,7 @@ export function parseAndNormalizeMapData(
 
   const version = typeof raw.meta?.version === 'number' ? raw.meta.version : 1;
 
-  const connectedRoads = connectBridgeEndpointsAndRamps(roads);
+  const connectedRoads = connectBridgeEndpointsAndRamps(roads, halfSize);
 
   return {
     version,

@@ -165,11 +165,12 @@ export function collectElevatedJointCaps(
           const dy = Math.abs(ea[2] - eb[2]);
           // Keep sloped ramp ends clear of flat caps when dropping toward ground
           const minY = Math.min(ea[2], eb[2]);
-          const maxDy = minY < 0.8 ? 0.9 : 2.2;
-          if (d < 18 && dy < maxDy) {
+          if (minY < 2.2) continue;
+          const maxDy = 1.6;
+          if (d < 16 && dy < maxDy) {
             const radius = Math.min(
-              18,
-              Math.max(ra.width, rb.width) * 0.58 + d * 0.52 + 2.2
+              10.5,
+              Math.max(ra.width, rb.width) * 0.48 + d * 0.25 + 1.0
             );
             pushMergedCap(caps, {
               x: (ea[0] + eb[0]) * 0.5,
@@ -201,10 +202,10 @@ export function collectElevatedJointCaps(
         continue;
       }
       const hit = segmentIntersection2D(s1, s2);
-      if (hit) {
+      if (hit && hit.y >= 2.2) {
         const radius = Math.min(
-          18,
-          Math.max(s1.halfWidth, s2.halfWidth) + 3.4
+          10.5,
+          Math.max(s1.halfWidth, s2.halfWidth) + 1.8
         );
         pushMergedCap(caps, {
           x: hit.x,
@@ -216,8 +217,7 @@ export function collectElevatedJointCaps(
     }
   }
 
-  // 3. Elevated bridge endpoints terminating within 18m of another elevated bridge body
-  // (catches Y/T-shaped ramp merges like 嘉陵江滨江路 *_link forks without flattening sloped ramps)
+  // 3. Elevated bridge endpoints terminating within 16m of another elevated bridge body
   for (let i = 0; i < roads.length; i++) {
     const r = roads[i];
     if (!r.isBridge) continue;
@@ -231,7 +231,7 @@ export function collectElevatedJointCaps(
       ],
     ];
     for (const [ex, ez, ey] of endpoints) {
-      if (ey < 1.0) continue; // Skip grounded bridge tips
+      if (ey < 2.2) continue;
       for (const s of segs) {
         if (s.roadIdx === i) continue;
         if (!roads[s.roadIdx].isBridge) continue;
@@ -253,10 +253,10 @@ export function collectElevatedJointCaps(
         const cz = s.az + dz * t;
         const cy = s.ya + (s.yb - s.ya) * t;
         const d = Math.hypot(ex - cx, ez - cz);
-        if (d < 18 && cy > 1.2 && Math.abs(ey - cy) < 1.0) {
+        if (d < 16 && cy >= 2.2 && Math.abs(ey - cy) < 1.0) {
           const radius = Math.min(
-            18,
-            Math.max(r.width * 0.5, s.halfWidth) + d * 0.5 + 2.4
+            10.5,
+            Math.max(r.width * 0.5, s.halfWidth) + d * 0.25 + 1.2
           );
           pushMergedCap(caps, {
             x: (ex + cx) * 0.5,

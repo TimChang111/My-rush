@@ -74,8 +74,9 @@ test('parseAndNormalizeMapData connects isolated bridge endpoints via sloped ram
   // Two connector ramps generated (one for (240,0)->(252,0), one for (707.6,-761)->(707.6,-759.5))
   assert.equal(ramps.length, 2);
   for (const ramp of ramps) {
-    assert.ok(ramp.py![0] > ramp.py![1], 'ramp should slope down from bridge toward ground road');
-    assert.ok(ramp.py![1] < 0.4, `ramp bottom should match ground road height, got ${ramp.py![1]}`);
+    assert.ok(ramp.py!.length >= 2);
+    assert.ok(ramp.py![0] > ramp.py![ramp.py!.length - 1], 'ramp should slope down from bridge toward ground road');
+    assert.ok(ramp.py![ramp.py!.length - 1] < 0.4, `ramp bottom should match ground road height, got ${ramp.py![ramp.py!.length - 1]}`);
   }
 });
 
@@ -107,8 +108,9 @@ test('parseAndNormalizeMapData strips closing duplicate vertices and parses star
 
   const diskData = parseAndNormalizeMapData(diskRaw, '/map_data.json');
   const rampCount = diskData.roads.filter((r) => r.isRamp).length;
-  assert.equal(rampCount, 8);
-  assert.equal(diskData.roads.length, 522);
+  // Boundary-clipped bridge ends (e.g. 黄花园大桥 at ±1500) no longer spawn folded back-ramps
+  assert.equal(rampCount, 6);
+  assert.equal(diskData.roads.length, 520);
   assert.equal(diskData.buildings.length, 909);
   assert.equal(diskData.signals.length, 16);
 });
@@ -121,7 +123,7 @@ test('parseAndNormalizeMapData parses public/map_data_v2.json with water holes, 
 
   assert.equal(data.version, 2);
   assert.equal(data.envHalfSize, 1750);
-  assert.equal(data.roads.length, 522);
+  assert.equal(data.roads.length, 520);
   assert.equal(data.buildings.length, 909);
   assert.equal(data.signals.length, 16);
   assert.equal(data.water.length, 5);
@@ -132,6 +134,18 @@ test('parseAndNormalizeMapData parses public/map_data_v2.json with water holes, 
   assert.equal(data.busStops.length, 73);
   assert.equal(data.walkways.length, 8);
   assert.equal(data.trees.length, 1);
+
+  // Confirm boundary-clipped Huanghuayuan Bridge ends remain at full deck height (> 3.2m)
+  const hhy = data.roads.filter((r) => r.isBridge && r.n.includes('黄花园大桥'));
+  assert.ok(hhy.length >= 2);
+  for (const seg of hhy) {
+    for (let i = 0; i < seg.p.length; i++) {
+      if (Math.abs(seg.p[i][1]) >= 1495) {
+        const y = seg.py ? seg.py[i] : seg.yOffset;
+        assert.ok(y >= 3.2, `expected Huanghuayuan Bridge boundary vertex elevated >= 3.2m, got ${y}`);
+      }
+    }
+  }
 
   const tunnels = data.roads.filter((r) => r.isTunnel);
   assert.equal(tunnels.length, 57);

@@ -10,7 +10,8 @@ import {
   isPointInsideOtherElevatedDeck,
 } from './elevatedGeometry';
 import { createFacadeTextureLibrary } from './envTextures';
-import { pointInWater } from './geoHelpers';
+import { closestPointOnSeg2D, pointInRing2D, pointInWater } from './geoHelpers';
+import { sampleRoadSegmentY } from './surfaceHeight';
 import {
   BuildingCategory,
   CityMapData,
@@ -18,7 +19,9 @@ import {
   LightingMode,
   NormalizedBuilding,
   NormalizedRoad,
+  WalkwayItem,
   WaterPolygon,
+  ZonePolygon,
 } from './types';
 
 export {
@@ -557,11 +560,41 @@ function pushSlopedPrism(
   pushQuad(pos, norm, uv, ...bRB, ...bLB, ...bLT, ...bRT, 0, 0, 1, 1);
 }
 
+function isPointInPlazaOrWalkway(
+  px: number,
+  pz: number,
+  plazas: ZonePolygon[],
+  walkways: WalkwayItem[]
+): boolean {
+  for (const z of plazas) {
+    if (px < z.minX - 1 || px > z.maxX + 1 || pz < z.minZ - 1 || pz > z.maxZ + 1) continue;
+    if (pointInRing2D(px, pz, z.p)) return true;
+  }
+  for (const wk of walkways) {
+    for (let i = 0; i < wk.p.length - 1; i++) {
+      const [ax, az] = wk.p[i];
+      const [bx, bz] = wk.p[i + 1];
+      if (
+        px < Math.min(ax, bx) - 4.5 ||
+        px > Math.max(ax, bx) + 4.5 ||
+        pz < Math.min(az, bz) - 4.5 ||
+        pz > Math.max(az, bz) + 4.5
+      ) continue;
+      if (closestPointOnSeg2D(px, pz, ax, az, bx, bz).distSq <= 4.0 * 4.0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function buildRoadGeometries(
   roads: NormalizedRoad[],
   elevatedSegs: ElevatedSegmentInfo[],
   jointCaps: DeckJointCap[],
-  waterPolys: WaterPolygon[]
+  waterPolys: WaterPolygon[],
+  plazas: ZonePolygon[],
+  walkways: WalkwayItem[]
 ): {
   roadGeo: THREE.BufferGeometry | null;
   markingGeo: THREE.BufferGeometry | null;
@@ -587,8 +620,8 @@ function buildRoadGeometries(
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
       const [bx, bz] = road.p[i + 1];
-      const yA = road.py ? road.py[i] : road.yOffset;
-      const yB = road.py ? road.py[i + 1] : road.yOffset;
+      const yA = sampleRoadSegmentY(road, i, 0);
+      const yB = sampleRoadSegmentY(road, i, 1);
       const dx = bx - ax;
       const dz = bz - az;
       const len = Math.hypot(dx, dz);
@@ -611,10 +644,19 @@ function buildRoadGeometries(
         0, 0, 1, vScale
       );
 
-      // Intersection round caps so bends look seamless
-      pushDisc(rPos, rNorm, rUv, ax, yA, az, hw, 8);
-      if (i === road.p.length - 2) {
-        pushDisc(rPos, rNorm, rUv, bx, yB, bz, hw, 8);
+      // Only add small vertex bend-fill caps on genuine corners (> ~12 deg) so straight roads
+      // and ground intersections never display oversized dark circular blobs.
+      if (i > 0) {
+        const [prevX, prevZ] = road.p[i - 1];
+        const pdx = ax - prevX;
+        const pdz = az - prevZ;
+        const plen = Math.hypot(pdx, pdz);
+        if (plen > 0.25) {
+          const dot = (pdx / plen) * ux + (pdz / plen) * uz;
+          if (dot < 0.978) {
+            pushDisc(rPos, rNorm, rUv, ax, yA, az, hw * 0.98, 10);
+          }
+        }
       }
 
       // Dashed center markings on main roads
@@ -680,13 +722,15 @@ function buildRoadGeometries(
             const ez = az + dz * t1 + oz;
             const ey = yA + (yB - yA) * t1;
 
+            const groundedGuard = my < 1.3;
             if (
               isPointInsideOtherElevatedDeck(mx, my, mz, roadIdx, elevatedSegs) ||
               isPointInsideOtherElevatedDeck(sx, sy, sz, roadIdx, elevatedSegs) ||
               isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs) ||
               isPointInsideJointCap(mx, my, mz, jointCaps, 0.2) ||
               isPointInsideJointCap(sx, sy, sz, jointCaps, 0.2) ||
-              isPointInsideJointCap(ex, ey, ez, jointCaps, 0.2)
+              isPointInsideJointCap(ex, ey, ez, jointCaps, 0.2) ||
+              (groundedGuard && isPointInPlazaOrWalkway(mx, mz, plazas, walkways))
             ) {
               continue;
             }
@@ -740,13 +784,11 @@ function buildRoadGeometries(
     }
   }
 
-  // Smooth circular asphalt deck joint caps sealing V-shaped notch gaps where
-  // elevated bridges and ramps meet or merge at an angle.
+  // High elevated deck joint caps only (y >= 2.2m), never dark discs on ground intersections
   for (const cap of jointCaps) {
+    if (cap.y < 2.2) continue;
     pushDisc(rPos, rNorm, rUv, cap.x, cap.y + 0.01, cap.z, cap.radius, 16);
-    if (cap.y > 0.6) {
-      pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 0.16), cap.z, cap.radius + 0.15, 16);
-    }
+    pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 0.16), cap.z, cap.radius + 0.15, 16);
   }
 
   const makeGeo = (pos: number[], norm: number[], uv: number[]) => {
@@ -1102,8 +1144,8 @@ function buildBridgeReflectors(
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
       const [bx, bz] = road.p[i + 1];
-      const yA = road.py ? road.py[i] : road.yOffset;
-      const yB = road.py ? road.py[i + 1] : road.yOffset;
+      const yA = sampleRoadSegmentY(road, i, 0);
+      const yB = sampleRoadSegmentY(road, i, 1);
       const dx = bx - ax;
       const dz = bz - az;
       const len = Math.hypot(dx, dz);
@@ -1337,7 +1379,15 @@ export function buildCityWorld(
 
   const elevatedSegs = collectElevatedSegments(map.roads);
   const jointCaps = collectElevatedJointCaps(map.roads, elevatedSegs);
-  const roadGeos = buildRoadGeometries(map.roads, elevatedSegs, jointCaps, map.water);
+  const plazaZones = map.zones.filter((z) => z.k === 'p');
+  const roadGeos = buildRoadGeometries(
+    map.roads,
+    elevatedSegs,
+    jointCaps,
+    map.water,
+    plazaZones,
+    map.walkways
+  );
   if (roadGeos.roadGeo) {
     const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
     root.add(roadMesh);
