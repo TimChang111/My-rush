@@ -24,6 +24,11 @@ import {
   isPointInsideOtherElevatedDeck,
 } from './elevatedGeometry';
 import { querySurfaceHeight } from './surfaceHeight';
+import {
+  TUNNEL_INNER_HEIGHT,
+  buildTunnelChains,
+  getTunnelInnerHalfWidth,
+} from './tunnelChains';
 import { CarInput, getSignalLightState } from './types';
 
 const IDLE_INPUT: CarInput = {
@@ -604,4 +609,86 @@ test('v0.8.1 teleport presets 1/2/3 zero velocity and place cleanly on bridges &
   assert.equal(pointInWater(s.x, s.z, map.water), false, 'Yangtze teleport must NOT start inside water');
   assert.equal(isPointInsideAnyBuilding(grid, s.x, s.z, 1.5), false, 'Yangtze teleport must NOT overlap building');
   assert.ok(Math.abs(s.x) <= map.halfSize - 100 && Math.abs(s.z) <= map.halfSize - 100);
+});
+
+test('v0.9.0 hollow tunnel chains merge connected tu===1 segments and expose portals only at open ends', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const net = buildTunnelChains(map.roads, 6.0);
+
+  const tunnelRoadCount = map.roads.filter((r) => r.isTunnel && !r.isBridge).length;
+  assert.equal(tunnelRoadCount, 57, `expected 57 tunnel road segments, got ${tunnelRoadCount}`);
+  assert.equal(net.chains.length, 27, `expected 27 continuous tunnel chains, got ${net.chains.length}`);
+  assert.equal(net.portals.length, 58, `expected 58 exposed tunnel portals, got ${net.portals.length}`);
+  assert.ok(TUNNEL_INNER_HEIGHT >= 7.2, `expected tunnel inner height >= 7.2m, got ${TUNNEL_INNER_HEIGHT}`);
+
+  for (const road of map.roads) {
+    if (!road.isTunnel || road.isBridge) continue;
+    const innerHw = getTunnelInnerHalfWidth(road);
+    assert.ok(
+      innerHw >= road.width * 0.5 + 1.2 - 1e-6,
+      `expected inner half-width >= roadHalfWidth + 1.2m for ${road.n}`
+    );
+  }
+
+  for (const portal of net.portals) {
+    const len = Math.hypot(portal.outX, portal.outZ);
+    assert.ok(Math.abs(len - 1) < 1e-3, 'expected normalized outward portal vector');
+  }
+});
+
+test('v0.9.0 teleport presets 4 (Xinyi ramp) and 5 (tunnel portal) zero velocity and aim accurately', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const net = buildTunnelChains(map.roads, 6.0);
+
+  const s = createInitialCarState({ x: 0, y: 0.24, z: 0, yaw: 0 }, 'car');
+
+  // Preset 4: Xinyi Street ramp straight approach
+  s.vx = 22;
+  s.isBoosting = true;
+  const p4 = teleportCarToPreset(s, map, grid, 4);
+  assert.equal(s.speed, 0);
+  assert.equal(s.vx, 0);
+  assert.equal(s.vz, 0);
+  assert.equal(s.isBoosting, false);
+  assert.ok(p4.road.n.includes('信义街'), `expected Xinyi Street ramp, got ${p4.road.n}`);
+  assert.ok(p4.road.isBridge || p4.road.isRamp, 'expected preset 4 on elevated ramp');
+
+  // Preset 5: Outside exposed tunnel portal facing strictly INWARD in open daylight
+  s.vx = 18;
+  s.isDrifting = true;
+  const p5 = teleportCarToPreset(s, map, grid, 5);
+  assert.equal(s.speed, 0);
+  assert.equal(s.vx, 0);
+  assert.equal(s.vz, 0);
+  assert.equal(s.isDrifting, false);
+  assert.equal(pointInWater(s.x, s.z, map.water), false, 'tunnel portal teleport must be dry');
+  assert.equal(isPointInsideAnyBuilding(grid, s.x, s.z, 1.5), false, 'tunnel portal teleport must clear buildings');
+  assert.ok(
+    p5.road.n.includes('临江门') ||
+      p5.road.n.includes('朝天门') ||
+      p5.road.n.includes('千厮门') ||
+      p5.road.n.includes('东水门'),
+    `expected named Chongqing tunnel portal, got ${p5.road.n}`
+  );
+  const spawnSurf = querySurfaceHeight(map, s.x, s.z, 0.24, 3.0);
+  assert.equal(spawnSurf.onBridge, false, 'tunnel portal teleport must not sit on an elevated bridge hump');
+  assert.equal(Boolean(spawnSurf.road?.isTunnel), false, 'tunnel portal teleport must start in open daylight outside tunnel');
+
+  let bestDist = Infinity;
+  let bestPortal = net.portals[0];
+  for (const portal of net.portals) {
+    const d = Math.hypot(s.x - portal.x, s.z - portal.z);
+    if (d < bestDist) {
+      bestDist = d;
+      bestPortal = portal;
+    }
+  }
+  assert.ok(bestDist >= 25 && bestDist <= 42, `expected ~32-35m from portal opening, got ${bestDist.toFixed(1)}m`);
+  const fwdX = -Math.sin(s.yaw);
+  const fwdZ = -Math.cos(s.yaw);
+  const inwardDot = fwdX * -bestPortal.outX + fwdZ * -bestPortal.outZ;
+  assert.ok(inwardDot > 0.95, `expected car facing directly INTO tunnel portal, dot=${inwardDot.toFixed(3)}`);
 });

@@ -226,6 +226,12 @@ export default function App() {
         } else if (e.code === 'Digit3') {
           e.preventDefault();
           handleTeleport(3);
+        } else if (e.code === 'Digit4') {
+          e.preventDefault();
+          handleTeleport(4);
+        } else if (e.code === 'Digit5') {
+          e.preventDefault();
+          handleTeleport(5);
         }
       }
     };
@@ -385,7 +391,7 @@ export default function App() {
               data-testid="version-badge"
               className="font-speed rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
             >
-              v0.8.1
+              v0.9.0
             </span>
           </div>
 
@@ -520,7 +526,7 @@ export default function App() {
       {/* Active Playing HUD (minimal perimeter clusters, >=85% clear center) */}
       {phase === 'playing' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-10">
-          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v0.8.1 badge */}
+          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v0.9.0 badge */}
           <div
             className="fixed left-3 top-3 z-20 flex max-w-[52vw] items-center gap-1.5 sm:left-1/2 sm:top-4 sm:max-w-none sm:-translate-x-1/2"
           >
@@ -555,9 +561,19 @@ export default function App() {
                   : 'border-white/18 bg-[#12111d]/84 text-white/85'
               }`}
             >
-              v0.8.1
+              v0.9.0
             </span>
           </div>
+
+          {/* Upper-center map outer boundary lock prompt (±1480m) */}
+          {telemetry.nearBoundary && (
+            <div
+              data-testid="boundary-banner"
+              className="pointer-events-none fixed left-1/2 top-16 z-30 -translate-x-1/2 rounded-lg border border-red-400/50 bg-[#1a0d12]/88 px-3.5 py-1.5 text-xs font-bold tracking-wide text-red-200 shadow-lg sm:top-[4.5rem] sm:text-sm"
+            >
+              已達地圖邊界（請倒車或按 R 折返）
+            </div>
+          )}
 
           {/* Top-Left (when touch controls visible) or Bottom-Left (desktop): MiniMap + subtle teleport hint */}
           <div
@@ -569,7 +585,7 @@ export default function App() {
           >
             <div
               data-testid="teleport-hint"
-              className={`hud-text-shadow flex items-center gap-1.5 text-[10px] font-medium ${
+              className={`hud-text-shadow flex flex-wrap items-center gap-1 text-[10px] font-medium ${
                 isDay ? 'text-slate-800/85' : 'text-white/75'
               }`}
             >
@@ -580,7 +596,7 @@ export default function App() {
                   e.currentTarget.blur();
                   handleTeleport(1);
                 }}
-                className="cursor-pointer rounded bg-black/35 px-1 py-0.5 text-white/90 hover:bg-black/55"
+                className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
               >
                 [1]千廝門
               </button>
@@ -591,7 +607,7 @@ export default function App() {
                   e.currentTarget.blur();
                   handleTeleport(2);
                 }}
-                className="cursor-pointer rounded bg-black/35 px-1 py-0.5 text-white/90 hover:bg-black/55"
+                className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
               >
                 [2]黃花園
               </button>
@@ -602,9 +618,31 @@ export default function App() {
                   e.currentTarget.blur();
                   handleTeleport(3);
                 }}
-                className="cursor-pointer rounded bg-black/35 px-1 py-0.5 text-white/90 hover:bg-black/55"
+                className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
               >
                 [3]長江岸
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleTeleport(4);
+                }}
+                className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
+              >
+                [4]信義匝道
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleTeleport(5);
+                }}
+                className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
+              >
+                [5]隧道口
               </button>
             </div>
             <MiniMap

@@ -264,7 +264,7 @@ export const MiniMap: React.FC<MiniMapProps> = ({
 
   return (
     <div
-      className={`rounded-xl border p-1 shadow-lg ${borderClass} ${className}`}
+      className={`w-fit self-start rounded-xl border p-1 shadow-lg ${borderClass} ${className}`}
       aria-label="小地圖"
     >
       <canvas

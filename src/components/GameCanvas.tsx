@@ -734,14 +734,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const mode = cameraModeRef.current;
         const speedRatio = Math.min(1.25, carState.speed / 52);
         const boostFovBonus = carState.isBoosting ? 4.5 : 0;
+        const inTunnel = isPointInsideTunnel(mapData.roads, carState.x, carState.z, carState.y);
+
+        // Subtle automatic headlight/lamp boost inside tunnels even during bright daytime
+        const activeRig = isScooter ? scooterRig : carRig;
+        const baseCfg = LIGHTING_PRESETS[lightingRef.current];
+        const targetBeamOpacity = inTunnel ? Math.max(baseCfg.headlightOpacity, 0.58) : baseCfg.headlightOpacity;
+        const targetSpotIntensity = inTunnel ? Math.max(baseCfg.headlightIntensity, 28) : baseCfg.headlightIntensity;
+        const targetLampEmissive = inTunnel ? 2.4 : (lightingRef.current === 'day' ? 0.5 : 2.6);
+        activeRig.headlightBeamMat.opacity += (targetBeamOpacity - activeRig.headlightBeamMat.opacity) * (1 - Math.exp(-6.0 * dt));
+        activeRig.headlightSpot.intensity += (targetSpotIntensity - activeRig.headlightSpot.intensity) * (1 - Math.exp(-6.0 * dt));
+        activeRig.headlightLampMat.emissiveIntensity += (targetLampEmissive - activeRig.headlightLampMat.emissiveIntensity) * (1 - Math.exp(-6.0 * dt));
 
         if (mode === 'chase') {
-          const inTunnel = isPointInsideTunnel(mapData.roads, carState.x, carState.z, carState.y);
           const dist = inTunnel
-            ? (isScooter ? 5.2 : 6.2)
+            ? (isScooter ? 5.6 : 6.5)
             : (isScooter ? 7.8 : 10.6) + speedRatio * 2.1 + (carState.isBoosting ? 1.1 : 0);
           const height = inTunnel
-            ? (isScooter ? 2.4 : 2.75)
+            ? (isScooter ? 2.25 : 2.5)
             : (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
           const desiredX = carState.x - fx * dist;
           const desiredZ = carState.z - fz * dist;
@@ -752,15 +762,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 querySurfaceHeight(mapData, desiredX, desiredZ, carState.y, 3.0).y + 1.8
               )
             : Math.max(0.8, carState.y + 1.4);
+          const desiredMaxY = inTunnel ? carState.y + 6.1 : Infinity;
           _camTargetPos.set(
             desiredX,
-            Math.max(carState.y + height, desiredMinY),
+            Math.min(desiredMaxY, Math.max(carState.y + height, desiredMinY)),
             desiredZ
           );
           _camLookTarget.set(
-            carState.x + fx * 9.5,
-            carState.y + 1.5,
-            carState.z + fz * 9.5
+            carState.x + fx * (inTunnel ? 14 : 9.5),
+            carState.y + (inTunnel ? 1.85 : 1.5),
+            carState.z + fz * (inTunnel ? 14 : 9.5)
           );
           if (pendingCamSnap) {
             pendingCamSnap = false;
@@ -768,12 +779,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           } else {
             const posDamp = 1 - Math.exp(-9.0 * dt);
             camera.position.lerp(_camTargetPos, posDamp);
-            // Decouple vertical height immediately if car dropped/changed layer so camera never gets stuck
+            // Decouple vertical height immediately if car dropped/changed layer or entered tunnel
             const yDamp = 1 - Math.exp(-12.0 * dt);
             camera.position.y += (_camTargetPos.y - camera.position.y) * yDamp;
           }
-          // Anti-clip protection: track real carState.y cleanly; when elevated, stay above deck surface
-          if (isCarElevated) {
+          // Anti-clip protection: keep inside tunnel ceiling (y <= +6.1m inside 7.8m roof) and above deck surface
+          if (inTunnel) {
+            const tunnelCeilY = carState.y + 6.1;
+            const tunnelFloorY = carState.y + 1.35;
+            if (camera.position.y > tunnelCeilY) camera.position.y = tunnelCeilY;
+            if (camera.position.y < tunnelFloorY) camera.position.y = tunnelFloorY;
+          } else if (isCarElevated) {
             const surfaceYAtCam = querySurfaceHeight(
               mapData,
               camera.position.x,
@@ -789,7 +805,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             camera.position.y = carState.y + 1.2;
           }
           camera.lookAt(_camLookTarget);
-          const targetFov = Math.min(76, 60 + speedRatio * 14 + boostFovBonus);
+          const targetFov = Math.min(76, (inTunnel ? 62 : 60) + speedRatio * 14 + boostFovBonus);
           camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.8 * dt));
           camera.updateProjectionMatrix();
         } else if (mode === 'topdown') {

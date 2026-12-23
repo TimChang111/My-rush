@@ -7,6 +7,7 @@ import {
   pointInWater,
 } from './geoHelpers';
 import { querySurfaceHeight } from './surfaceHeight';
+import { buildTunnelChains } from './tunnelChains';
 import {
   CarInput,
   CarState,
@@ -1100,7 +1101,7 @@ export function resetCarToNearestRoad(
   return { ...match, x: rx, z: rz, yaw: ryaw, onBridge: resetElev.onBridge };
 }
 
-export type TeleportPreset = 1 | 2 | 3;
+export type TeleportPreset = 1 | 2 | 3 | 4 | 5;
 
 function clearCarMotionState(state: CarState): void {
   state.vx = 0;
@@ -1198,7 +1199,7 @@ export function teleportCarToPreset(
       ryaw = Math.atan2(-dx, -dz);
       targetYHint = bestY;
     }
-  } else {
+  } else if (preset === 3) {
     // Preset 3: Ground riverside road closest to the Yangtze River edge, strictly dry & clear of buildings
     const waterPolys = map.water || [];
     let bestWaterDist = Infinity;
@@ -1253,6 +1254,75 @@ export function teleportCarToPreset(
       if (Math.hypot(dx, dz) > 0.5) {
         ryaw = Math.atan2(-dx, -dz);
       }
+    }
+  } else if (preset === 4) {
+    // Preset 4: Xinyi Street ramp (信义街) straight approach ~40m before curve apex
+    const xinyi = map.roads.find((r) => r.isBridge && r.n && r.n.includes('信义') && r.p.length >= 4);
+    if (xinyi) {
+      chosenRoad = xinyi;
+      const startIdx = Math.min(2, xinyi.p.length - 3);
+      const lookIdx = Math.min(startIdx + 4, xinyi.p.length - 1);
+      rx = xinyi.p[startIdx][0];
+      rz = xinyi.p[startIdx][1];
+      const dx = xinyi.p[lookIdx][0] - rx;
+      const dz = xinyi.p[lookIdx][1] - rz;
+      ryaw = Math.atan2(-dx, -dz);
+      targetYHint = xinyi.py ? xinyi.py[startIdx] : xinyi.yOffset;
+    }
+  } else {
+    // Preset 5: ~32-35m straight in open air outside an exposed tunnel portal facing directly inward
+    const net = buildTunnelChains(map.roads, 6.0);
+    const preferredOrder = ['临江门地下道', '朝天门隧道', '千厮门隧道', '东水门地下道'];
+    const scored = net.portals
+      .map((p) => {
+        const prefIdx = preferredOrder.findIndex((kw) => p.name.includes(kw));
+        const distOut = 32;
+        const px = p.x + p.outX * distOut;
+        const pz = p.z + p.outZ * distOut;
+        const blocked =
+          Math.abs(px) > limit ||
+          Math.abs(pz) > limit ||
+          (map.water.length > 0 && pointInWater(px, pz, map.water)) ||
+          isPointInsideAnyBuilding(grid, px, pz, radius + 0.6);
+
+        // Verify open-air sightline & flat approach so car neither hides behind a bridge hump
+        // nor lands inside an intersecting underground tunnel spur.
+        let maxY = -Infinity;
+        let minY = Infinity;
+        let hitsBridge = false;
+        let hitsTunnel = false;
+        for (let d = 6; d <= distOut; d += 6) {
+          const sx = p.x + p.outX * d;
+          const sz = p.z + p.outZ * d;
+          const surf = querySurfaceHeight(map, sx, sz, 0.24, 3.0);
+          if (surf.y > maxY) maxY = surf.y;
+          if (surf.y < minY) minY = surf.y;
+          if (surf.onBridge) hitsBridge = true;
+          if (surf.road?.isTunnel) hitsTunnel = true;
+        }
+        const spawnSurf = querySurfaceHeight(map, px, pz, 0.24, 3.0);
+        const hasHump = maxY - minY > 0.9 || hitsBridge;
+        const inTunnel = hitsTunnel || Boolean(spawnSurf.road?.isTunnel);
+        const offRoad = !spawnSurf.road;
+
+        const score =
+          (prefIdx >= 0 ? prefIdx * 10 : 100) +
+          (blocked ? 500 : 0) +
+          (hasHump ? 200 : 0) +
+          (inTunnel ? 300 : 0) +
+          (offRoad ? 80 : 0);
+        return { portal: p, px, pz, blocked, hasHump, score };
+      })
+      .sort((a, b) => a.score - b.score);
+
+    const best = scored[0];
+    if (best) {
+      chosenRoad = map.roads[best.portal.roadIdx];
+      rx = best.px;
+      rz = best.pz;
+      // Face strictly INTO the tunnel portal opening!
+      ryaw = Math.atan2(-best.portal.inX, -best.portal.inZ);
+      targetYHint = 0.24;
     }
   }
 

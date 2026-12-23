@@ -688,16 +688,17 @@ function buildRoadGeometries(
         }
       }
 
-      // Bridge / ramp deck underside, outer-edge-only sloped guardrails, and support piers
+      // Bridge / ramp concrete box girder underside, capsule-aligned guardrails, and pier crossheads
       if (road.isBridge || road.isRamp) {
-        const slabThick = road.isRamp ? 0.55 : 0.8;
-        const railH = road.isRamp ? 0.72 : 1.05;
+        const slabThick = road.isRamp ? 0.92 : 1.12;
+        const railH = road.isRamp ? 0.78 : 1.08;
         const railW = 0.42;
         const yaw = Math.atan2(ux, uz);
-        const rOff = hw + railW * 0.35;
+        // Align outer face of visual barrier precisely with v0.8.1 union capsule boundary (hw + 0.6)
+        const rOff = hw + 0.6 - railW * 0.5;
 
-        const aBottom = Math.max(-0.05, yA - slabThick - 0.02);
-        const bBottom = Math.max(-0.05, yB - slabThick - 0.02);
+        const aBottom = Math.max(0.0, yA - slabThick);
+        const bBottom = Math.max(0.0, yB - slabThick);
 
         // Subdivide long guardrail spans so only sub-segments outside ALL other
         // elevated road decks are rendered (eliminates wedge dividers cutting across lanes)
@@ -737,34 +738,47 @@ function buildRoadGeometries(
 
             pushSlopedPrism(
               bPos, bNorm, bUv,
-              sx, Math.max(0, sy - 0.14), sy + railH - 0.1, sz,
-              ex, Math.max(0, ey - 0.14), ey + railH - 0.1, ez,
+              sx, Math.max(0, sy - 0.16), sy + railH - 0.08, sz,
+              ex, Math.max(0, ey - 0.16), ey + railH - 0.08, ez,
               railW * 0.5, ux, uz
             );
           }
         }
 
-        // Sloped deck girder apron seated strictly below max priority yOffset spread
-        // so an adjacent elevated deck apron can never poke through road asphalt
-        if (yA > 0.25 || yB > 0.25) {
+        // Solid concrete box girder soffit extending cleanly down ~0.92-1.12m beneath the deck
+        // Seated slightly below deck Y with zero longitudinal overhang so curved joints stay clean
+        if (yA > 0.35 || yB > 0.35) {
+          const gTopA = Math.max(0, yA - 0.18);
+          const gTopB = Math.max(0, yB - 0.18);
+          const gBotA = Math.min(gTopA, aBottom);
+          const gBotB = Math.min(gTopB, bBottom);
           pushSlopedPrism(
             bPos, bNorm, bUv,
-            ax, aBottom, Math.max(0, yA - 0.14), az,
-            bx, bBottom, Math.max(0, yB - 0.14), bz,
-            hw + 0.18, ux, uz
+            ax, gBotA, gTopA, az,
+            bx, gBotB, gTopB, bz,
+            hw + 0.56, ux, uz
           );
+          // Subtle narrower lower box-girder spine beneath high elevated decks for real viaduct profile
+          if (yA > 1.35 || yB > 1.35) {
+            pushSlopedPrism(
+              bPos, bNorm, bUv,
+              ax, Math.max(0, gBotA - 0.20), Math.max(0, gBotA + 0.16), az,
+              bx, Math.max(0, gBotB - 0.20), Math.max(0, gBotB + 0.16), bz,
+              hw * 0.72, ux, uz
+            );
+          }
         }
 
-        // Support piers only under elevated sections (> 0.65m above ground)
-        // Extend piers down to y = -2.5m when crossing Jialing / Yangtze rivers!
+        // Support piers with concrete crosshead caps flush to the girder underside
+        // Extending vertically to y=0 on land or y=-2.5m on riverbeds (never floating!)
         if (road.isBridge) {
-          const pierCount = Math.max(1, Math.floor(len / 65));
+          const pierCount = Math.max(1, Math.floor(len / 60));
           for (let pi = 0; pi <= pierCount; pi++) {
             const t = pierCount === 0 ? 0.5 : pi / pierCount;
             if (pi === 0 && i > 0) continue;
             const deckY = yA + (yB - yA) * t;
-            const pierTop = deckY - slabThick;
-            if (pierTop < 0.65) continue;
+            const pierTop = deckY - slabThick + 0.12;
+            if (pierTop < 0.55) continue;
             const ppx = ax + dx * t;
             const ppz = az + dz * t;
             if (isPointInsideOtherElevatedDeck(ppx, pierTop * 0.5, ppz, roadIdx, elevatedSegs, 1.0, pierTop * 0.5 + 0.8)) {
@@ -773,22 +787,32 @@ function buildRoadGeometries(
             const overRiver = waterPolys.length > 0 && pointInWater(ppx, ppz, waterPolys);
             const pierBottom = overRiver ? -2.5 : 0;
             const pierH = pierTop - pierBottom;
+            // Main pier shaft seated deep into ground/riverbed
             pushBox(
               bPos, bNorm, bUv,
               ppx, pierBottom + pierH * 0.5, ppz,
-              Math.max(1.8, road.width * 0.34), pierH, 2.4, yaw
+              Math.max(2.0, road.width * 0.36), pierH, 2.5, yaw
             );
+            // Pier cap / crosshead beam right beneath deck soffit for authentic viaduct structure
+            if (pierTop > 1.2) {
+              pushBox(
+                bPos, bNorm, bUv,
+                ppx, pierTop - 0.28, ppz,
+                road.width * 0.96, 0.56, 2.9, yaw
+              );
+            }
           }
         }
       }
     }
   }
 
-  // High elevated deck joint caps only (y >= 2.2m), never dark discs on ground intersections
+  // High elevated deck joint caps only (y >= 2.2m) with matching concrete soffit depth (1.05m)
   for (const cap of jointCaps) {
     if (cap.y < 2.2) continue;
     pushDisc(rPos, rNorm, rUv, cap.x, cap.y + 0.01, cap.z, cap.radius, 16);
-    pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 0.16), cap.z, cap.radius + 0.15, 16);
+    pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 0.22), cap.z, cap.radius + 0.56, 16);
+    pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 1.05), cap.z, cap.radius + 0.3, 16);
   }
 
   const makeGeo = (pos: number[], norm: number[], uv: number[]) => {
@@ -1138,8 +1162,9 @@ function buildBridgeReflectors(
     const road = roads[roadIdx];
     if (!road.isBridge && !road.isRamp) continue;
     const hw = road.width * 0.5;
-    const railH = road.isRamp ? 0.72 : 1.05;
-    const rOff = hw + 0.08;
+    const railH = road.isRamp ? 0.78 : 1.08;
+    const railW = 0.42;
+    const rOff = hw + 0.6 - railW * 0.5;
 
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];

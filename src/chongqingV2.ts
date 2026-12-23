@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
+  createHazardStripeTexture,
   createPoiSignTexture,
   createTunnelSignTexture,
+  createTunnelWallTexture,
   createWaterTextures,
   createZoneTextures,
 } from './envTextures';
@@ -10,6 +12,11 @@ import {
   pointInRing2D,
   pointInWater,
 } from './geoHelpers';
+import {
+  TUNNEL_INNER_HEIGHT,
+  buildTunnelChains,
+  getTunnelInnerHalfWidth,
+} from './tunnelChains';
 import {
   CityMapData,
   LightingMode,
@@ -896,147 +903,204 @@ export function buildChongqingV2Environment(
   };
   const bridgeTowerMat = buildIconicBridgeTowers();
 
-  // 6. 57 REAL TUNNELS (walls, ceiling >= 8.2m clearance, ceiling lights, portals & Chinese nameplates)
+  // 6. 57 REAL TUNNELS -> Hollow U-profile Tunnel Chains (connectDist < 6m) + Open Portals
   const tunnelCeilingLightMat = new THREE.MeshBasicMaterial({ color: 0xffa642 });
   disposables.push(tunnelCeilingLightMat);
   const buildTunnels = () => {
-    const tunnelRoads: NormalizedRoad[] = map.roads.filter((r) => r.isTunnel && !r.isBridge);
-    if (tunnelRoads.length === 0) return;
+    const tunnelNetwork = buildTunnelChains(map.roads, 6.0);
+    if (tunnelNetwork.roads.length === 0) return;
 
     const wallPos: number[] = [];
     const wallNorm: number[] = [];
     const wallUv: number[] = [];
+    const roofPos: number[] = [];
+    const roofNorm: number[] = [];
+    const roofUv: number[] = [];
+    const amberStripPos: number[] = [];
+    const amberStripNorm: number[] = [];
+    const amberStripUv: number[] = [];
     const lightPositions: Array<{ x: number; y: number; z: number; yaw: number; len: number }> = [];
 
-    const tunnelWallH = 8.4; // Generous clearance so chase camera never clips!
-    const roofThick = 0.7;
+    const y0 = 0.0;
+    const y1 = TUNNEL_INNER_HEIGHT; // 7.8m (>= 7.2m clear height for buses & chase camera)
+    const wallThick = 0.72;
+    const roofThick = 0.75;
 
-    const allTunnelEndpoints: Vec2Tuple[] = [];
-    for (const tr of tunnelRoads) {
-      allTunnelEndpoints.push(tr.p[0], tr.p[tr.p.length - 1]);
-    }
+    for (const tr of tunnelNetwork.roads) {
+      const hw = getTunnelInnerHalfWidth(tr); // >= roadHalfWidth + 1.2m
+      const outerHw = hw + wallThick;
 
-    const isExposedPortal = (pt: Vec2Tuple, selfRoad: NormalizedRoad): boolean => {
-      for (const other of tunnelRoads) {
-        if (other === selfRoad) continue;
-        const o0 = other.p[0];
-        const o1 = other.p[other.p.length - 1];
-        if (Math.hypot(pt[0] - o0[0], pt[1] - o0[1]) < 12) return false;
-        if (Math.hypot(pt[0] - o1[0], pt[1] - o1[1]) < 12) return false;
-      }
-      return true;
-    };
-
-    const placedSignCoords: Vec2Tuple[] = [];
-    const portalMat = new THREE.MeshStandardMaterial({ color: 0x454b56, roughness: 0.85, metalness: 0.1 });
-    disposables.push(portalMat);
-
-    for (const tr of tunnelRoads) {
-      const hw = Math.max(4.6, tr.width * 0.54);
       for (let i = 0; i < tr.p.length - 1; i++) {
         const [ax, az] = tr.p[i];
         const [bx, bz] = tr.p[i + 1];
         const dx = bx - ax;
         const dz = bz - az;
         const len = Math.hypot(dx, dz);
-        if (len < 1.5) continue;
+        if (len < 1.2) continue;
         const ux = dx / len;
         const uz = dz / len;
-        const px = -uz * hw;
-        const pz = ux * hw;
+        const pxIn = -uz * hw;
+        const pzIn = ux * hw;
+        const pxOut = -uz * outerHw;
+        const pzOut = ux * outerHw;
         const yaw = Math.atan2(ux, uz);
-        const y0 = 0.0;
-        const y1 = tunnelWallH;
+        const uScale = Math.max(0.4, len / 12);
 
-        // Left wall
+        // Inner Left Wall + Outer Left Wall (solid hollow thickness, never flat black box)
         pushQuadBothSides(
           wallPos, wallNorm, wallUv,
-          ax - px, y0, az - pz,
-          bx - px, y0, bz - pz,
-          bx - px, y1, bz - pz,
-          ax - px, y1, az - pz,
-          len / 10
+          ax - pxIn, y0, az - pzIn,
+          bx - pxIn, y0, bz - pzIn,
+          bx - pxIn, y1, bz - pzIn,
+          ax - pxIn, y1, az - pzIn,
+          uScale
         );
-        // Right wall
         pushQuadBothSides(
           wallPos, wallNorm, wallUv,
-          ax + px, y0, az + pz,
-          bx + px, y0, bz + pz,
-          bx + px, y1, bz + pz,
-          ax + px, y1, az + pz,
-          len / 10
+          ax - pxOut, y0, az - pzOut,
+          bx - pxOut, y0, bz - pzOut,
+          bx - pxOut, y1 + roofThick, bz - pzOut,
+          ax - pxOut, y1 + roofThick, az - pzOut,
+          uScale
         );
-        // Ceiling slab (visible from inside & top)
-        wallPos.push(
-          ax - px, y1, az - pz,
-          ax + px, y1, az + pz,
-          bx + px, y1, bz + pz,
-          ax - px, y1, az - pz,
-          bx + px, y1, bz + pz,
-          bx - px, y1, bz - pz,
-          // Underside facing down inside tunnel
-          ax - px, y1, az - pz,
-          bx + px, y1, bz + pz,
-          ax + px, y1, az + pz,
-          ax - px, y1, az - pz,
-          bx - px, y1, bz - pz,
-          bx + px, y1, bz + pz
-        );
-        for (let k = 0; k < 6; k++) wallNorm.push(0, 1, 0);
-        for (let k = 0; k < 6; k++) wallNorm.push(0, -1, 0);
-        wallUv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
-        wallUv.push(0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1);
 
-        // Warm orange ceiling light strip along tunnel center
-        const steps = Math.max(1, Math.floor(len / 26));
+        // Inner Right Wall + Outer Right Wall
+        pushQuadBothSides(
+          wallPos, wallNorm, wallUv,
+          ax + pxIn, y0, az + pzIn,
+          bx + pxIn, y0, bz + pzIn,
+          bx + pxIn, y1, bz + pzIn,
+          ax + pxIn, y1, az + pzIn,
+          uScale
+        );
+        pushQuadBothSides(
+          wallPos, wallNorm, wallUv,
+          ax + pxOut, y0, az + pzOut,
+          bx + pxOut, y0, bz + pzOut,
+          bx + pxOut, y1 + roofThick, bz + pzOut,
+          ax + pxOut, y1 + roofThick, az + pzOut,
+          uScale
+        );
+
+        // Amber-yellow reflective crash guide strips near floor (y = 0.24..0.46m)
+        const sOff = hw - 0.04;
+        const spx = -uz * sOff;
+        const spz = ux * sOff;
+        for (const side of [-1, 1]) {
+          pushQuadBothSides(
+            amberStripPos, amberStripNorm, amberStripUv,
+            ax + spx * side, 0.24, az + spz * side,
+            bx + spx * side, 0.24, bz + spz * side,
+            bx + spx * side, 0.46, bz + spz * side,
+            ax + spx * side, 0.46, az + spz * side,
+            uScale
+          );
+        }
+
+        // Hollow Ceiling Slab (bottom at y1 facing down inside, top at y1 + roofThick facing up)
+        const yRoofTop = y1 + roofThick;
+        roofPos.push(
+          // Outer top facing +Y
+          ax - pxOut, yRoofTop, az - pzOut,
+          ax + pxOut, yRoofTop, az + pzOut,
+          bx + pxOut, yRoofTop, bz + pzOut,
+          ax - pxOut, yRoofTop, az - pzOut,
+          bx + pxOut, yRoofTop, bz + pzOut,
+          bx - pxOut, yRoofTop, bz - pzOut,
+          // Inner ceiling facing -Y inside tunnel
+          ax - pxIn, y1, az - pzIn,
+          bx + pxIn, y1, bz + pzIn,
+          ax + pxIn, y1, az + pzIn,
+          ax - pxIn, y1, az - pzIn,
+          bx - pxIn, y1, bz - pzIn,
+          bx + pxIn, y1, bz + pzIn
+        );
+        for (let k = 0; k < 6; k++) roofNorm.push(0, 1, 0);
+        for (let k = 0; k < 6; k++) roofNorm.push(0, -1, 0);
+        roofUv.push(0, 0, 1, 0, 1, uScale, 0, 0, 1, uScale, 0, uScale);
+        roofUv.push(0, 0, 1, uScale, 1, 0, 0, 0, 0, uScale, 1, uScale);
+
+        // Warm orange ceiling light strips every ~18m along tunnel center
+        const steps = Math.max(1, Math.floor(len / 18));
         for (let s = 0; s < steps; s++) {
           const t = (s + 0.5) / steps;
           lightPositions.push({
             x: ax + dx * t,
-            y: y1 - 0.14,
+            y: y1 - 0.12,
             z: az + dz * t,
             yaw,
-            len: Math.min(8, (len / steps) * 0.55),
+            len: Math.min(6.5, (len / steps) * 0.52),
           });
         }
       }
+    }
 
-      // Exposed concrete portal frames + green/blue Chinese nameplate sign
-      const ends: Array<{ pt: Vec2Tuple; dirPt: Vec2Tuple }> = [
-        { pt: tr.p[0], dirPt: tr.p[1] },
-        { pt: tr.p[tr.p.length - 1], dirPt: tr.p[tr.p.length - 2] },
-      ];
-      for (const end of ends) {
-        if (!isExposedPortal(end.pt, tr)) continue;
-        const [ex, ez] = end.pt;
-        const [ix, iz] = end.dirPt;
-        const ddx = ex - ix;
-        const ddz = ez - iz;
-        const dlen = Math.hypot(ddx, ddz) || 1;
-        const yaw = Math.atan2(ddx / dlen, ddz / dlen);
+    // Hollow Portal Frames STRICTLY at exposed chain ends (NO transverse blocking walls!)
+    const wallTex = createTunnelWallTexture(maxAniso);
+    const hazardTex = createHazardStripeTexture(maxAniso);
+    const portalConcreteMat = new THREE.MeshStandardMaterial({
+      color: 0xa4acb8,
+      roughness: 0.85,
+      metalness: 0.08,
+    });
+    const pillarBaseHazardMat = new THREE.MeshStandardMaterial({
+      map: hazardTex,
+      roughness: 0.72,
+      metalness: 0.05,
+    });
+    const pillarUpperGeo = new THREE.BoxGeometry(1.18, 7.1, 1.6);
+    const pillarBaseGeo = new THREE.BoxGeometry(1.22, 2.4, 1.62);
+    const signTexCache = new Map<string, THREE.CanvasTexture>();
+    const placedSignCoords: Vec2Tuple[] = [];
+    disposables.push(wallTex, hazardTex, portalConcreteMat, pillarBaseHazardMat, pillarUpperGeo, pillarBaseGeo);
 
-        const portalHeaderGeo = new THREE.BoxGeometry(hw * 2 + 1.8, 1.8, roofThick + 0.9);
-        const portalHeader = new THREE.Mesh(portalHeaderGeo, portalMat);
-        portalHeader.position.set(ex, tunnelWallH + 0.7, ez);
-        portalHeader.rotation.y = yaw;
-        group.add(portalHeader);
-        disposables.push(portalHeaderGeo);
+    for (const portal of tunnelNetwork.portals) {
+      const hw = portal.halfWidth;
+      const portalGroup = new THREE.Group();
+      portalGroup.position.set(portal.x, 0, portal.z);
+      portalGroup.rotation.y = portal.yaw;
 
-        // Add crisp Chinese nameplate sign if named and not duplicating nearby sign
-        const label = tr.n || '隧道';
-        const tooClose = placedSignCoords.some((c) => Math.hypot(c[0] - ex, c[1] - ez) < 28);
-        if (!tooClose && label) {
-          placedSignCoords.push([ex, ez]);
-          const signTex = createTunnelSignTexture(label);
-          const signGeo = new THREE.PlaneGeometry(Math.min(10.5, hw * 1.9), 1.95);
-          const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
-          const sign = new THREE.Mesh(signGeo, signMat);
-          sign.position.set(ex + (ddx / dlen) * 0.92, tunnelWallH + 0.82, ez + (ddz / dlen) * 0.92);
-          sign.rotation.y = yaw;
-          group.add(sign);
-          disposables.push(signTex, signGeo, signMat);
-        }
+      // Left & Right hollow portal pillars (center 100% open & unobstructed!)
+      const pillarOffset = hw + 0.58;
+      for (const side of [-1, 1]) {
+        const baseMesh = new THREE.Mesh(pillarBaseGeo, pillarBaseHazardMat);
+        baseMesh.position.set(side * pillarOffset, 1.2, 0);
+        portalGroup.add(baseMesh);
+
+        const upperMesh = new THREE.Mesh(pillarUpperGeo, portalConcreteMat);
+        upperMesh.position.set(side * pillarOffset, 2.4 + 3.55, 0);
+        portalGroup.add(upperMesh);
       }
+
+      // Upper portal crossbeam spanning y=6.9m..9.4m (leaves >= 6.9..7.8m completely open below!)
+      const beamW = hw * 2 + 2.35;
+      const beamGeo = new THREE.BoxGeometry(beamW, 2.5, 1.65);
+      const beamMesh = new THREE.Mesh(beamGeo, portalConcreteMat);
+      beamMesh.position.set(0, 8.15, 0);
+      portalGroup.add(beamMesh);
+      disposables.push(beamGeo);
+
+      // High-contrast green/blue nameplate sign ("隧道名" + "限高 4.5m") on every exposed bore
+      const tooClose = placedSignCoords.some((c) => Math.hypot(c[0] - portal.x, c[1] - portal.z) < 3.0);
+      if (!tooClose) {
+        placedSignCoords.push([portal.x, portal.z]);
+        let signTex = signTexCache.get(portal.name);
+        if (!signTex) {
+          signTex = createTunnelSignTexture(portal.name);
+          signTexCache.set(portal.name, signTex);
+          disposables.push(signTex);
+        }
+        const signW = Math.min(9.2, hw * 1.72);
+        const signH = signW * (148 / 512);
+        const signGeo = new THREE.PlaneGeometry(signW, Math.max(1.9, signH));
+        const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
+        const signMesh = new THREE.Mesh(signGeo, signMat);
+        signMesh.position.set(0, 8.2, 0.88);
+        portalGroup.add(signMesh);
+        disposables.push(signGeo, signMat);
+      }
+
+      group.add(portalGroup);
     }
 
     if (wallPos.length > 0) {
@@ -1045,8 +1109,28 @@ export function buildChongqingV2Environment(
       geo.setAttribute('normal', new THREE.Float32BufferAttribute(wallNorm, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x2d323b,
-        roughness: 0.92,
+        map: wallTex,
+        color: 0xd8dde5,
+        emissive: new THREE.Color(0x28303b),
+        emissiveIntensity: 0.42,
+        roughness: 0.88,
+        metalness: 0.06,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      group.add(mesh);
+      disposables.push(geo, mat);
+    }
+
+    if (roofPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(roofPos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(roofNorm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(roofUv, 2));
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x6f7785,
+        emissive: new THREE.Color(0x1e242e),
+        emissiveIntensity: 0.25,
+        roughness: 0.9,
         metalness: 0.08,
       });
       const mesh = new THREE.Mesh(geo, mat);
@@ -1054,8 +1138,19 @@ export function buildChongqingV2Environment(
       disposables.push(geo, mat);
     }
 
+    if (amberStripPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(amberStripPos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(amberStripNorm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(amberStripUv, 2));
+      const mat = new THREE.MeshBasicMaterial({ color: 0xf4b93a });
+      const mesh = new THREE.Mesh(geo, mat);
+      group.add(mesh);
+      disposables.push(geo, mat);
+    }
+
     if (lightPositions.length > 0) {
-      const lgGeo = new THREE.BoxGeometry(0.45, 0.14, 1);
+      const lgGeo = new THREE.BoxGeometry(0.42, 0.14, 1);
       const lgMesh = new THREE.InstancedMesh(lgGeo, tunnelCeilingLightMat, lightPositions.length);
       const dummy = new THREE.Object3D();
       for (let i = 0; i < lightPositions.length; i++) {

@@ -81,7 +81,7 @@ export function isPointInsideTunnel(
   if (currentY > 1.8) return false;
   for (const road of roads) {
     if (!road.isTunnel || road.isBridge) continue;
-    const hw = Math.max(4.5, road.width * 0.62);
+    const hw = Math.max(5.2, road.width * 0.5 + 1.2);
     const hwSq = hw * hw;
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];

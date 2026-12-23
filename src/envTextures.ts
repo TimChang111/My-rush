@@ -600,32 +600,111 @@ export function createFacadeTextureLibrary(maxAniso: number): {
 }
 
 /**
- * Generates crisp green/blue highway nameplate texture for tunnel portals (e.g. 千厮门隧道).
+ * Generates crisp green/blue highway nameplate texture for tunnel portals
+ * (e.g. 千厮门隧道 / 东水门地下道) with bold name and "限高 4.5m".
  */
 export function createTunnelSignTexture(name: string): THREE.CanvasTexture {
   const w = 512;
-  const h = 112;
+  const h = 148;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
 
-  const isUnderpass = name.includes('地下道') || name.includes('环道');
-  ctx.fillStyle = isUnderpass ? '#15509e' : '#0f7348';
+  const label = name && name.trim().length > 0 ? name.trim().slice(0, 10) : '隧道';
+  const isUnderpass = label.includes('地下道') || label.includes('环道');
+  ctx.fillStyle = isUnderpass ? '#1452a8' : '#0c7546';
   ctx.fillRect(0, 0, w, h);
   ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(7, 7, w - 14, h - 14);
+  ctx.lineWidth = 7;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 52px "Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.font = 'bold 54px "Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(name.slice(0, 10), w / 2, h / 2 + 2);
+  ctx.fillText(label, w / 2, 56);
+
+  ctx.fillStyle = '#ffe066';
+  ctx.font = 'bold 28px "Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillText('限高 4.5m', w / 2, 110);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+/**
+ * Light/mid-gray striped tiled concrete interior wall texture for hollow Chongqing tunnels
+ * (never pure black) with subtle panel joints and lower dado band.
+ */
+export function createTunnelWallTexture(maxAniso: number): THREE.CanvasTexture {
+  const w = 256;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  // Base light-mid gray concrete gradient (darker lower dado, lighter upper wall)
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, '#777f8b');
+  grad.addColorStop(0.55, '#98a0ac');
+  grad.addColorStop(0.84, '#8d95a1');
+  grad.addColorStop(1.0, '#626a75');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Horizontal concrete ribbing / reflective tile bands for strong speed perception
+  for (let y = 0; y < h; y += 32) {
+    ctx.fillStyle = y % 64 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(30,36,46,0.09)';
+    ctx.fillRect(0, y, w, 12);
+    ctx.fillStyle = 'rgba(40,46,56,0.22)';
+    ctx.fillRect(0, y + 30, w, 2);
+  }
+
+  // Vertical concrete panel seams
+  ctx.fillStyle = 'rgba(38,44,54,0.28)';
+  for (let x = 0; x < w; x += 64) {
+    ctx.fillRect(x, 0, 3, h);
+  }
+
+  // Subtle amber-yellow reflective crash guide band near floor (matches 3D amber strip)
+  ctx.fillStyle = '#d99a26';
+  ctx.fillRect(0, h - 22, w, 9);
+  ctx.fillStyle = '#ffe082';
+  for (let x = 8; x < w; x += 64) {
+    ctx.fillRect(x, h - 20, 22, 5);
+  }
+
+  return setupRepeatTex(c, maxAniso, true, 1, 1);
+}
+
+/**
+ * Crisp yellow-and-black diagonal hazard stripe texture for tunnel portal lower pillars.
+ */
+export function createHazardStripeTexture(maxAniso: number): THREE.CanvasTexture {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#f2bf24';
+  ctx.fillRect(0, 0, s, s);
+  ctx.fillStyle = '#1b1d22';
+  const step = 32;
+  for (let i = -s; i < s * 2; i += step) {
+    ctx.beginPath();
+    ctx.moveTo(i, s);
+    ctx.lineTo(i + step * 0.5, s);
+    ctx.lineTo(i + s + step * 0.5, 0);
+    ctx.lineTo(i + s, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  return setupRepeatTex(c, maxAniso, true, 1, 1);
 }
 
 /**
