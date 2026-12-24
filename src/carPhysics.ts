@@ -6,10 +6,17 @@ import {
 } from './elevatedGeometry';
 import {
   closestPointOnSeg2D,
+  isPointInsideTunnel,
   pointInWater,
 } from './geoHelpers';
 import { querySurfaceHeight } from './surfaceHeight';
-import { buildTunnelChains } from './tunnelChains';
+import {
+  buildTunnelChains,
+  getMapTunnelNetwork,
+  getMapTunnelWallSegments,
+  getTunnelInnerHalfWidth,
+  TunnelWallSegment,
+} from './tunnelChains';
 import {
   CarInput,
   CarState,
@@ -77,6 +84,43 @@ function getMapGuardrailGrid(map: CityMapData): GuardrailSpatialGrid {
     }
     grid = { cellSize: GUARDRAIL_CELL_SIZE, cells };
     guardrailGridCache.set(map, grid);
+  }
+  return grid;
+}
+
+interface TunnelWallSpatialGrid {
+  cellSize: number;
+  cells: Map<string, TunnelWallSegment[]>;
+}
+
+const tunnelWallGridCache = new WeakMap<CityMapData, TunnelWallSpatialGrid>();
+const TUNNEL_WALL_CELL_SIZE = 40;
+
+function getMapTunnelWallGrid(map: CityMapData): TunnelWallSpatialGrid {
+  let grid = tunnelWallGridCache.get(map);
+  if (!grid) {
+    const segs = getMapTunnelWallSegments(map);
+    const cells = new Map<string, TunnelWallSegment[]>();
+    const pad = 2.5;
+    for (const seg of segs) {
+      const x0 = Math.floor((seg.minX - pad) / TUNNEL_WALL_CELL_SIZE);
+      const x1 = Math.floor((seg.maxX + pad) / TUNNEL_WALL_CELL_SIZE);
+      const z0 = Math.floor((seg.minZ - pad) / TUNNEL_WALL_CELL_SIZE);
+      const z1 = Math.floor((seg.maxZ + pad) / TUNNEL_WALL_CELL_SIZE);
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let cz = z0; cz <= z1; cz++) {
+          const key = `${cx},${cz}`;
+          let bucket = cells.get(key);
+          if (!bucket) {
+            bucket = [];
+            cells.set(key, bucket);
+          }
+          bucket.push(seg);
+        }
+      }
+    }
+    grid = { cellSize: TUNNEL_WALL_CELL_SIZE, cells };
+    tunnelWallGridCache.set(map, grid);
   }
   return grid;
 }
@@ -903,6 +947,295 @@ export function enforceElevatedGuardrails(
   return { hit: anyHit, intensity: maxIntensity };
 }
 
+/**
+ * Single-Source-of-Truth physical tunnel inner wall containment (`tu === 1 && !isBridge`):
+ * 1. Phase 1: 2D circle-vs-segment + swept crossing collision against the EXACT shared
+ *    `tunnelWallSegments` array used by 3D rendering (`chongqingV2.ts`), clamping vehicle
+ *    center inside `innerHalfWidth - carHalfWidth - 0.15` and sliding smoothly along the
+ *    wall tangent with 12% speed deduction.
+ * 2. Phase 2: Airtight union-capsule safety containment across all connected tunnel bores
+ *    so repeated corner/wall scraping can NEVER leak a vehicle out through a side wall onto
+ *    narrow exterior streets, while leaving every open chain portal 100% free to enter/exit.
+ */
+export function enforceTunnelWallCollisions(
+  state: CarState,
+  map: CityMapData,
+  prevX?: number,
+  prevZ?: number
+): { hit: boolean; intensity: number } {
+  // Never affect elevated bridges/viaducts passing overhead above tunnels
+  if (state.y > 1.5) {
+    return { hit: false, intensity: 0 };
+  }
+
+  const net = getMapTunnelNetwork(map);
+  if (net.roads.length === 0) {
+    return { hit: false, intensity: 0 };
+  }
+
+  const pX = prevX !== undefined ? prevX : state.x - state.vx * (1 / 60);
+  const pZ = prevZ !== undefined ? prevZ : state.z - state.vz * (1 / 60);
+
+  const wasInTunnel = isPointInsideTunnel(map.roads, pX, pZ, state.y);
+  const nowInTunnel = isPointInsideTunnel(map.roads, state.x, state.z, state.y);
+  if (!wasInTunnel && !nowInTunnel) {
+    return { hit: false, intensity: 0 };
+  }
+
+  const carHalfWidth = getVehicleHalfWidth(state.vehicleType);
+  // Inner wall face sits at `innerHalfWidth`, so clearance `carHalfWidth + 0.15` clamps
+  // vehicle center strictly to `innerHalfWidth - carHalfWidth - 0.15`
+  const wallHitRadius = carHalfWidth + 0.15;
+
+  let anyHit = false;
+  let maxIntensity = 0;
+
+  // --- Phase 1: Single-Source-of-Truth `tunnelWallSegments` circle + swept crossing collision ---
+  const wallGrid = getMapTunnelWallGrid(map);
+  const seenSegs = new Set<TunnelWallSegment>();
+  const queryPad = wallHitRadius + 0.6;
+
+  for (let pass = 0; pass < 2; pass++) {
+    seenSegs.clear();
+    const minX = Math.min(pX, state.x) - queryPad;
+    const maxX = Math.max(pX, state.x) + queryPad;
+    const minZ = Math.min(pZ, state.z) - queryPad;
+    const maxZ = Math.max(pZ, state.z) + queryPad;
+
+    const cx0 = Math.floor(minX / wallGrid.cellSize);
+    const cx1 = Math.floor(maxX / wallGrid.cellSize);
+    const cz0 = Math.floor(minZ / wallGrid.cellSize);
+    const cz1 = Math.floor(maxZ / wallGrid.cellSize);
+
+    let passMoved = false;
+
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = wallGrid.cells.get(`${cx},${cz}`);
+        if (!bucket) continue;
+
+        for (const seg of bucket) {
+          if (seenSegs.has(seg)) continue;
+          seenSegs.add(seg);
+
+          if (
+            maxX < seg.minX - wallHitRadius ||
+            minX > seg.maxX + wallHitRadius ||
+            maxZ < seg.minZ - wallHitRadius ||
+            minZ > seg.maxZ + wallHitRadius
+          ) {
+            continue;
+          }
+
+          const prevSide =
+            (pX - seg.ax) * seg.inNx + (pZ - seg.az) * seg.inNz;
+          // When already inside a tunnel, enforce walls belonging to the active bore from inside
+          if (wasInTunnel) {
+            if (prevSide < -0.25) continue;
+            const roadCp = closestPointOnSeg2D(
+              pX,
+              pZ,
+              seg.roadAx,
+              seg.roadAz,
+              seg.roadBx,
+              seg.roadBz
+            );
+            const maxReach = seg.innerHalfWidth + 3.2;
+            if (roadCp.distSq > maxReach * maxReach) continue;
+          } else {
+            // Entering a tunnel through an open portal: enforce interior face when inside portal width
+            if (prevSide < -0.15) continue;
+          }
+
+          const cp = closestPointOnSeg2D(
+            state.x,
+            state.z,
+            seg.ax,
+            seg.az,
+            seg.bx,
+            seg.bz
+          );
+          const crossed = segmentsCross2D(
+            pX,
+            pZ,
+            state.x,
+            state.z,
+            seg.ax,
+            seg.az,
+            seg.bx,
+            seg.bz
+          );
+
+          if (!crossed && cp.distSq >= wallHitRadius * wallHitRadius) continue;
+
+          let nx = seg.inNx;
+          let nz = seg.inNz;
+
+          if (!crossed && (cp.t <= 0.001 || cp.t >= 0.999)) {
+            const ox = state.x - cp.x;
+            const oz = state.z - cp.z;
+            const oLen = Math.hypot(ox, oz);
+            if (oLen > 1e-5 && ox * nx + oz * nz > 0) {
+              nx = ox / oLen;
+              nz = oz / oLen;
+            }
+          }
+
+          state.x = cp.x + nx * (wallHitRadius + 0.006);
+          state.z = cp.z + nz * (wallHitRadius + 0.006);
+          passMoved = true;
+
+          // Project velocity onto wall tangent and deduct 12% speed (retain 88%)
+          const vn = state.vx * nx + state.vz * nz;
+          const intoWallSpeed = -vn;
+          if (intoWallSpeed > 0.05) {
+            const tx = -nz;
+            const tz = nx;
+            const tangentVel = state.vx * tx + state.vz * tz;
+            const origSpeed = Math.hypot(state.vx, state.vz);
+            const tangentSign = tangentVel >= 0 ? 1 : -1;
+            const isHardImpact = intoWallSpeed > 1.8;
+            const retainedFactor = isHardImpact ? 0.88 : 0.985;
+            const slideSpeed = Math.max(
+              Math.abs(tangentVel) * retainedFactor,
+              origSpeed * (isHardImpact ? 0.85 : 0.96)
+            );
+            state.vx = tx * tangentSign * slideSpeed;
+            state.vz = tz * tangentSign * slideSpeed;
+
+            const tFx = tx * tangentSign;
+            const tFz = tz * tangentSign;
+            const tangentYaw = Math.atan2(-tFx, -tFz);
+            let dyaw = tangentYaw - state.yaw;
+            while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+            while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+            if (Math.abs(dyaw) < Math.PI * 0.45) {
+              state.yaw += dyaw * 0.16;
+            }
+
+            anyHit = true;
+            maxIntensity = Math.max(
+              maxIntensity,
+              Math.min(1, intoWallSpeed / 12 + 0.18)
+            );
+          }
+        }
+      }
+    }
+
+    if (!passMoved) break;
+  }
+
+  // --- Phase 2: Airtight union-capsule containment inside tunnels (open portals stay 100% passable) ---
+  if (!wasInTunnel) {
+    return { hit: anyHit, intensity: maxIntensity };
+  }
+
+  // Allow free exit strictly through exposed open tunnel chain portals
+  for (const portal of net.portals) {
+    const dxP = state.x - portal.x;
+    const dzP = state.z - portal.z;
+    const outDist = dxP * portal.outX + dzP * portal.outZ;
+    const latDist = Math.abs(-dxP * portal.outZ + dzP * portal.outX);
+    const openHalfW = Math.max(0.8, portal.halfWidth - carHalfWidth - 0.15);
+    if (outDist >= -2.5 && outDist <= 10.0 && latDist <= openHalfW + 0.35) {
+      return { hit: anyHit, intensity: maxIntensity };
+    }
+  }
+
+  let minOverflow = Infinity;
+  let bestCx = state.x;
+  let bestCz = state.z;
+  let bestBoundaryDist = 0;
+  let bestNx = 0;
+  let bestNz = 0;
+
+  for (const road of net.roads) {
+    const innerHw = getTunnelInnerHalfWidth(road);
+    const lim = Math.max(1.2, innerHw - carHalfWidth - 0.15);
+
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq < 1e-6) continue;
+
+      let t = ((state.x - ax) * dx + (state.z - az) * dz) / lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+
+      const cx = ax + dx * t;
+      const cz = az + dz * t;
+      const ox = state.x - cx;
+      const oz = state.z - cz;
+      const dist = Math.hypot(ox, oz);
+      const overflow = dist - lim;
+
+      if (overflow <= 0) {
+        return { hit: anyHit, intensity: maxIntensity };
+      }
+
+      if (overflow < minOverflow) {
+        minOverflow = overflow;
+        bestCx = cx;
+        bestCz = cz;
+        bestBoundaryDist = lim;
+        if (dist > 1e-5) {
+          bestNx = ox / dist;
+          bestNz = oz / dist;
+        } else {
+          const len = Math.sqrt(lenSq);
+          bestNx = -dz / len;
+          bestNz = dx / len;
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(minOverflow) || minOverflow <= 0 || minOverflow > 18) {
+    return { hit: anyHit, intensity: maxIntensity };
+  }
+
+  // Clamp strictly inside `innerHalfWidth - carHalfWidth - 0.15`
+  state.x = bestCx + bestNx * bestBoundaryDist;
+  state.z = bestCz + bestNz * bestBoundaryDist;
+
+  const tx = -bestNz;
+  const tz = bestNx;
+  const outSpeed = state.vx * bestNx + state.vz * bestNz;
+
+  if (outSpeed > 0.05) {
+    const tangentVel = state.vx * tx + state.vz * tz;
+    const origSpeed = Math.hypot(state.vx, state.vz);
+    const tangentSign = tangentVel >= 0 ? 1 : -1;
+    const isHardImpact = outSpeed > 1.8;
+    const retainedFactor = isHardImpact ? 0.88 : 0.985;
+    const slideSpeed = Math.max(
+      Math.abs(tangentVel) * retainedFactor,
+      origSpeed * (isHardImpact ? 0.85 : 0.96)
+    );
+    state.vx = tx * tangentSign * slideSpeed;
+    state.vz = tz * tangentSign * slideSpeed;
+
+    const tFx = tx * tangentSign;
+    const tFz = tz * tangentSign;
+    const tangentYaw = Math.atan2(-tFx, -tFz);
+    let dyaw = tangentYaw - state.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    if (Math.abs(dyaw) < Math.PI * 0.45) {
+      state.yaw += dyaw * 0.16;
+    }
+
+    const intensity = Math.min(1, outSpeed / 12 + 0.18);
+    return { hit: true, intensity: Math.max(maxIntensity, intensity) };
+  }
+
+  return { hit: anyHit, intensity: maxIntensity };
+}
+
 export function stepCarPhysics(
   state: CarState,
   input: CarInput,
@@ -1106,6 +1439,9 @@ export function stepCarPhysics(
   // Elevated bridge/ramp solid physical guardrail containment & tangent slide
   const guardResult = enforceElevatedGuardrails(state, map, radius, prevX, prevZ);
 
+  // Tunnel inner wall solid physical containment & tangent slide (Single Source of Truth)
+  const tunnelWallResult = enforceTunnelWallCollisions(state, map, prevX, prevZ);
+
   // Single-source-of-truth elevation tracking along sloped bridge decks and ramps
   const elev = querySurfaceHeight(map, state.x, state.z, state.y, 3.0);
   if (elev.y > state.y && elev.y - state.y <= 0.55) {
@@ -1124,8 +1460,11 @@ export function stepCarPhysics(
   state.isReversing = isReversing && state.signedSpeed < -0.5;
   state.isBoosting = isBoosting;
   state.collided = boundaryHit || buildingHit || waterHit;
-  state.guardrailHit = guardResult.hit;
-  state.guardrailHitIntensity = guardResult.intensity;
+  state.guardrailHit = guardResult.hit || tunnelWallResult.hit;
+  state.guardrailHitIntensity = Math.max(
+    guardResult.intensity,
+    tunnelWallResult.intensity
+  );
   state.aiHit = false;
 
   const slip = Math.abs(lateralVel);

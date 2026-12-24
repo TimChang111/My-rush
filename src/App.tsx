@@ -70,6 +70,7 @@ export default function App() {
   // Default startup lighting: Night Neon (夜晚霓虹)
   const [lightingMode, setLightingMode] = useState<LightingMode>('night');
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [bridgeInspectView, setBridgeInspectView] = useState<boolean>(false);
   const [vehicleType, setVehicleType] = useState<VehicleType>('car');
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [resetSignal, setResetSignal] = useState(0);
@@ -144,10 +145,18 @@ export default function App() {
   }, [mapData]);
 
   const handleCycleCamera = useCallback(() => {
+    if (bridgeInspectView) {
+      setBridgeInspectView(false);
+      return;
+    }
     setCameraMode((prev) => {
       const idx = CAMERA_ORDER.indexOf(prev);
       return CAMERA_ORDER[(idx + 1) % CAMERA_ORDER.length];
     });
+  }, [bridgeInspectView]);
+
+  const handleToggleBridgeInspect = useCallback(() => {
+    setBridgeInspectView((prev) => !prev);
   }, []);
 
   const handleToggleVehicle = useCallback(() => {
@@ -159,10 +168,12 @@ export default function App() {
   }, []);
 
   const handleReset = useCallback(() => {
+    setBridgeInspectView(false);
     setResetSignal((n) => n + 1);
   }, []);
 
   const handleTeleport = useCallback((preset: TeleportPreset) => {
+    setBridgeInspectView(false);
     setTeleportSignal((prev) => ({ preset, count: prev.count + 1 }));
   }, []);
 
@@ -232,12 +243,15 @@ export default function App() {
         } else if (e.code === 'Digit5') {
           e.preventDefault();
           handleTeleport(5);
+        } else if (e.code === 'Digit6') {
+          e.preventDefault();
+          handleToggleBridgeInspect();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, handleStart, handleCycleCamera, handleReset, handleToggleVehicle, handleHorn, handleTeleport]);
+  }, [phase, handleStart, handleCycleCamera, handleToggleBridgeInspect, handleReset, handleToggleVehicle, handleHorn, handleTeleport]);
 
   const isDay = lightingMode === 'day';
   const hudPanelStyle = isDay
@@ -251,7 +265,7 @@ export default function App() {
     <div
       className="relative h-[100dvh] w-full overflow-hidden bg-[#0e101c]"
       data-lighting={lightingMode}
-      data-camera={cameraMode}
+      data-camera={bridgeInspectView ? 'bridge_side' : cameraMode}
       data-vehicle={vehicleType}
       data-speed={telemetry.speedKmh}
       data-nitro={telemetry.nitro}
@@ -275,6 +289,7 @@ export default function App() {
           phase={phase}
           lightingMode={lightingMode}
           cameraMode={cameraMode}
+          bridgeInspectView={bridgeInspectView}
           vehicleType={vehicleType}
           isMuted={isMuted}
           resetSignal={resetSignal}
@@ -391,7 +406,7 @@ export default function App() {
               data-testid="version-badge"
               className="font-speed rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
             >
-              v0.9.1
+              v0.9.2
             </span>
           </div>
 
@@ -526,7 +541,7 @@ export default function App() {
       {/* Active Playing HUD (minimal perimeter clusters, >=85% clear center) */}
       {phase === 'playing' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-10">
-          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v0.9.1 badge */}
+          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v0.9.2 badge */}
           <div
             className="fixed left-3 top-3 z-20 flex max-w-[52vw] items-center gap-1.5 sm:left-1/2 sm:top-4 sm:max-w-none sm:-translate-x-1/2"
           >
@@ -561,7 +576,7 @@ export default function App() {
                   : 'border-white/18 bg-[#12111d]/84 text-white/85'
               }`}
             >
-              v0.9.1
+              v0.9.2
             </span>
           </div>
 
@@ -643,6 +658,23 @@ export default function App() {
                 className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
               >
                 [5]隧道口
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleToggleBridgeInspect();
+                }}
+                aria-pressed={bridgeInspectView}
+                title="江面低角度側面觀察視角 ([6] 或 C 切回)"
+                className={`cursor-pointer rounded px-1 py-0.5 transition-colors ${
+                  bridgeInspectView
+                    ? 'bg-orange-500/90 text-white'
+                    : 'bg-black/40 text-white/90 hover:bg-black/60'
+                }`}
+              >
+                [6]橋側
               </button>
             </div>
             <MiniMap

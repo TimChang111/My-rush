@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import {
+  BRIDGE_TOWER_CAP_BOTTOM_Y,
+  BRIDGE_TOWER_CAP_TOP_Y,
+  BRIDGE_TOWER_LEG_BOTTOM_Y,
+  findIconicBridgeTowerAnchor,
+  placeVertical,
+} from './elevatedGeometry';
+import {
   createHazardStripeTexture,
   createPoiSignTexture,
   createTunnelSignTexture,
@@ -8,20 +15,20 @@ import {
   createZoneTextures,
 } from './envTextures';
 import {
-  closestPointOnSeg2D,
   findNearestRoadHeading,
   pointInRing2D,
   pointInWater,
 } from './geoHelpers';
 import {
-  TUNNEL_INNER_HEIGHT,
-  buildTunnelChains,
+  getMapTunnelNetwork,
+  getMapTunnelWallSegments,
   getTunnelInnerHalfWidth,
+  TUNNEL_INNER_HEIGHT,
+  TUNNEL_WALL_THICK,
 } from './tunnelChains';
 import {
   CityMapData,
   LightingMode,
-  NormalizedRoad,
   Vec2Tuple,
   WaterPolygon,
 } from './types';
@@ -869,102 +876,47 @@ export function buildChongqingV2Environment(
     const cablePts: number[] = [];
 
     for (const tgt of targets) {
-      const bridgeSegs = map.roads.filter((r) => r.isBridge && r.n.includes(tgt.name.slice(0, 3)));
-      if (bridgeSegs.length === 0) continue;
+      const anchor = findIconicBridgeTowerAnchor(
+        map.roads,
+        map.water,
+        tgt.name.slice(0, 3)
+      );
+      if (!anchor) continue;
 
-      // Pick longest water-crossing span midpoint to anchor the signature A-frame cable-stayed tower
-      let bestMid: {
-        road: NormalizedRoad;
-        x: number;
-        z: number;
-        y: number;
-        ux: number;
-        uz: number;
-        width: number;
-        len: number;
-      } | null = null;
-      for (const br of bridgeSegs) {
-        for (let i = 0; i < br.p.length - 1; i++) {
-          const [ax, az] = br.p[i];
-          const [bx, bz] = br.p[i + 1];
-          const mx = (ax + bx) * 0.5;
-          const mz = (az + bz) * 0.5;
-          const len = Math.hypot(bx - ax, bz - az);
-          const overWater = map.water.length > 0 && pointInWater(mx, mz, map.water);
-          const score = len + (overWater ? 400 : 0);
-          if (!bestMid || score > bestMid.len) {
-            const ux = (bx - ax) / Math.max(0.01, len);
-            const uz = (bz - az) / Math.max(0.01, len);
-            const my = br.py ? (br.py[i] + br.py[i + 1]) * 0.5 : br.yOffset;
-            bestMid = { road: br, x: mx, z: mz, y: my, ux, uz, width: br.width, len: score };
-          }
-        }
-      }
-
-      if (!bestMid) continue;
-
-      // Detect adjacent parallel twin carriageway (e.g. Qiansimen R131/R210) so the A-frame
-      // pylon straddles BOTH decks cleanly without planting a tower leg inside a driving lane
-      const perpX = -bestMid.uz;
-      const perpZ = bestMid.ux;
-      let twinLat = 0;
-      let twinHalfW = bestMid.width * 0.5;
-      for (const br of bridgeSegs) {
-        if (br === bestMid.road) continue;
-        for (let i = 0; i < br.p.length - 1; i++) {
-          const cp = closestPointOnSeg2D(
-            bestMid.x,
-            bestMid.z,
-            br.p[i][0],
-            br.p[i][1],
-            br.p[i + 1][0],
-            br.p[i + 1][1]
-          );
-          const d = Math.sqrt(cp.distSq);
-          if (d > 2.5 && d < 22) {
-            const lat = (cp.x - bestMid.x) * perpX + (cp.z - bestMid.z) * perpZ;
-            if (Math.abs(lat) > Math.abs(twinLat)) {
-              twinLat = lat;
-              twinHalfW = Math.max(twinHalfW, br.width * 0.5);
-            }
-          }
-        }
-      }
-
-      const centerX = bestMid.x + perpX * (twinLat * 0.5);
-      const centerZ = bestMid.z + perpZ * (twinLat * 0.5);
-      const deckOuterHalf = Math.abs(twinLat) * 0.5 + twinHalfW;
+      const { centerX, centerZ, deckY, ux, uz, perpX, perpZ, deckOuterHalf } = anchor;
 
       const tower = new THREE.Group();
       tower.position.set(centerX, 0, centerZ);
-      tower.rotation.y = Math.atan2(bestMid.ux, bestMid.uz);
+      tower.rotation.y = Math.atan2(ux, uz);
 
       const H = tgt.towerHeight;
       const waistY = H * 0.44;
-      const legBottomY = -3.8; // Plunges straight through deck and river water down to y = -3.8m
       const baseSpread = deckOuterHalf + 2.8;
       const waistSpread = deckOuterHalf + 2.1;
 
-      // Continuous red-orange A-frame / diamond twin-leg steel pylon from apex down to y = -3.8m
+      // Continuous red-orange A-frame twin-leg steel pylon plunging strictly down to bottomY = 0.2m
+      // (embedded 0.6m into the topY = 0.8m gray concrete pile cap with zero gap)
       const makeLeg = (side: number, lower: boolean) => {
-        const y0 = lower ? legBottomY : waistY;
-        const y1 = lower ? waistY : H;
+        const y0 = lower ? BRIDGE_TOWER_LEG_BOTTOM_Y : waistY;
+        const y1 = lower ? waistY + 0.35 : H;
+        const vSpan = placeVertical(y1, y0);
         const x0 = lower ? baseSpread * side : waistSpread * side;
         const x1 = lower ? waistSpread * side : 0.85 * side;
-        const segLen = Math.hypot(x1 - x0, y1 - y0);
-        const geo = new THREE.BoxGeometry(lower ? 3.0 : 2.7, segLen + 0.6, lower ? 3.8 : 3.4);
+        const segLen = Math.hypot(x1 - x0, vSpan.height);
+        const geo = new THREE.BoxGeometry(lower ? 3.2 : 2.8, segLen, lower ? 4.0 : 3.4);
         const mesh = new THREE.Mesh(geo, towerMat);
-        mesh.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0);
-        mesh.rotation.z = Math.atan2(-(x1 - x0), y1 - y0);
+        mesh.position.set((x0 + x1) * 0.5, vSpan.centerY, 0);
+        mesh.rotation.z = Math.atan2(-(x1 - x0), vSpan.height);
         disposables.push(geo);
         return mesh;
       };
       tower.add(makeLeg(-1, true), makeLeg(1, true), makeLeg(-1, false), makeLeg(1, false));
 
-      // Lower steel crossbeam seated STRICTLY UNDER the 1.4m concrete box girder (never poking onto deck!)
-      const lowerBeamGeo = new THREE.BoxGeometry(baseSpread * 2.08, 1.5, 3.2);
+      // Lower steel crossbeam tightly cradling the 1.75m box girder soffit (deckY - 1.8)
+      const lowerBeamSpan = placeVertical(deckY - 1.65, Math.max(0.55, deckY - 2.65));
+      const lowerBeamGeo = new THREE.BoxGeometry(baseSpread * 2.08, lowerBeamSpan.height, 3.2);
       const lowerBeam = new THREE.Mesh(lowerBeamGeo, towerMat);
-      lowerBeam.position.set(0, bestMid.y - 2.15, 0);
+      lowerBeam.position.set(0, lowerBeamSpan.centerY, 0);
       tower.add(lowerBeam);
       disposables.push(lowerBeamGeo);
 
@@ -981,38 +933,46 @@ export function buildChongqingV2Environment(
         disposables.push(cbGeo);
       }
 
-      // Wide gray concrete pile cap & anti-collision fender pier base at waterline (y = -2.0m .. +0.8m)
-      // plus deep submerged caisson foundation (y = -3.8m .. -2.0m)
-      const capWidth = (baseSpread + 3.6) * 2;
-      const capDepth = 10.6;
-      const pileCapGeo = new THREE.BoxGeometry(capWidth, 2.8, capDepth);
+      // Monolithic gray concrete pile cap / anti-collision pier base using explicit placeVertical:
+      // topY = 0.8m, bottomY = -5.0m -> height = 5.8m, centerY = -2.1m (plunges 3.4m below -1.6m river surface!)
+      const capSpan = placeVertical(BRIDGE_TOWER_CAP_TOP_Y, BRIDGE_TOWER_CAP_BOTTOM_Y);
+      const capWidth = (baseSpread + 3.8) * 2;
+      const capDepth = 11.2;
+      const pileCapGeo = new THREE.BoxGeometry(capWidth, capSpan.height, capDepth);
       const pileCap = new THREE.Mesh(pileCapGeo, towerBaseConcreteMat);
-      pileCap.position.set(0, -0.6, 0); // Spans y = -2.0m .. +0.8m proudly above -1.6m waterline
+      pileCap.position.set(0, capSpan.centerY, 0);
       tower.add(pileCap);
       disposables.push(pileCapGeo);
 
-      // Chamfered upstream & downstream cutwater fender noses at waterline (y = -2.0m .. +0.8m)
-      const cutwaterGeo = new THREE.CylinderGeometry(capDepth * 0.5, capDepth * 0.54, 2.8, 6);
+      // Chamfered upstream & downstream cutwater fender noses spanning the full y = -5.0m .. +0.8m depth
+      const cutwaterGeo = new THREE.CylinderGeometry(
+        capDepth * 0.5,
+        capDepth * 0.56,
+        capSpan.height,
+        8
+      );
       for (const side of [-1, 1]) {
         const cw = new THREE.Mesh(cutwaterGeo, towerBaseConcreteMat);
-        cw.position.set(side * (capWidth * 0.5), -0.6, 0);
+        cw.position.set(side * (capWidth * 0.5), capSpan.centerY, 0);
         tower.add(cw);
       }
       disposables.push(cutwaterGeo);
 
-      // Heavy concrete pedestal collars wrapping each red tower leg cleanly at waterline (y = -2.0m .. +1.0m)
-      const collarGeo = new THREE.BoxGeometry(6.4, 3.0, 8.2);
+      // Heavy concrete pedestal collars wrapping each red tower leg (bottomY=0.2) down to -5.0m
+      const collarSpan = placeVertical(1.05, BRIDGE_TOWER_CAP_BOTTOM_Y);
+      const collarGeo = new THREE.BoxGeometry(6.8, collarSpan.height, 8.6);
       for (const side of [-1, 1]) {
         const collar = new THREE.Mesh(collarGeo, towerBaseConcreteMat);
-        collar.position.set(side * (baseSpread - 0.12), -0.5, 0);
+        collar.position.set(side * (baseSpread - 0.1), collarSpan.centerY, 0);
         tower.add(collar);
       }
       disposables.push(collarGeo);
 
-      // Deep submerged concrete caisson plinth anchoring pile cap into riverbed (y = -3.8m .. -2.0m)
-      const caissonGeo = new THREE.BoxGeometry(capWidth + 2.4, 1.8, capDepth + 2.0);
+      // Wet waterline concrete anti-collision footing skirt breaking the -1.6m river surface (y = -5.0m .. -1.45m)
+      const footingSpan = placeVertical(-1.45, BRIDGE_TOWER_CAP_BOTTOM_Y);
+      const caissonGeo = new THREE.BoxGeometry(capWidth + 2.6, footingSpan.height, capDepth + 2.2);
       const caisson = new THREE.Mesh(caissonGeo, towerBaseDarkMat);
-      caisson.position.set(0, -2.9, 0);
+      caisson.position.set(0, footingSpan.centerY, 0);
       tower.add(caisson);
       disposables.push(caissonGeo);
 
@@ -1034,9 +994,9 @@ export function buildChongqingV2Environment(
           const reach = 26 + ci * 22;
           for (const side of [-1, 1]) {
             const sideOff = (deckOuterHalf + 0.25) * side;
-            const deckX = centerX + bestMid.ux * reach * dir + perpX * sideOff;
-            const deckZ = centerZ + bestMid.uz * reach * dir + perpZ * sideOff;
-            cablePts.push(centerX, ay, centerZ, deckX, bestMid.y + 0.5, deckZ);
+            const deckX = centerX + ux * reach * dir + perpX * sideOff;
+            const deckZ = centerZ + uz * reach * dir + perpZ * sideOff;
+            cablePts.push(centerX, ay, centerZ, deckX, deckY + 0.5, deckZ);
           }
         }
       }
@@ -1054,12 +1014,13 @@ export function buildChongqingV2Environment(
   };
   const bridgeTowerMats = buildIconicBridgeTowers();
 
-  // 6. 57 REAL TUNNELS -> Airtight Hollow U-profile Tunnel Chains + 45-deg Corner Chamfers + Arched Portals
+  // 6. 57 REAL TUNNELS -> Single-Source-of-Truth `tunnelWallSegments` + Airtight Ceiling + Chamfered Arched Portals
   const tunnelCeilingLightMat = new THREE.MeshBasicMaterial({ color: 0xffa642 });
   disposables.push(tunnelCeilingLightMat);
   const buildTunnels = () => {
-    const tunnelNetwork = buildTunnelChains(map.roads, 6.0);
+    const tunnelNetwork = getMapTunnelNetwork(map);
     if (tunnelNetwork.roads.length === 0) return;
+    const tunnelWallSegments = getMapTunnelWallSegments(map);
 
     const wallPos: number[] = [];
     const wallNorm: number[] = [];
@@ -1078,9 +1039,42 @@ export function buildChongqingV2Environment(
     const y0 = -0.15; // Slightly below road deck to eliminate floor seams
     const y1 = TUNNEL_INNER_HEIGHT; // 7.8m (>= 7.2m clear height for buses & chase camera)
     const yInnerWallTop = y1 + 0.5; // +0.5m upward overlap solidly into roof slab (zero light leak!)
-    const wallThick = 0.72;
+    const wallThick = TUNNEL_WALL_THICK;
     const roofThick = 0.75;
     const chamferSize = 0.85; // 45-deg concrete corner haunch strip width & height
+
+    // 1-to-1 Single-Source-of-Truth tunnel side walls (inner wall, outer wall, and floor amber guide strips)
+    for (const seg of tunnelWallSegments) {
+      const uScale = Math.max(0.25, seg.length / 12);
+      // Inner concrete wall (exact physical collision plane)
+      pushQuadBothSides(
+        wallPos, wallNorm, wallUv,
+        seg.ax, y0, seg.az,
+        seg.bx, y0, seg.bz,
+        seg.bx, yInnerWallTop, seg.bz,
+        seg.ax, yInnerWallTop, seg.az,
+        uScale
+      );
+      // Matching exterior concrete shell
+      pushQuadBothSides(
+        wallPos, wallNorm, wallUv,
+        seg.outerAx, y0, seg.outerAz,
+        seg.outerBx, y0, seg.outerBz,
+        seg.outerBx, y1 + roofThick, seg.outerBz,
+        seg.outerAx, y1 + roofThick, seg.outerAz,
+        uScale
+      );
+      // Amber-yellow reflective crash guide strip flush along inner wall (4cm inward)
+      const inOff = 0.04;
+      pushQuadBothSides(
+        amberStripPos, amberStripNorm, amberStripUv,
+        seg.ax + seg.inNx * inOff, 0.24, seg.az + seg.inNz * inOff,
+        seg.bx + seg.inNx * inOff, 0.24, seg.bz + seg.inNz * inOff,
+        seg.bx + seg.inNx * inOff, 0.46, seg.bz + seg.inNz * inOff,
+        seg.ax + seg.inNx * inOff, 0.46, seg.az + seg.inNz * inOff,
+        uScale
+      );
+    }
 
     // Track exposed portal endpoints so interior connected road joints overlap cleanly without protruding past portals
     const exposedPortalKeys = new Set<string>();
@@ -1088,6 +1082,7 @@ export function buildChongqingV2Environment(
       exposedPortalKeys.add(`${portal.roadIdx}:${portal.end}`);
     }
 
+    // Airtight ceiling slabs, 45-deg upper wall-ceiling haunches, and warm orange ceiling lights
     for (const chain of tunnelNetwork.chains) {
       for (let rLocal = 0; rLocal < chain.roads.length; rLocal++) {
         const tr = chain.roads[rLocal];
@@ -1100,7 +1095,7 @@ export function buildChongqingV2Environment(
         const startIsExposed = exposedPortalKeys.has(`${roadIdx}:0`);
         const endIsExposed = exposedPortalKeys.has(`${roadIdx}:1`);
 
-        // Compute mitered vertex perpendiculars so curved tunnel bends have zero V-shaped outer seam cracks
+        // Compute mitered vertex perpendiculars so curved tunnel roofs have zero V-shaped seam cracks
         const segDirs: Array<[number, number]> = [];
         for (let i = 0; i < vCount - 1; i++) {
           const dx = tr.p[i + 1][0] - tr.p[i][0];
@@ -1158,7 +1153,6 @@ export function buildChongqingV2Environment(
           const ux = dxRaw / len;
           const uz = dzRaw / len;
 
-          // Slightly overlap interior road-to-road joints (0.55m) so linked curved roads have zero gap
           const extStart = i === 0 && !startIsExposed ? 0.55 : 0;
           const extEnd = i === vCount - 2 && !endIsExposed ? 0.55 : 0;
           const ax = rawAx - ux * extStart;
@@ -1171,8 +1165,6 @@ export function buildChongqingV2Environment(
           const mbX = miterUnitX[i + 1] * miterScale[i + 1];
           const mbZ = miterUnitZ[i + 1] * miterScale[i + 1];
 
-          const aInX = maX * hw, aInZ = maZ * hw;
-          const bInX = mbX * hw, bInZ = mbZ * hw;
           const aOutX = maX * outerHw, aOutZ = maZ * outerHw;
           const bOutX = mbX * outerHw, bOutZ = mbZ * outerHw;
           const aCeilX = maX * ceilInnerHw, aCeilZ = maZ * ceilInnerHw;
@@ -1181,47 +1173,11 @@ export function buildChongqingV2Environment(
           const yaw = Math.atan2(ux, uz);
           const uScale = Math.max(0.4, (len + extStart + extEnd) / 12);
 
-          // Inner Left Wall (+0.5m top overlap into roof slab) & Outer Left Wall
-          pushQuadBothSides(
-            wallPos, wallNorm, wallUv,
-            ax - aInX, y0, az - aInZ,
-            bx - bInX, y0, bz - bInZ,
-            bx - bInX, yInnerWallTop, bz - bInZ,
-            ax - aInX, yInnerWallTop, az - aInZ,
-            uScale
-          );
-          pushQuadBothSides(
-            wallPos, wallNorm, wallUv,
-            ax - aOutX, y0, az - aOutZ,
-            bx - bOutX, y0, bz - bOutZ,
-            bx - bOutX, y1 + roofThick, bz - bOutZ,
-            ax - aOutX, y1 + roofThick, az - aOutZ,
-            uScale
-          );
-
-          // Inner Right Wall (+0.5m top overlap into roof slab) & Outer Right Wall
-          pushQuadBothSides(
-            wallPos, wallNorm, wallUv,
-            ax + aInX, y0, az + aInZ,
-            bx + bInX, y0, bz + bInZ,
-            bx + bInX, yInnerWallTop, bz + bInZ,
-            ax + aInX, yInnerWallTop, az + aInZ,
-            uScale
-          );
-          pushQuadBothSides(
-            wallPos, wallNorm, wallUv,
-            ax + aOutX, y0, az + aOutZ,
-            bx + bOutX, y0, bz + bOutZ,
-            bx + bOutX, y1 + roofThick, bz + bOutZ,
-            ax + aOutX, y1 + roofThick, az + aOutZ,
-            uScale
-          );
-
           // 45-degree chamfered concrete corner haunch strips along BOTH left & right wall-ceiling joints
-          const chOuterOff = hw + 0.08; // Embeds 8cm into inner wall
+          const chOuterOff = hw + 0.08;
           const chInnerOff = hw - chamferSize;
           const chBotY = y1 - chamferSize;
-          const chTopY = y1 + 0.08; // Embeds 8cm into roof slab
+          const chTopY = y1 + 0.08;
           for (const side of [-1, 1]) {
             pushBevelQuadBothSides(
               chamferPos, chamferNorm, chamferUv,
@@ -1233,30 +1189,15 @@ export function buildChongqingV2Environment(
             );
           }
 
-          // Amber-yellow reflective crash guide strips near floor (y = 0.24..0.46m)
-          const sOff = hw - 0.04;
-          for (const side of [-1, 1]) {
-            pushQuadBothSides(
-              amberStripPos, amberStripNorm, amberStripUv,
-              ax + maX * sOff * side, 0.24, az + maZ * sOff * side,
-              bx + mbX * sOff * side, 0.24, bz + mbZ * sOff * side,
-              bx + mbX * sOff * side, 0.46, bz + mbZ * sOff * side,
-              ax + maX * sOff * side, 0.46, az + maZ * sOff * side,
-              uScale
-            );
-          }
-
           // Airtight Hollow Ceiling Slab (outer top at y1 + roofThick, inner ceiling widened +0.35m into walls)
           const yRoofTop = y1 + roofThick;
           roofPos.push(
-            // Outer top facing +Y
             ax - aOutX, yRoofTop, az - aOutZ,
             ax + aOutX, yRoofTop, az + aOutZ,
             bx + bOutX, yRoofTop, bz + bOutZ,
             ax - aOutX, yRoofTop, az - aOutZ,
             bx + bOutX, yRoofTop, bz + bOutZ,
             bx - bOutX, yRoofTop, bz - bOutZ,
-            // Inner ceiling facing -Y inside tunnel (overlaps walls horizontally)
             ax - aCeilX, y1, az - aCeilZ,
             bx + bCeilX, y1, bz + bCeilZ,
             ax + aCeilX, y1, az + aCeilZ,
@@ -1294,10 +1235,10 @@ export function buildChongqingV2Environment(
       metalness: 0.08,
     });
     const portalArchRingMat = new THREE.MeshStandardMaterial({
-      color: 0xc2cad6, // Slightly lighter decorative arch crown molding catching portal light
-      emissive: new THREE.Color(0x1f2530),
-      emissiveIntensity: 0.25,
-      roughness: 0.78,
+      color: 0xc8d0dc, // Lighter decorative arch crown & beveled cornice molding catching portal light
+      emissive: new THREE.Color(0x222936),
+      emissiveIntensity: 0.28,
+      roughness: 0.76,
       metalness: 0.1,
     });
     const pillarBaseHazardMat = new THREE.MeshStandardMaterial({
@@ -1305,8 +1246,11 @@ export function buildChongqingV2Environment(
       roughness: 0.72,
       metalness: 0.05,
     });
-    const pillarUpperGeo = new THREE.BoxGeometry(1.18, 7.1, 1.6);
-    const pillarBaseGeo = new THREE.BoxGeometry(1.22, 2.4, 1.62);
+    // Shorten upper pillars so their top meets the 45-deg chamfered facade cleanly (y = 2.4..8.55m)
+    const pillarUpperSpan = placeVertical(8.55, 2.4);
+    const pillarUpperGeo = new THREE.BoxGeometry(1.18, pillarUpperSpan.height, 1.6);
+    const pillarBaseSpan = placeVertical(2.4, 0.0);
+    const pillarBaseGeo = new THREE.BoxGeometry(1.22, pillarBaseSpan.height, 1.62);
     const signTexCache = new Map<string, THREE.CanvasTexture>();
     const placedSignCoords: Vec2Tuple[] = [];
     disposables.push(
@@ -1319,16 +1263,16 @@ export function buildChongqingV2Environment(
       pillarBaseGeo
     );
 
-    // Helper: creates a gentle segmented arch spandrel + proud concrete arch crown ring
-    // Springing height = 5.05m at pillars, crown height = 6.85m at center -> keeps full center clearance
-    // AND stays strictly below/behind the Chinese nameplate (y=7.25..9.15, z=0.88).
+    // Helper: creates (1) gentle inner arched spandrel & white/light concrete arch ring,
+    // plus (2) beveled-corner upper exterior facade & decorative architrave cornice molding
+    // replacing the flat rectangular slab while keeping the blue Chinese sign 100% crisp.
     const buildPortalArchMeshes = (hw: number) => {
       const archSegs = 12;
       const ySpring = 5.05;
       const yCrown = 6.85;
       const yArchAt = (u: number) => yCrown - (yCrown - ySpring) * (u * u);
 
-      // 1. Curved upper spandrel haunches filling the corners between portal frame & arch curve
+      // 1. Curved upper spandrel haunches filling corners between portal frame & arch curve
       const spandrelShape = new THREE.Shape();
       spandrelShape.moveTo(-hw - 0.12, 6.96);
       spandrelShape.lineTo(hw + 0.12, 6.96);
@@ -1348,7 +1292,7 @@ export function buildChongqingV2Environment(
       spandrelGeo.translate(0, 0, -0.78);
       disposables.push(spandrelGeo);
 
-      // 2. Decorative segmented concrete arch crown trim ring protruding slightly proud (z <= 0.84 < sign 0.88)
+      // 2. Decorative inner white/light-gray concrete arch crown trim ring (z <= 0.84 < sign 0.90)
       const ringThickness = 0.34;
       const ringShape = new THREE.Shape();
       for (let i = 0; i <= archSegs; i++) {
@@ -1361,7 +1305,6 @@ export function buildChongqingV2Environment(
       for (let i = archSegs; i >= 0; i--) {
         const u = -1 + (2 * i) / archSegs;
         const x = u * (hw + 0.24);
-        // Keep crown top strictly <= 7.16m so the blue Chinese nameplate (y >= 7.25m) is 100% unobstructed
         const y = Math.min(7.16, yArchAt(u) + ringThickness);
         ringShape.lineTo(x, y);
       }
@@ -1372,12 +1315,67 @@ export function buildChongqingV2Environment(
         bevelEnabled: false,
         steps: 1,
       });
-      ringGeo.translate(0, 0, -0.82); // Front face sits at z = +0.84m (behind sign at z = +0.88m)
+      ringGeo.translate(0, 0, -0.82);
       disposables.push(ringGeo);
+
+      // 3. Chamfered-corner exterior architrave facade (softens blunt rectangular top slab)
+      const halfOut = hw + 1.18;
+      const cornerBevel = 0.88;
+      const yBeamBot = 6.9;
+      const ySideTop = 8.55;
+      const yTopShoulder = 9.42;
+      const yCenterCrown = 9.72;
+      const crownHalfW = Math.min(halfOut - cornerBevel - 0.5, hw * 0.65);
+
+      const facadeShape = new THREE.Shape();
+      facadeShape.moveTo(-halfOut, yBeamBot);
+      facadeShape.lineTo(halfOut, yBeamBot);
+      facadeShape.lineTo(halfOut, ySideTop);
+      facadeShape.lineTo(halfOut - cornerBevel, yTopShoulder);
+      facadeShape.lineTo(crownHalfW, yCenterCrown);
+      facadeShape.lineTo(-crownHalfW, yCenterCrown);
+      facadeShape.lineTo(-(halfOut - cornerBevel), yTopShoulder);
+      facadeShape.lineTo(-halfOut, ySideTop);
+      facadeShape.closePath();
+
+      const facadeGeo = new THREE.ExtrudeGeometry(facadeShape, {
+        depth: 1.64,
+        bevelEnabled: false,
+        steps: 1,
+      });
+      facadeGeo.translate(0, 0, -0.82);
+      disposables.push(facadeGeo);
+
+      // 4. Decorative concrete coping / architrave top molding cornice tracing the chamfered top profile
+      const cThick = 0.26;
+      const corniceShape = new THREE.Shape();
+      corniceShape.moveTo(-halfOut - 0.14, ySideTop - 0.08);
+      corniceShape.lineTo(-(halfOut - cornerBevel), yTopShoulder);
+      corniceShape.lineTo(-crownHalfW, yCenterCrown);
+      corniceShape.lineTo(crownHalfW, yCenterCrown);
+      corniceShape.lineTo(halfOut - cornerBevel, yTopShoulder);
+      corniceShape.lineTo(halfOut + 0.14, ySideTop - 0.08);
+      corniceShape.lineTo(halfOut + 0.14, ySideTop + cThick - 0.06);
+      corniceShape.lineTo(halfOut - cornerBevel + 0.06, yTopShoulder + cThick);
+      corniceShape.lineTo(crownHalfW, yCenterCrown + cThick);
+      corniceShape.lineTo(-crownHalfW, yCenterCrown + cThick);
+      corniceShape.lineTo(-(halfOut - cornerBevel + 0.06), yTopShoulder + cThick);
+      corniceShape.lineTo(-halfOut - 0.14, ySideTop + cThick - 0.06);
+      corniceShape.closePath();
+
+      const corniceGeo = new THREE.ExtrudeGeometry(corniceShape, {
+        depth: 1.72,
+        bevelEnabled: false,
+        steps: 1,
+      });
+      corniceGeo.translate(0, 0, -0.86); // Front face sits at z = +0.86m (strictly behind sign at z = +0.90m)
+      disposables.push(corniceGeo);
 
       return {
         spandrelMesh: new THREE.Mesh(spandrelGeo, portalConcreteMat),
         ringMesh: new THREE.Mesh(ringGeo, portalArchRingMat),
+        facadeMesh: new THREE.Mesh(facadeGeo, portalConcreteMat),
+        corniceMesh: new THREE.Mesh(corniceGeo, portalArchRingMat),
       };
     };
 
@@ -1391,27 +1389,19 @@ export function buildChongqingV2Environment(
       const pillarOffset = hw + 0.58;
       for (const side of [-1, 1]) {
         const baseMesh = new THREE.Mesh(pillarBaseGeo, pillarBaseHazardMat);
-        baseMesh.position.set(side * pillarOffset, 1.2, 0);
+        baseMesh.position.set(side * pillarOffset, pillarBaseSpan.centerY, 0);
         portalGroup.add(baseMesh);
 
         const upperMesh = new THREE.Mesh(pillarUpperGeo, portalConcreteMat);
-        upperMesh.position.set(side * pillarOffset, 2.4 + 3.55, 0);
+        upperMesh.position.set(side * pillarOffset, pillarUpperSpan.centerY, 0);
         portalGroup.add(upperMesh);
       }
 
-      // Upper portal crossbeam spanning y=6.9m..9.4m (leaves >= 6.85m central arch clearance open below!)
-      const beamW = hw * 2 + 2.35;
-      const beamGeo = new THREE.BoxGeometry(beamW, 2.5, 1.65);
-      const beamMesh = new THREE.Mesh(beamGeo, portalConcreteMat);
-      beamMesh.position.set(0, 8.15, 0);
-      portalGroup.add(beamMesh);
-      disposables.push(beamGeo);
+      // Beveled-corner exterior architrave facade + decorative coping cornice + inner arched spandrel & white arch ring
+      const { spandrelMesh, ringMesh, facadeMesh, corniceMesh } = buildPortalArchMeshes(hw);
+      portalGroup.add(facadeMesh, corniceMesh, spandrelMesh, ringMesh);
 
-      // Gentle arched concrete spandrel & decorative crown ring inside upper portal opening
-      const { spandrelMesh, ringMesh } = buildPortalArchMeshes(hw);
-      portalGroup.add(spandrelMesh, ringMesh);
-
-      // High-contrast green/blue nameplate sign ("隧道名" + "限高 4.5m") on every exposed bore
+      // High-contrast blue nameplate sign ("臨江門地下道" + "限高 4.5m") cleanly mounted proud of architrave
       const tooClose = placedSignCoords.some((c) => Math.hypot(c[0] - portal.x, c[1] - portal.z) < 3.0);
       if (!tooClose) {
         placedSignCoords.push([portal.x, portal.z]);
@@ -1426,7 +1416,7 @@ export function buildChongqingV2Environment(
         const signGeo = new THREE.PlaneGeometry(signW, Math.max(1.9, signH));
         const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
         const signMesh = new THREE.Mesh(signGeo, signMat);
-        signMesh.position.set(0, 8.2, 0.88);
+        signMesh.position.set(0, 8.24, 0.9);
         portalGroup.add(signMesh);
         disposables.push(signGeo, signMat);
       }

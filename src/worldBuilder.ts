@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildChongqingV2Environment } from './chongqingV2';
 import {
+  BRIDGE_BOX_GIRDER_BOTTOM_OFFSET,
+  BRIDGE_BOX_GIRDER_TOP_OFFSET,
+  BRIDGE_BOX_GIRDER_WIDTH_RATIO,
   BridgePierSpec,
   collectBridgePierSpecs,
   collectElevatedJointCaps,
@@ -11,6 +14,7 @@ import {
   getMapVisualGuardrailSegments,
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
+  placeVertical,
   VisualGuardrailSegment,
 } from './elevatedGeometry';
 import { createFacadeTextureLibrary } from './envTextures';
@@ -778,45 +782,59 @@ function buildRoadGeometries(
         }
       }
 
-      // Solid closed 3D concrete box girder (deckY - 1.4m .. deckY - 0.05m, halfWidth - 0.15m)
-      // plus dark-gray chamfered lower edge beam & cantilevered guardrail fascia on all b:1 bridges/ramps
+      // Solid closed 3D concrete box girder (topY = deckY - 0.05, bottomY = deckY - 1.8 -> 1.75m thick,
+      // width = roadWidth * 0.96) + crisp lower bevel edge beam on all b:1 bridges & elevated ramps
       if ((road.isBridge || road.isRamp) && (yA > 0.35 || yB > 0.35)) {
-        const girderHW = Math.max(1.5, hw - 0.15);
-        const topA = Math.max(0.02, yA - 0.05);
-        const topB = Math.max(0.02, yB - 0.05);
-        const botA = yA >= 1.45 ? yA - 1.4 : Math.max(-0.2, yA - 1.4);
-        const botB = yB >= 1.45 ? yB - 1.4 : Math.max(-0.2, yB - 1.4);
+        const girderHW = Math.max(1.5, road.width * BRIDGE_BOX_GIRDER_WIDTH_RATIO * 0.5);
+        const spanA = placeVertical(
+          Math.max(0.02, yA - BRIDGE_BOX_GIRDER_TOP_OFFSET),
+          yA >= 1.85
+            ? yA - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET
+            : Math.max(-0.25, yA - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET)
+        );
+        const spanB = placeVertical(
+          Math.max(0.02, yB - BRIDGE_BOX_GIRDER_TOP_OFFSET),
+          yB >= 1.85
+            ? yB - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET
+            : Math.max(-0.25, yB - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET)
+        );
+        const botA = Math.min(spanA.topY - 0.05, spanA.bottomY);
+        const botB = Math.min(spanB.topY - 0.05, spanB.bottomY);
 
-        // 1. Primary closed light-gray concrete box girder (1.35m thick, width = halfWidth - 0.15m)
+        // 1. Primary closed medium-dark concrete box girder (#6e757d, 1.75m thick, width = 0.96 * roadWidth)
         pushSlopedPrism(
           boxPos, boxNorm, boxUv,
-          ax, Math.min(topA - 0.05, botA), topA, az,
-          bx, Math.min(topB - 0.05, botB), topB, bz,
+          ax, botA, spanA.topY, az,
+          bx, botB, spanB.topY, bz,
           girderHW, ux, uz
         );
 
-        // 2. Cantilevered upper fascia edge supporting visual guardrails flush with deck edge
-        const fasciaBotA = Math.max(botA, yA - 0.34);
-        const fasciaBotB = Math.max(botB, yB - 0.34);
+        // 2. Thin upper cantilever soffit lip connecting girder web cleanly out under guardrail base
+        const lipBotA = Math.max(botA, spanA.topY - 0.22);
+        const lipBotB = Math.max(botB, spanB.topY - 0.22);
         pushSlopedTrapezoidPrism(
-          chPos, chNorm, chUv,
-          ax, Math.min(topA - 0.04, fasciaBotA), topA, az,
-          bx, Math.min(topB - 0.04, fasciaBotB), topB, bz,
+          boxPos, boxNorm, boxUv,
+          ax, Math.min(spanA.topY - 0.04, lipBotA), spanA.topY, az,
+          bx, Math.min(spanB.topY - 0.04, lipBotB), spanB.topY, bz,
           girderHW, hw + 0.24, ux, uz
         );
 
-        // 3. Steady dark-gray 45-deg chamfered lower concrete edge beam strengthening depth profile
-        if (yA > 1.2 || yB > 1.2) {
-          const chTopA = Math.max(0.02, yA - 1.0);
-          const chTopB = Math.max(0.02, yB - 1.0);
-          const chBotA = Math.min(chTopA - 0.05, botA - 0.06);
-          const chBotB = Math.min(chTopB - 0.05, botB - 0.06);
+        // 3. Crisp dark-gray chamfered lower soffit edge beam outlining the bottom contour of the 1.75m girder
+        if (yA > 1.4 || yB > 1.4) {
+          const chSpanA = placeVertical(
+            Math.max(botA + 0.08, botA + 0.34),
+            botA - 0.03
+          );
+          const chSpanB = placeVertical(
+            Math.max(botB + 0.08, botB + 0.34),
+            botB - 0.03
+          );
           pushSlopedTrapezoidPrism(
             chPos, chNorm, chUv,
-            ax, chBotA, chTopA, az,
-            bx, chBotB, chTopB, bz,
-            Math.max(1.0, girderHW - 0.48),
-            girderHW + 0.04,
+            ax, chSpanA.bottomY, chSpanA.topY, az,
+            bx, chSpanB.bottomY, chSpanB.topY, bz,
+            Math.max(1.0, girderHW - 0.38),
+            girderHW + 0.05,
             ux,
             uz
           );
@@ -835,58 +853,66 @@ function buildRoadGeometries(
     );
   }
 
-  // Grounded / underwater vertical concrete piers every ~38m along b:1 bridges (y = -3.8m .. deckY - 1.2m)
+  // Grounded & deeply submerged twin-column concrete piers every ~36m along b:1 bridges
+  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -5.0
   for (const pier of pierSpecs) {
     const hw = pier.width * 0.5;
-    const pierH = pier.topY - pier.bottomY;
-    if (pierH <= 0.5) continue;
+    const colSpan = placeVertical(pier.topY, pier.bottomY);
+    if (colSpan.height <= 0.5) continue;
 
-    // Crosshead bent cap cradling the underside of the 1.4m box girder
+    // Wide concrete crosshead bent cap cradling the 1.75m box girder soffit
+    const bentCapSpan = placeVertical(pier.topY, pier.topY - 0.95);
     pushBox(
       pPos, pNorm, pUv,
-      pier.x, pier.deckY - 1.46, pier.z,
-      pier.width * 0.94, 0.72, 2.5, pier.yaw
+      pier.x, bentCapSpan.centerY, pier.z,
+      pier.width * 0.96, bentCapSpan.height, 2.9, pier.yaw
     );
 
-    // Twin concrete pier columns spaced out under the box girder shoulders (clearly visible from side views!)
-    const colOff = Math.max(1.75, hw * 0.56);
+    // Wide sturdy twin concrete pier shafts plunging straight into river (-1.6) / ground (0) down to y = -5.0m
+    const colOff = Math.max(1.85, hw * 0.56);
     const lx = -pier.uz * colOff;
     const lz = pier.ux * colOff;
-    const colCenterY = pier.bottomY + pierH * 0.5;
     for (const side of [-1, 1]) {
       pushBox(
         pPos, pNorm, pUv,
-        pier.x + lx * side, colCenterY, pier.z + lz * side,
-        1.65, pierH, 2.15, pier.yaw
+        pier.x + lx * side, colSpan.centerY, pier.z + lz * side,
+        1.95, colSpan.height, 2.45, pier.yaw
       );
     }
 
-    // Waterline concrete pile cap / anti-collision base breaking the river surface (y = -3.8m .. -0.95m)
+    // Over-water anti-collision concrete plinth breaking the -1.6m river surface (topY = -0.55, bottomY = -5.0)
     if (pier.overWater) {
-      const capTopY = -0.95;
-      const capH = capTopY - pier.bottomY;
+      const baseSpan = placeVertical(-0.55, pier.bottomY);
       pushBox(
         chPos, chNorm, chUv,
-        pier.x, pier.bottomY + capH * 0.5, pier.z,
-        pier.width * 0.88, capH, 3.6, pier.yaw
+        pier.x, baseSpan.centerY, pier.z,
+        pier.width * 0.94, baseSpan.height, 4.4, pier.yaw
       );
     }
   }
 
-  // High elevated deck joint caps (y >= 2.2m) with matching closed 1.35m concrete box-girder depth
+  // High elevated deck joint caps (y >= 2.2m) with matching closed 1.75m concrete box-girder depth
   for (const cap of jointCaps) {
     if (cap.y < 2.2) continue;
     pushDisc(rPos, rNorm, rUv, cap.x, cap.y + 0.01, cap.z, cap.radius, 16);
-    const girderR = Math.max(1.5, cap.radius - 0.15);
+    const girderR = Math.max(1.5, cap.radius * BRIDGE_BOX_GIRDER_WIDTH_RATIO);
+    const capGirderSpan = placeVertical(
+      cap.y - BRIDGE_BOX_GIRDER_TOP_OFFSET,
+      Math.max(0.02, cap.y - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET)
+    );
     pushClosedCylinder(
       boxPos, boxNorm, boxUv,
-      cap.x, Math.max(0.02, cap.y - 1.4), cap.y - 0.05, cap.z,
+      cap.x, capGirderSpan.bottomY, capGirderSpan.topY, cap.z,
       girderR, girderR, 16
+    );
+    const capChSpan = placeVertical(
+      capGirderSpan.bottomY + 0.34,
+      Math.max(0.0, capGirderSpan.bottomY - 0.03)
     );
     pushClosedCylinder(
       chPos, chNorm, chUv,
-      cap.x, Math.max(0.02, cap.y - 1.46), Math.max(0.08, cap.y - 1.0), cap.z,
-      Math.max(1.0, girderR - 0.48), girderR + 0.04, 16
+      cap.x, capChSpan.bottomY, capChSpan.topY, cap.z,
+      Math.max(1.0, girderR - 0.38), girderR + 0.05, 16
     );
   }
 
@@ -1448,34 +1474,34 @@ export function buildCityWorld(
   disposables.push(markingMat);
 
   const guardrailMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa3b0,
-    emissive: new THREE.Color(0x181d26),
-    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.18,
-    roughness: 0.78,
-    metalness: 0.14,
+    color: 0xa8b1be, // Distinct light-gray concrete safety barrier above deck
+    emissive: new THREE.Color(0x1b212b),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.2,
+    roughness: 0.76,
+    metalness: 0.12,
     side: THREE.DoubleSide,
   });
   const boxGirderMat = new THREE.MeshStandardMaterial({
-    color: 0xb4bcc8, // Light-gray concrete box girder clearly readable against dark river
-    emissive: new THREE.Color(0x1d232e),
-    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.24,
-    roughness: 0.84,
+    color: 0x6e757d, // Medium-dark structural concrete box girder contrasting sharply with guardrail & asphalt
+    emissive: new THREE.Color(0x21262d),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.34,
+    roughness: 0.86,
     metalness: 0.08,
     side: THREE.DoubleSide,
   });
   const chamferBeamMat = new THREE.MeshStandardMaterial({
-    color: 0x4b5360, // Steady dark-gray chamfered lower concrete beam & wet waterline pier bases
-    emissive: new THREE.Color(0x11151d),
-    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.18,
-    roughness: 0.88,
-    metalness: 0.1,
+    color: 0x464d56, // Crisp darker chamfered lower girder edge & wet waterline pier plinths
+    emissive: new THREE.Color(0x14181f),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.22,
+    roughness: 0.9,
+    metalness: 0.08,
     side: THREE.DoubleSide,
   });
   const bridgePierMat = new THREE.MeshStandardMaterial({
-    color: 0x8f98a6, // Solid structural concrete bridge pier shafts & crosshead bent caps
-    emissive: new THREE.Color(0x181e28),
-    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.22,
-    roughness: 0.86,
+    color: 0x8b939e, // Solid structural concrete bridge pier shafts & crosshead bent caps
+    emissive: new THREE.Color(0x222833),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.32,
+    roughness: 0.85,
     metalness: 0.08,
     side: THREE.DoubleSide,
   });
@@ -1737,11 +1763,11 @@ export function buildCityWorld(
     mountainMat.color.setHex(cfg.mountainColor);
     markingMat.color.setHex(cfg.markingColor);
 
-    const concreteEmissive = mode === 'day' ? 0.0 : mode === 'dusk' ? 0.16 : 0.24;
-    guardrailMat.emissiveIntensity = concreteEmissive * 0.85;
+    const concreteEmissive = mode === 'day' ? 0.0 : mode === 'dusk' ? 0.2 : 0.34;
+    guardrailMat.emissiveIntensity = concreteEmissive * 0.65;
     boxGirderMat.emissiveIntensity = concreteEmissive;
-    chamferBeamMat.emissiveIntensity = concreteEmissive * 0.72;
-    bridgePierMat.emissiveIntensity = concreteEmissive * 0.92;
+    chamferBeamMat.emissiveIntensity = concreteEmissive * 0.68;
+    bridgePierMat.emissiveIntensity = concreteEmissive * 0.94;
 
     facadeMaterials.com.color.setHex(cfg.buildingTint);
     facadeMaterials.com.emissiveIntensity = cfg.windowEmissiveIntensity;

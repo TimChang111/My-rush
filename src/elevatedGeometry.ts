@@ -13,8 +13,135 @@ export const GUARDRAIL_INNER_INSET = 0.15; // Inner face sits at halfWidth - 0.1
 export const GUARDRAIL_CENTER_OFFSET_DELTA =
   GUARDRAIL_HALF_THICK - GUARDRAIL_INNER_INSET; // +0.04m from halfWidth
 
-export const BRIDGE_PIER_SPACING = 38.0; // m along b:1 bridge polylines
-export const BRIDGE_PIER_BOTTOM_Y = -3.8; // m: extends solidly beneath both land (0) and riverbed (-2.5)
+// Explicit vertical bounds for thick bridge box girders, grounded/submerged piers, and A-frame pylons
+export const WATER_SURFACE_Y = -1.6;
+export const BRIDGE_BOX_GIRDER_TOP_OFFSET = 0.05; // topY = deckY - 0.05
+export const BRIDGE_BOX_GIRDER_BOTTOM_OFFSET = 1.8; // bottomY = deckY - 1.8 (1.75m solid thickness)
+export const BRIDGE_BOX_GIRDER_WIDTH_RATIO = 0.96; // width = roadWidth * 0.96
+
+export const BRIDGE_PIER_SPACING = 36.0; // m along b:1 bridge polylines
+export const BRIDGE_PIER_TOP_OFFSET = 1.4; // topY = deckY - 1.4 (overlaps 0.4m inside box girder)
+export const BRIDGE_PIER_BOTTOM_Y = -5.0; // m: buried 3.4m below water (-1.6) & 5.0m below land (0)
+
+export const BRIDGE_TOWER_LEG_BOTTOM_Y = 0.2; // Red A-frame legs insert into concrete pile cap (topY=0.8)
+export const BRIDGE_TOWER_CAP_TOP_Y = 0.8; // Gray concrete pile cap rises 2.4m above water (-1.6)
+export const BRIDGE_TOWER_CAP_BOTTOM_Y = -5.0; // Total height 5.8m, centerY = -2.1m
+
+export interface VerticalSpan {
+  topY: number;
+  bottomY: number;
+  height: number;
+  centerY: number;
+}
+
+/**
+ * Unified explicit top/bottom vertical placement helper (`height = topY - bottomY`,
+ * `centerY = (topY + bottomY) * 0.5`) so BoxGeometry / CylinderGeometry columns,
+ * pile caps, and box girders never suffer center-offset floating errors.
+ */
+export function placeVertical(topY: number, bottomY: number): VerticalSpan {
+  return {
+    topY,
+    bottomY,
+    height: topY - bottomY,
+    centerY: (topY + bottomY) * 0.5,
+  };
+}
+
+export interface BridgeTowerAnchor {
+  name: string;
+  centerX: number;
+  centerZ: number;
+  deckY: number;
+  ux: number;
+  uz: number;
+  perpX: number;
+  perpZ: number;
+  deckOuterHalf: number;
+}
+
+/**
+ * Resolves the exact deterministic anchor pose of an iconic cable-stayed bridge tower
+ * (e.g. 千厮门大桥, 东水门大桥), centered across parallel twin carriageways over water.
+ * Shared by both 3D tower construction (`chongqingV2.ts`) and the `[6]` river inspect camera.
+ */
+export function findIconicBridgeTowerAnchor(
+  roads: NormalizedRoad[],
+  waterPolys: WaterPolygon[],
+  keywordPrefix: string
+): BridgeTowerAnchor | null {
+  const bridgeSegs = roads.filter((r) => r.isBridge && r.n.includes(keywordPrefix));
+  if (bridgeSegs.length === 0) return null;
+
+  let bestMid: {
+    road: NormalizedRoad;
+    x: number;
+    z: number;
+    y: number;
+    ux: number;
+    uz: number;
+    width: number;
+    score: number;
+  } | null = null;
+
+  for (const br of bridgeSegs) {
+    for (let i = 0; i < br.p.length - 1; i++) {
+      const [ax, az] = br.p[i];
+      const [bx, bz] = br.p[i + 1];
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const len = Math.hypot(bx - ax, bz - az);
+      const overWater = waterPolys.length > 0 && pointInWater(mx, mz, waterPolys);
+      const score = len + (overWater ? 400 : 0);
+      if (!bestMid || score > bestMid.score) {
+        const ux = (bx - ax) / Math.max(0.01, len);
+        const uz = (bz - az) / Math.max(0.01, len);
+        const my = br.py ? (br.py[i] + br.py[i + 1]) * 0.5 : br.yOffset;
+        bestMid = { road: br, x: mx, z: mz, y: my, ux, uz, width: br.width, score };
+      }
+    }
+  }
+
+  if (!bestMid) return null;
+
+  const perpX = -bestMid.uz;
+  const perpZ = bestMid.ux;
+  let twinLat = 0;
+  let twinHalfW = bestMid.width * 0.5;
+  for (const br of bridgeSegs) {
+    if (br === bestMid.road) continue;
+    for (let i = 0; i < br.p.length - 1; i++) {
+      const cp = closestPointOnSeg2D(
+        bestMid.x,
+        bestMid.z,
+        br.p[i][0],
+        br.p[i][1],
+        br.p[i + 1][0],
+        br.p[i + 1][1]
+      );
+      const d = Math.sqrt(cp.distSq);
+      if (d > 2.5 && d < 22) {
+        const lat = (cp.x - bestMid.x) * perpX + (cp.z - bestMid.z) * perpZ;
+        if (Math.abs(lat) > Math.abs(twinLat)) {
+          twinLat = lat;
+          twinHalfW = Math.max(twinHalfW, br.width * 0.5);
+        }
+      }
+    }
+  }
+
+  return {
+    name: bestMid.road.n,
+    centerX: bestMid.x + perpX * (twinLat * 0.5),
+    centerZ: bestMid.z + perpZ * (twinLat * 0.5),
+    deckY: bestMid.y,
+    ux: bestMid.ux,
+    uz: bestMid.uz,
+    perpX,
+    perpZ,
+    deckOuterHalf: Math.abs(twinLat) * 0.5 + twinHalfW,
+  };
+}
 
 export interface ElevatedSegmentInfo {
   roadIdx: number;
@@ -877,9 +1004,10 @@ export function getMapVisualGuardrailSegments(
 }
 
 /**
- * Generates deterministic bridge pier specifications spaced every ~38m along every
- * `b:1` bridge polyline. Every pier runs vertically from `deckY - 1.2m` down to
- * `y = -3.8m` so both land and river spans are solidly grounded with zero floating shafts.
+ * Generates deterministic bridge pier specifications spaced every ~36m along every
+ * `b:1` bridge polyline (including Qiansimen, Huanghuayuan, and all >30m spans).
+ * Every pier runs vertically from `topY = deckY - 1.4m` down to `bottomY = -5.0m`
+ * so both land (y=0) and river (y=-1.6m) spans are deeply embedded with zero air gaps.
  */
 export function collectBridgePierSpecs(
   roads: NormalizedRoad[],
@@ -977,14 +1105,19 @@ export function collectBridgePierSpecs(
           const uz = (bz - az) / segLen;
           const yaw = Math.atan2(ux, uz);
 
+          const pierVert = placeVertical(
+            deckY - BRIDGE_PIER_TOP_OFFSET,
+            BRIDGE_PIER_BOTTOM_Y
+          );
+
           piers.push({
             roadIdx,
             roadName: road.n,
             x: ppx,
             z: ppz,
             deckY,
-            topY: deckY - 1.2,
-            bottomY: BRIDGE_PIER_BOTTOM_Y,
+            topY: pierVert.topY,
+            bottomY: pierVert.bottomY,
             width: road.width,
             yaw,
             ux,

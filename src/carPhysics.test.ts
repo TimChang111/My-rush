@@ -6,6 +6,7 @@ import {
   CAR_HALF_WIDTH,
   createInitialCarState,
   enforceElevatedGuardrails,
+  enforceTunnelWallCollisions,
   findNearestRoad,
   findSpawnTransform,
   getVehicleCollisionRadius,
@@ -18,21 +19,38 @@ import {
   teleportCarToPreset,
 } from './carPhysics';
 import { computeSignalStopFactor } from './aiTraffic';
-import { clampCameraInsideTunnel, closestPointOnSeg2D, pointInWater } from './geoHelpers';
+import {
+  clampCameraInsideTunnel,
+  closestPointOnSeg2D,
+  isPointInsideTunnel,
+  pointInWater,
+  TUNNEL_CAMERA_WALL_MARGIN,
+} from './geoHelpers';
 import { parseAndNormalizeMapData } from './mapLoader';
 import {
+  BRIDGE_BOX_GIRDER_BOTTOM_OFFSET,
+  BRIDGE_BOX_GIRDER_TOP_OFFSET,
+  BRIDGE_BOX_GIRDER_WIDTH_RATIO,
   BRIDGE_PIER_BOTTOM_Y,
+  BRIDGE_PIER_SPACING,
+  BRIDGE_PIER_TOP_OFFSET,
+  BRIDGE_TOWER_CAP_BOTTOM_Y,
+  BRIDGE_TOWER_CAP_TOP_Y,
+  BRIDGE_TOWER_LEG_BOTTOM_Y,
   collectBridgePierSpecs,
   collectElevatedJointCaps,
   collectElevatedSegments,
+  findIconicBridgeTowerAnchor,
   getMapVisualGuardrailSegments,
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
+  placeVertical,
 } from './elevatedGeometry';
 import { querySurfaceHeight } from './surfaceHeight';
 import {
   TUNNEL_INNER_HEIGHT,
   buildTunnelChains,
+  getMapTunnelWallSegments,
   getTunnelInnerHalfWidth,
 } from './tunnelChains';
 import { CarInput, getSignalLightState } from './types';
@@ -808,30 +826,173 @@ test('v0.9.1 single-source visualGuardrailSegments blocks Xinyi Street R220 from
   assert.ok(s.y > 2.8, `expected car to remain elevated on R220, y=${s.y.toFixed(2)}`);
 });
 
-test('v0.9.1 38m grounded & underwater bridge piers extend cleanly down to y = -3.8m on Qiansimen & Huanghuayuan', () => {
+test('v0.9.2 36m grounded & underwater bridge piers, thick 1.75m box girders, and Qiansimen tower cap extend to y = -5.0m', () => {
   const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
   const map = parseAndNormalizeMapData(diskRaw);
   const piers = collectBridgePierSpecs(map.roads, map.water);
 
+  assert.equal(BRIDGE_PIER_SPACING, 36.0);
+  assert.equal(BRIDGE_PIER_TOP_OFFSET, 1.4);
+  assert.equal(BRIDGE_PIER_BOTTOM_Y, -5.0);
+  assert.equal(BRIDGE_BOX_GIRDER_TOP_OFFSET, 0.05);
+  assert.equal(BRIDGE_BOX_GIRDER_BOTTOM_OFFSET, 1.8);
+  assert.equal(BRIDGE_BOX_GIRDER_WIDTH_RATIO, 0.96);
+  assert.equal(BRIDGE_TOWER_LEG_BOTTOM_Y, 0.2);
+
+  // Explicit placeVertical verification for tower concrete pile cap (topY=0.8, bottomY=-5.0)
+  const capSpan = placeVertical(BRIDGE_TOWER_CAP_TOP_Y, BRIDGE_TOWER_CAP_BOTTOM_Y);
+  assert.equal(capSpan.topY, 0.8);
+  assert.equal(capSpan.bottomY, -5.0);
+  assert.ok(Math.abs(capSpan.height - 5.8) < 1e-6);
+  assert.ok(Math.abs(capSpan.centerY - -2.1) < 1e-6);
+
+  // Explicit placeVertical verification for Qiansimen main span box girder (deckY = 3.28m)
+  const qsmAnchor = findIconicBridgeTowerAnchor(map.roads, map.water, '千厮门');
+  assert.ok(qsmAnchor, 'expected Qiansimen bridge tower anchor');
+  const girderSpan = placeVertical(
+    qsmAnchor!.deckY - BRIDGE_BOX_GIRDER_TOP_OFFSET,
+    qsmAnchor!.deckY - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET
+  );
+  assert.ok(Math.abs(girderSpan.height - 1.75) < 1e-6, `expected 1.75m thick box girder, got ${girderSpan.height}`);
+  assert.ok(girderSpan.topY > 3.1 && girderSpan.bottomY < 1.6);
+
   const qsmWater = piers.filter((p) => p.roadName.includes('千厮门') && p.overWater);
   const hhyWater = piers.filter((p) => p.roadName.includes('黄花园') && p.overWater);
 
-  assert.ok(qsmWater.length >= 20, `expected >= 20 Qiansimen water piers, got ${qsmWater.length}`);
-  assert.ok(hhyWater.length >= 25, `expected >= 25 Huanghuayuan water piers, got ${hhyWater.length}`);
+  assert.ok(qsmWater.length >= 22, `expected >= 22 Qiansimen water piers at 36m spacing, got ${qsmWater.length}`);
+  assert.ok(hhyWater.length >= 25, `expected >= 25 Huanghuayuan water piers at 36m spacing, got ${hhyWater.length}`);
   for (const pier of piers) {
-    assert.equal(pier.bottomY, BRIDGE_PIER_BOTTOM_Y, 'every pier must extend to y = -3.8m');
+    assert.equal(pier.bottomY, -5.0, 'every pier must plunge to y = -5.0m (3.4m below river surface)');
     assert.ok(
-      Math.abs(pier.topY - (pier.deckY - 1.2)) < 1e-6,
-      'every pier top must meet box girder underside at deckY - 1.2m'
+      Math.abs(pier.topY - (pier.deckY - 1.4)) < 1e-6,
+      'every pier top must meet box girder underside at deckY - 1.4m'
     );
   }
 });
 
-test('v0.9.1 tunnel chase camera clamps horizontally >= 1.3m inside tunnel walls when hugging wall', () => {
+test('v0.9.2 single-source tunnelWallSegments blocks repeated wall scraping inside 临江门地下道 without escaping outside', () => {
   const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
   const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
 
-  // Use first segment of 临江门地下道 (R424, width = 9 -> innerHw = 5.70m -> maxAllowed = 4.40m)
+  const wallsA = getMapTunnelWallSegments(map);
+  const wallsB = getMapTunnelWallSegments(map);
+  assert.strictEqual(wallsA, wallsB, 'expected cached single-source tunnelWallSegments reference');
+  assert.ok(wallsA.length > 800, `expected comprehensive tunnel wall segments, got ${wallsA.length}`);
+
+  const distToAnyTunnelCenter = (x: number, z: number) => {
+    let bestOverflow = Infinity;
+    for (const r of map.roads) {
+      if (!r.isTunnel || r.isBridge) continue;
+      const innerHw = getTunnelInnerHalfWidth(r);
+      for (let i = 0; i < r.p.length - 1; i++) {
+        const d = Math.sqrt(
+          closestPointOnSeg2D(x, z, r.p[i][0], r.p[i][1], r.p[i + 1][0], r.p[i + 1][1]).distSq
+        );
+        const overflow = d - innerHw;
+        if (overflow < bestOverflow) bestOverflow = overflow;
+      }
+    }
+    return bestOverflow;
+  };
+
+  for (const vt of ['car', 'scooter'] as const) {
+    for (const scrapeDir of ['right', 'left'] as const) {
+      const s = createInitialCarState({ x: 0, y: 0.24, z: 0, yaw: 0 }, vt);
+      teleportCarToPreset(s, map, grid, 5);
+      const carHalfW = getVehicleHalfWidth(vt);
+
+      // Drive cleanly from open portal approach straight into 临江门地下道
+      let enteredFrame = -1;
+      for (let f = 0; f < 100; f++) {
+        stepCarPhysics(s, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+        if (enteredFrame < 0 && isPointInsideTunnel(map.roads, s.x, s.z, s.y)) {
+          enteredFrame = f;
+        }
+      }
+      assert.ok(enteredFrame >= 0, `${vt}: expected unobstructed entry through open 临江门地下道 portal`);
+      assert.equal(isPointInsideTunnel(map.roads, s.x, s.z, s.y), true, `${vt}: expected car well inside tunnel`);
+
+      // Multi-round aggressive wall scraping: steer hard into wall with throttle + nitro for 300 frames
+      let wallHits = 0;
+      let maxCenterLimitViolation = -Infinity;
+      for (let f = 0; f < 300; f++) {
+        const steerPhase = f % 40 < 28;
+        stepCarPhysics(
+          s,
+          {
+            ...IDLE_INPUT,
+            throttle: true,
+            boost: true,
+            right: scrapeDir === 'right' && steerPhase,
+            left: scrapeDir === 'left' && steerPhase,
+          },
+          1 / 60,
+          map,
+          grid
+        );
+        if (s.guardrailHit) wallHits++;
+        // Vehicle center must stay strictly <= innerHalfWidth - carHalfWidth - 0.15 (never escape outside!)
+        const overflowFromInnerWall = distToAnyTunnelCenter(s.x, s.z);
+        const limitViolation = overflowFromInnerWall + carHalfW + 0.15;
+        if (limitViolation > maxCenterLimitViolation) {
+          maxCenterLimitViolation = limitViolation;
+        }
+        assert.equal(
+          isPointInsideTunnel(map.roads, s.x, s.z, s.y),
+          true,
+          `${vt} ${scrapeDir} f=${f}: car escaped tunnel wall at (${s.x.toFixed(1)}, ${s.z.toFixed(1)})`
+        );
+      }
+
+      assert.ok(wallHits > 10, `${vt} ${scrapeDir}: expected repeated tunnel wall scrape contacts, got ${wallHits}`);
+      assert.ok(
+        maxCenterLimitViolation <= 0.05,
+        `${vt} ${scrapeDir}: car center exceeded innerHalfWidth - carHalfWidth - 0.15 by ${maxCenterLimitViolation.toFixed(3)}m`
+      );
+      assert.ok(s.speed > 10, `${vt} ${scrapeDir}: expected smooth tangent sliding along tunnel wall, speed=${s.speed.toFixed(1)}`);
+    }
+  }
+
+  // Verify direct enforceTunnelWallCollisions deducts ~12% speed on hard angled wall contact
+  const r424 = map.roads.find((r) => r.isTunnel && r.n.includes('临江门地下道') && r.p.length >= 2)!;
+  const [ax, az] = r424.p[0];
+  const [bx, bz] = r424.p[1];
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  const ux = dx / len;
+  const uz = dz / len;
+  const perpX = -uz;
+  const perpZ = ux;
+  const innerHw = getTunnelInnerHalfWidth(r424);
+  const testState = createInitialCarState(
+    {
+      x: ax + ux * 20 + perpX * (innerHw - 0.4),
+      y: 0.24,
+      z: az + uz * 20 + perpZ * (innerHw - 0.4),
+      yaw: Math.atan2(-ux, -uz),
+    },
+    'car'
+  );
+  testState.vx = ux * 28 + perpX * 8;
+  testState.vz = uz * 28 + perpZ * 8;
+  const prevX = ax + ux * 19.5 + perpX * (innerHw - 1.3);
+  const prevZ = az + uz * 19.5 + perpZ * (innerHw - 1.3);
+  const res = enforceTunnelWallCollisions(testState, map, prevX, prevZ);
+  assert.equal(res.hit, true);
+  const afterSpeed = Math.hypot(testState.vx, testState.vz);
+  assert.ok(afterSpeed >= 23 && afterSpeed <= 27, `expected ~88% tangent slide speed (-12% loss), got ${afterSpeed.toFixed(2)}`);
+});
+
+test('v0.9.2 tunnel chase camera clamps within ±(innerHalfWidth - 1.9) and keeps player->camera LOS clear of tunnelWallSegments', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const wallSegs = getMapTunnelWallSegments(map);
+
+  assert.equal(TUNNEL_CAMERA_WALL_MARGIN, 1.9);
+
+  // Use first segment of 临江门地下道 (R424, width = 9 -> innerHw = 5.70m -> maxAllowed = 3.80m)
   const r424 = map.roads.find((r) => r.isTunnel && r.n.includes('临江门地下道') && r.p.length >= 2)!;
   assert.ok(r424, 'expected 临江门地下道 tunnel road');
   const [ax, az] = r424.p[0];
@@ -845,21 +1006,50 @@ test('v0.9.1 tunnel chase camera clamps horizontally >= 1.3m inside tunnel walls
   const perpZ = ux;
 
   const innerHw = Math.max(5.2, r424.width * 0.5 + 1.2);
-  const carX = ax + ux * (len * 0.5) + perpX * (innerHw - 1.1);
-  const carZ = az + uz * (len * 0.5) + perpZ * (innerHw - 1.1);
+  const carX = ax + ux * (len * 0.5) + perpX * (innerHw - 1.15);
+  const carZ = az + uz * (len * 0.5) + perpZ * (innerHw - 1.15);
 
-  // Camera swinging right into/past the right tunnel wall (lat = innerHw + 0.6)
-  const rawCamX = ax + ux * (len * 0.35) + perpX * (innerHw + 0.6);
-  const rawCamZ = az + uz * (len * 0.35) + perpZ * (innerHw + 0.6);
+  // Camera swinging right into/past the right tunnel wall (lat = innerHw + 0.8)
+  const rawCamX = ax + ux * (len * 0.35) + perpX * (innerHw + 0.8);
+  const rawCamZ = az + uz * (len * 0.35) + perpZ * (innerHw + 0.8);
 
-  const clamped = clampCameraInsideTunnel(map.roads, rawCamX, rawCamZ, carX, carZ, 1.3);
-  assert.equal(clamped.clamped, true, 'expected wall-clipping tunnel camera to be clamped inward');
-  assert.ok(
-    Math.abs(clamped.lateralOffset) <= innerHw - 1.3 + 1e-4,
-    `expected clamped lateral offset <= ${(innerHw - 1.3).toFixed(2)}m, got ${clamped.lateralOffset.toFixed(3)}m`
+  const clamped = clampCameraInsideTunnel(
+    map.roads,
+    rawCamX,
+    rawCamZ,
+    carX,
+    carZ,
+    TUNNEL_CAMERA_WALL_MARGIN,
+    wallSegs
   );
-  // Longitudinal position along the tunnel must be preserved (no forward snap!)
+  assert.equal(clamped.clamped, true, 'expected wall-clipping tunnel camera to be clamped inward');
+  const expectedMax = Math.max(0.4, innerHw - 1.9);
+  assert.ok(
+    Math.abs(clamped.lateralOffset) <= expectedMax + 1e-4,
+    `expected clamped lateral offset <= ${expectedMax.toFixed(2)}m, got ${clamped.lateralOffset.toFixed(3)}m`
+  );
+  // Longitudinal position along the straight tunnel must be preserved (no forward snap!)
   const origAlong = (rawCamX - ax) * ux + (rawCamZ - az) * uz;
   const newAlong = (clamped.x - ax) * ux + (clamped.z - az) * uz;
   assert.ok(Math.abs(newAlong - origAlong) < 0.01, 'expected longitudinal camera distance preserved');
+
+  // Verify player -> camera sightline crosses ZERO tunnelWallSegments even when raw camera is outside wall!
+  const crossCheck = (p1x: number, p1z: number, p2x: number, p2z: number, s: (typeof wallSegs)[number]) => {
+    const rx = p2x - p1x;
+    const rz = p2z - p1z;
+    const sx = s.bx - s.ax;
+    const sz = s.bz - s.az;
+    const denom = rx * sz - rz * sx;
+    if (Math.abs(denom) < 1e-8) return false;
+    const t = ((s.ax - p1x) * sz - (s.az - p1z) * sx) / denom;
+    const u = ((s.ax - p1x) * rz - (s.az - p1z) * rx) / denom;
+    return t > 0.02 && t <= 1.0 && u >= 0 && u <= 1;
+  };
+  for (const w of wallSegs) {
+    assert.equal(
+      crossCheck(carX, carZ, clamped.x, clamped.z, w),
+      false,
+      'expected player -> camera sightline to cross zero tunnelWallSegments'
+    );
+  }
 });
