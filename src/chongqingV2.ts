@@ -8,6 +8,7 @@ import {
   createZoneTextures,
 } from './envTextures';
 import {
+  closestPointOnSeg2D,
   findNearestRoadHeading,
   pointInRing2D,
   pointInWater,
@@ -115,6 +116,51 @@ function pushQuadBothSides(
   pos.push(ax, ay, az, cx, cy, cz, bx, by, bz);
   pos.push(ax, ay, az, dx, dy, dz, cx, cy, cz);
   for (let i = 0; i < 6; i++) norm.push(-nx, 0, -nz);
+  uv.push(0, 0, uScale, 1, uScale, 0, 0, 0, 0, 1, uScale, 1);
+}
+
+/**
+ * Emits a double-sided 3D quad with exact cross-product normals (used for 45-deg
+ * chamfered concrete tunnel corner haunches sealing the wall-ceiling seam).
+ */
+function pushBevelQuadBothSides(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  uScale: number
+) {
+  const ux = bx - ax, uy = by - ay, uz = bz - az;
+  const vx = cx - ax, vy = cy - ay, vz = cz - az;
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  const len = Math.hypot(nx, ny, nz) || 1;
+  nx /= len;
+  ny /= len;
+  nz /= len;
+
+  // Front
+  pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  pos.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+  for (let i = 0; i < 6; i++) norm.push(nx, ny, nz);
+  uv.push(0, 0, uScale, 0, uScale, 1, 0, 0, uScale, 1, 0, 1);
+
+  // Back
+  pos.push(ax, ay, az, cx, cy, cz, bx, by, bz);
+  pos.push(ax, ay, az, dx, dy, dz, cx, cy, cz);
+  for (let i = 0; i < 6; i++) norm.push(-nx, -ny, -nz);
   uv.push(0, 0, uScale, 1, uScale, 0, 0, 0, 0, 1, uScale, 1);
 }
 
@@ -799,12 +845,26 @@ export function buildChongqingV2Environment(
       emissive: new THREE.Color(0x52120a),
       emissiveIntensity: 0.25,
     });
+    const towerBaseConcreteMat = new THREE.MeshStandardMaterial({
+      color: 0x8e96a3, // Wide gray concrete pile cap / anti-collision pier base at waterline
+      roughness: 0.86,
+      metalness: 0.08,
+      emissive: new THREE.Color(0x1a202c),
+      emissiveIntensity: 0.22,
+    });
+    const towerBaseDarkMat = new THREE.MeshStandardMaterial({
+      color: 0x565e6b, // Wet lower concrete caisson & anti-collision fender trim
+      roughness: 0.9,
+      metalness: 0.08,
+      emissive: new THREE.Color(0x10141c),
+      emissiveIntensity: 0.16,
+    });
     const cableMat = new THREE.LineBasicMaterial({
       color: 0xe6eaf0,
       transparent: true,
       opacity: 0.72,
     });
-    disposables.push(towerMat, cableMat);
+    disposables.push(towerMat, towerBaseConcreteMat, towerBaseDarkMat, cableMat);
 
     const cablePts: number[] = [];
 
@@ -812,8 +872,17 @@ export function buildChongqingV2Environment(
       const bridgeSegs = map.roads.filter((r) => r.isBridge && r.n.includes(tgt.name.slice(0, 3)));
       if (bridgeSegs.length === 0) continue;
 
-      // Pick longest water-crossing span midpoint to anchor the signature diamond/shuttle tower
-      let bestMid: { x: number; z: number; y: number; ux: number; uz: number; width: number; len: number } | null = null;
+      // Pick longest water-crossing span midpoint to anchor the signature A-frame cable-stayed tower
+      let bestMid: {
+        road: NormalizedRoad;
+        x: number;
+        z: number;
+        y: number;
+        ux: number;
+        uz: number;
+        width: number;
+        len: number;
+      } | null = null;
       for (const br of bridgeSegs) {
         for (let i = 0; i < br.p.length - 1; i++) {
           const [ax, az] = br.p[i];
@@ -827,26 +896,63 @@ export function buildChongqingV2Environment(
             const ux = (bx - ax) / Math.max(0.01, len);
             const uz = (bz - az) / Math.max(0.01, len);
             const my = br.py ? (br.py[i] + br.py[i + 1]) * 0.5 : br.yOffset;
-            bestMid = { x: mx, z: mz, y: my, ux, uz, width: br.width, len: score };
+            bestMid = { road: br, x: mx, z: mz, y: my, ux, uz, width: br.width, len: score };
           }
         }
       }
 
       if (!bestMid) continue;
+
+      // Detect adjacent parallel twin carriageway (e.g. Qiansimen R131/R210) so the A-frame
+      // pylon straddles BOTH decks cleanly without planting a tower leg inside a driving lane
+      const perpX = -bestMid.uz;
+      const perpZ = bestMid.ux;
+      let twinLat = 0;
+      let twinHalfW = bestMid.width * 0.5;
+      for (const br of bridgeSegs) {
+        if (br === bestMid.road) continue;
+        for (let i = 0; i < br.p.length - 1; i++) {
+          const cp = closestPointOnSeg2D(
+            bestMid.x,
+            bestMid.z,
+            br.p[i][0],
+            br.p[i][1],
+            br.p[i + 1][0],
+            br.p[i + 1][1]
+          );
+          const d = Math.sqrt(cp.distSq);
+          if (d > 2.5 && d < 22) {
+            const lat = (cp.x - bestMid.x) * perpX + (cp.z - bestMid.z) * perpZ;
+            if (Math.abs(lat) > Math.abs(twinLat)) {
+              twinLat = lat;
+              twinHalfW = Math.max(twinHalfW, br.width * 0.5);
+            }
+          }
+        }
+      }
+
+      const centerX = bestMid.x + perpX * (twinLat * 0.5);
+      const centerZ = bestMid.z + perpZ * (twinLat * 0.5);
+      const deckOuterHalf = Math.abs(twinLat) * 0.5 + twinHalfW;
+
       const tower = new THREE.Group();
-      tower.position.set(bestMid.x, 0, bestMid.z);
+      tower.position.set(centerX, 0, centerZ);
       tower.rotation.y = Math.atan2(bestMid.ux, bestMid.uz);
 
       const H = tgt.towerHeight;
-      const spread = bestMid.width * 0.62 + 2.2;
-      // Diamond/shuttle Chongqing twin-leg cable-stayed pylon
+      const waistY = H * 0.44;
+      const legBottomY = -3.8; // Plunges straight through deck and river water down to y = -3.8m
+      const baseSpread = deckOuterHalf + 2.8;
+      const waistSpread = deckOuterHalf + 2.1;
+
+      // Continuous red-orange A-frame / diamond twin-leg steel pylon from apex down to y = -3.8m
       const makeLeg = (side: number, lower: boolean) => {
-        const y0 = lower ? -2.5 : H * 0.48;
-        const y1 = lower ? H * 0.48 : H;
-        const x0 = lower ? spread * 0.65 * side : spread * side;
-        const x1 = lower ? spread * side : 0.7 * side;
+        const y0 = lower ? legBottomY : waistY;
+        const y1 = lower ? waistY : H;
+        const x0 = lower ? baseSpread * side : waistSpread * side;
+        const x1 = lower ? waistSpread * side : 0.85 * side;
         const segLen = Math.hypot(x1 - x0, y1 - y0);
-        const geo = new THREE.BoxGeometry(2.4, segLen, 2.8);
+        const geo = new THREE.BoxGeometry(lower ? 3.0 : 2.7, segLen + 0.6, lower ? 3.8 : 3.4);
         const mesh = new THREE.Mesh(geo, towerMat);
         mesh.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0);
         mesh.rotation.z = Math.atan2(-(x1 - x0), y1 - y0);
@@ -855,15 +961,60 @@ export function buildChongqingV2Environment(
       };
       tower.add(makeLeg(-1, true), makeLeg(1, true), makeLeg(-1, false), makeLeg(1, false));
 
-      // Crossbeams
-      for (const cy of [bestMid.y - 0.6, H * 0.48, H * 0.86]) {
-        const bw = cy < H * 0.6 ? spread * 2.1 : spread * 0.8;
-        const cbGeo = new THREE.BoxGeometry(bw, 2.2, 2.6);
+      // Lower steel crossbeam seated STRICTLY UNDER the 1.4m concrete box girder (never poking onto deck!)
+      const lowerBeamGeo = new THREE.BoxGeometry(baseSpread * 2.08, 1.5, 3.2);
+      const lowerBeam = new THREE.Mesh(lowerBeamGeo, towerMat);
+      lowerBeam.position.set(0, bestMid.y - 2.15, 0);
+      tower.add(lowerBeam);
+      disposables.push(lowerBeamGeo);
+
+      // Upper architectural crossbeams above traffic clearance
+      for (const [cy, bw] of [
+        [waistY, waistSpread * 2.04],
+        [H * 0.72, waistSpread * 1.15],
+        [H * 0.88, waistSpread * 0.55],
+      ] as Array<[number, number]>) {
+        const cbGeo = new THREE.BoxGeometry(bw, 2.3, 3.1);
         const cb = new THREE.Mesh(cbGeo, towerMat);
         cb.position.set(0, cy, 0);
         tower.add(cb);
         disposables.push(cbGeo);
       }
+
+      // Wide gray concrete pile cap & anti-collision fender pier base at waterline (y = -2.0m .. +0.8m)
+      // plus deep submerged caisson foundation (y = -3.8m .. -2.0m)
+      const capWidth = (baseSpread + 3.6) * 2;
+      const capDepth = 10.6;
+      const pileCapGeo = new THREE.BoxGeometry(capWidth, 2.8, capDepth);
+      const pileCap = new THREE.Mesh(pileCapGeo, towerBaseConcreteMat);
+      pileCap.position.set(0, -0.6, 0); // Spans y = -2.0m .. +0.8m proudly above -1.6m waterline
+      tower.add(pileCap);
+      disposables.push(pileCapGeo);
+
+      // Chamfered upstream & downstream cutwater fender noses at waterline (y = -2.0m .. +0.8m)
+      const cutwaterGeo = new THREE.CylinderGeometry(capDepth * 0.5, capDepth * 0.54, 2.8, 6);
+      for (const side of [-1, 1]) {
+        const cw = new THREE.Mesh(cutwaterGeo, towerBaseConcreteMat);
+        cw.position.set(side * (capWidth * 0.5), -0.6, 0);
+        tower.add(cw);
+      }
+      disposables.push(cutwaterGeo);
+
+      // Heavy concrete pedestal collars wrapping each red tower leg cleanly at waterline (y = -2.0m .. +1.0m)
+      const collarGeo = new THREE.BoxGeometry(6.4, 3.0, 8.2);
+      for (const side of [-1, 1]) {
+        const collar = new THREE.Mesh(collarGeo, towerBaseConcreteMat);
+        collar.position.set(side * (baseSpread - 0.12), -0.5, 0);
+        tower.add(collar);
+      }
+      disposables.push(collarGeo);
+
+      // Deep submerged concrete caisson plinth anchoring pile cap into riverbed (y = -3.8m .. -2.0m)
+      const caissonGeo = new THREE.BoxGeometry(capWidth + 2.4, 1.8, capDepth + 2.0);
+      const caisson = new THREE.Mesh(caissonGeo, towerBaseDarkMat);
+      caisson.position.set(0, -2.9, 0);
+      tower.add(caisson);
+      disposables.push(caissonGeo);
 
       // Red aviation beacon tip
       const beaconGeo = new THREE.SphereGeometry(0.95, 8, 6);
@@ -875,17 +1026,17 @@ export function buildChongqingV2Environment(
 
       group.add(tower);
 
-      // Fan of stay cables descending smoothly down both sides of deck
+      // Fan of stay cables descending symmetrically from upper pylon to both outer deck edges
       const anchorYs = [H * 0.9, H * 0.82, H * 0.74, H * 0.66, H * 0.58];
       for (const dir of [-1, 1]) {
         for (let ci = 0; ci < anchorYs.length; ci++) {
           const ay = anchorYs[ci];
           const reach = 26 + ci * 22;
           for (const side of [-1, 1]) {
-            const sideOff = bestMid.width * 0.52 * side;
-            const deckX = bestMid.x + bestMid.ux * reach * dir - bestMid.uz * sideOff;
-            const deckZ = bestMid.z + bestMid.uz * reach * dir + bestMid.ux * sideOff;
-            cablePts.push(bestMid.x, ay, bestMid.z, deckX, bestMid.y + 0.5, deckZ);
+            const sideOff = (deckOuterHalf + 0.25) * side;
+            const deckX = centerX + bestMid.ux * reach * dir + perpX * sideOff;
+            const deckZ = centerZ + bestMid.uz * reach * dir + perpZ * sideOff;
+            cablePts.push(centerX, ay, centerZ, deckX, bestMid.y + 0.5, deckZ);
           }
         }
       }
@@ -899,11 +1050,11 @@ export function buildChongqingV2Environment(
       disposables.push(cGeo);
     }
 
-    return towerMat;
+    return { towerMat, towerBaseConcreteMat, towerBaseDarkMat };
   };
-  const bridgeTowerMat = buildIconicBridgeTowers();
+  const bridgeTowerMats = buildIconicBridgeTowers();
 
-  // 6. 57 REAL TUNNELS -> Hollow U-profile Tunnel Chains (connectDist < 6m) + Open Portals
+  // 6. 57 REAL TUNNELS -> Airtight Hollow U-profile Tunnel Chains + 45-deg Corner Chamfers + Arched Portals
   const tunnelCeilingLightMat = new THREE.MeshBasicMaterial({ color: 0xffa642 });
   disposables.push(tunnelCeilingLightMat);
   const buildTunnels = () => {
@@ -916,132 +1067,238 @@ export function buildChongqingV2Environment(
     const roofPos: number[] = [];
     const roofNorm: number[] = [];
     const roofUv: number[] = [];
+    const chamferPos: number[] = [];
+    const chamferNorm: number[] = [];
+    const chamferUv: number[] = [];
     const amberStripPos: number[] = [];
     const amberStripNorm: number[] = [];
     const amberStripUv: number[] = [];
     const lightPositions: Array<{ x: number; y: number; z: number; yaw: number; len: number }> = [];
 
-    const y0 = 0.0;
+    const y0 = -0.15; // Slightly below road deck to eliminate floor seams
     const y1 = TUNNEL_INNER_HEIGHT; // 7.8m (>= 7.2m clear height for buses & chase camera)
+    const yInnerWallTop = y1 + 0.5; // +0.5m upward overlap solidly into roof slab (zero light leak!)
     const wallThick = 0.72;
     const roofThick = 0.75;
+    const chamferSize = 0.85; // 45-deg concrete corner haunch strip width & height
 
-    for (const tr of tunnelNetwork.roads) {
-      const hw = getTunnelInnerHalfWidth(tr); // >= roadHalfWidth + 1.2m
-      const outerHw = hw + wallThick;
+    // Track exposed portal endpoints so interior connected road joints overlap cleanly without protruding past portals
+    const exposedPortalKeys = new Set<string>();
+    for (const portal of tunnelNetwork.portals) {
+      exposedPortalKeys.add(`${portal.roadIdx}:${portal.end}`);
+    }
 
-      for (let i = 0; i < tr.p.length - 1; i++) {
-        const [ax, az] = tr.p[i];
-        const [bx, bz] = tr.p[i + 1];
-        const dx = bx - ax;
-        const dz = bz - az;
-        const len = Math.hypot(dx, dz);
-        if (len < 1.2) continue;
-        const ux = dx / len;
-        const uz = dz / len;
-        const pxIn = -uz * hw;
-        const pzIn = ux * hw;
-        const pxOut = -uz * outerHw;
-        const pzOut = ux * outerHw;
-        const yaw = Math.atan2(ux, uz);
-        const uScale = Math.max(0.4, len / 12);
+    for (const chain of tunnelNetwork.chains) {
+      for (let rLocal = 0; rLocal < chain.roads.length; rLocal++) {
+        const tr = chain.roads[rLocal];
+        const roadIdx = chain.roadIndices[rLocal];
+        const hw = getTunnelInnerHalfWidth(tr); // >= roadHalfWidth + 1.2m
+        const outerHw = hw + wallThick;
+        const ceilInnerHw = hw + 0.35; // Horizontal overlap into inner walls for airtight top seam
+        const vCount = tr.p.length;
 
-        // Inner Left Wall + Outer Left Wall (solid hollow thickness, never flat black box)
-        pushQuadBothSides(
-          wallPos, wallNorm, wallUv,
-          ax - pxIn, y0, az - pzIn,
-          bx - pxIn, y0, bz - pzIn,
-          bx - pxIn, y1, bz - pzIn,
-          ax - pxIn, y1, az - pzIn,
-          uScale
-        );
-        pushQuadBothSides(
-          wallPos, wallNorm, wallUv,
-          ax - pxOut, y0, az - pzOut,
-          bx - pxOut, y0, bz - pzOut,
-          bx - pxOut, y1 + roofThick, bz - pzOut,
-          ax - pxOut, y1 + roofThick, az - pzOut,
-          uScale
-        );
+        const startIsExposed = exposedPortalKeys.has(`${roadIdx}:0`);
+        const endIsExposed = exposedPortalKeys.has(`${roadIdx}:1`);
 
-        // Inner Right Wall + Outer Right Wall
-        pushQuadBothSides(
-          wallPos, wallNorm, wallUv,
-          ax + pxIn, y0, az + pzIn,
-          bx + pxIn, y0, bz + pzIn,
-          bx + pxIn, y1, bz + pzIn,
-          ax + pxIn, y1, az + pzIn,
-          uScale
-        );
-        pushQuadBothSides(
-          wallPos, wallNorm, wallUv,
-          ax + pxOut, y0, az + pzOut,
-          bx + pxOut, y0, bz + pzOut,
-          bx + pxOut, y1 + roofThick, bz + pzOut,
-          ax + pxOut, y1 + roofThick, az + pzOut,
-          uScale
-        );
-
-        // Amber-yellow reflective crash guide strips near floor (y = 0.24..0.46m)
-        const sOff = hw - 0.04;
-        const spx = -uz * sOff;
-        const spz = ux * sOff;
-        for (const side of [-1, 1]) {
-          pushQuadBothSides(
-            amberStripPos, amberStripNorm, amberStripUv,
-            ax + spx * side, 0.24, az + spz * side,
-            bx + spx * side, 0.24, bz + spz * side,
-            bx + spx * side, 0.46, bz + spz * side,
-            ax + spx * side, 0.46, az + spz * side,
-            uScale
-          );
+        // Compute mitered vertex perpendiculars so curved tunnel bends have zero V-shaped outer seam cracks
+        const segDirs: Array<[number, number]> = [];
+        for (let i = 0; i < vCount - 1; i++) {
+          const dx = tr.p[i + 1][0] - tr.p[i][0];
+          const dz = tr.p[i + 1][1] - tr.p[i][1];
+          const len = Math.hypot(dx, dz);
+          segDirs.push(len >= 0.25 ? [dx / len, dz / len] : [0, 0]);
         }
 
-        // Hollow Ceiling Slab (bottom at y1 facing down inside, top at y1 + roofThick facing up)
-        const yRoofTop = y1 + roofThick;
-        roofPos.push(
-          // Outer top facing +Y
-          ax - pxOut, yRoofTop, az - pzOut,
-          ax + pxOut, yRoofTop, az + pzOut,
-          bx + pxOut, yRoofTop, bz + pzOut,
-          ax - pxOut, yRoofTop, az - pzOut,
-          bx + pxOut, yRoofTop, bz + pzOut,
-          bx - pxOut, yRoofTop, bz - pzOut,
-          // Inner ceiling facing -Y inside tunnel
-          ax - pxIn, y1, az - pzIn,
-          bx + pxIn, y1, bz + pzIn,
-          ax + pxIn, y1, az + pzIn,
-          ax - pxIn, y1, az - pzIn,
-          bx - pxIn, y1, bz - pzIn,
-          bx + pxIn, y1, bz + pzIn
-        );
-        for (let k = 0; k < 6; k++) roofNorm.push(0, 1, 0);
-        for (let k = 0; k < 6; k++) roofNorm.push(0, -1, 0);
-        roofUv.push(0, 0, 1, 0, 1, uScale, 0, 0, 1, uScale, 0, uScale);
-        roofUv.push(0, 0, 1, uScale, 1, 0, 0, 0, 0, uScale, 1, uScale);
+        const miterUnitX = new Float64Array(vCount);
+        const miterUnitZ = new Float64Array(vCount);
+        const miterScale = new Float64Array(vCount);
+        for (let v = 0; v < vCount; v++) {
+          const prevDir = v > 0 ? segDirs[v - 1] : null;
+          const nextDir = v < vCount - 1 ? segDirs[v] : null;
+          const hasPrev = prevDir !== null && (prevDir[0] !== 0 || prevDir[1] !== 0);
+          const hasNext = nextDir !== null && (nextDir[0] !== 0 || nextDir[1] !== 0);
+          if (hasPrev && hasNext) {
+            const p0x = -prevDir![1];
+            const p0z = prevDir![0];
+            const p1x = -nextDir![1];
+            const p1z = nextDir![0];
+            const mx = p0x + p1x;
+            const mz = p0z + p1z;
+            const mLen = Math.hypot(mx, mz);
+            if (mLen > 1e-4) {
+              const uxM = mx / mLen;
+              const uzM = mz / mLen;
+              const cosHalf = Math.max(0.74, uxM * p1x + uzM * p1z);
+              miterUnitX[v] = uxM;
+              miterUnitZ[v] = uzM;
+              miterScale[v] = Math.min(1.35, 1 / cosHalf);
+            } else {
+              miterUnitX[v] = p1x;
+              miterUnitZ[v] = p1z;
+              miterScale[v] = 1;
+            }
+          } else if (hasNext) {
+            miterUnitX[v] = -nextDir![1];
+            miterUnitZ[v] = nextDir![0];
+            miterScale[v] = 1;
+          } else if (hasPrev) {
+            miterUnitX[v] = -prevDir![1];
+            miterUnitZ[v] = prevDir![0];
+            miterScale[v] = 1;
+          }
+        }
 
-        // Warm orange ceiling light strips every ~18m along tunnel center
-        const steps = Math.max(1, Math.floor(len / 18));
-        for (let s = 0; s < steps; s++) {
-          const t = (s + 0.5) / steps;
-          lightPositions.push({
-            x: ax + dx * t,
-            y: y1 - 0.12,
-            z: az + dz * t,
-            yaw,
-            len: Math.min(6.5, (len / steps) * 0.52),
-          });
+        for (let i = 0; i < vCount - 1; i++) {
+          const [rawAx, rawAz] = tr.p[i];
+          const [rawBx, rawBz] = tr.p[i + 1];
+          const dxRaw = rawBx - rawAx;
+          const dzRaw = rawBz - rawAz;
+          const len = Math.hypot(dxRaw, dzRaw);
+          if (len < 1.2) continue;
+          const ux = dxRaw / len;
+          const uz = dzRaw / len;
+
+          // Slightly overlap interior road-to-road joints (0.55m) so linked curved roads have zero gap
+          const extStart = i === 0 && !startIsExposed ? 0.55 : 0;
+          const extEnd = i === vCount - 2 && !endIsExposed ? 0.55 : 0;
+          const ax = rawAx - ux * extStart;
+          const az = rawAz - uz * extStart;
+          const bx = rawBx + ux * extEnd;
+          const bz = rawBz + uz * extEnd;
+
+          const maX = miterUnitX[i] * miterScale[i];
+          const maZ = miterUnitZ[i] * miterScale[i];
+          const mbX = miterUnitX[i + 1] * miterScale[i + 1];
+          const mbZ = miterUnitZ[i + 1] * miterScale[i + 1];
+
+          const aInX = maX * hw, aInZ = maZ * hw;
+          const bInX = mbX * hw, bInZ = mbZ * hw;
+          const aOutX = maX * outerHw, aOutZ = maZ * outerHw;
+          const bOutX = mbX * outerHw, bOutZ = mbZ * outerHw;
+          const aCeilX = maX * ceilInnerHw, aCeilZ = maZ * ceilInnerHw;
+          const bCeilX = mbX * ceilInnerHw, bCeilZ = mbZ * ceilInnerHw;
+
+          const yaw = Math.atan2(ux, uz);
+          const uScale = Math.max(0.4, (len + extStart + extEnd) / 12);
+
+          // Inner Left Wall (+0.5m top overlap into roof slab) & Outer Left Wall
+          pushQuadBothSides(
+            wallPos, wallNorm, wallUv,
+            ax - aInX, y0, az - aInZ,
+            bx - bInX, y0, bz - bInZ,
+            bx - bInX, yInnerWallTop, bz - bInZ,
+            ax - aInX, yInnerWallTop, az - aInZ,
+            uScale
+          );
+          pushQuadBothSides(
+            wallPos, wallNorm, wallUv,
+            ax - aOutX, y0, az - aOutZ,
+            bx - bOutX, y0, bz - bOutZ,
+            bx - bOutX, y1 + roofThick, bz - bOutZ,
+            ax - aOutX, y1 + roofThick, az - aOutZ,
+            uScale
+          );
+
+          // Inner Right Wall (+0.5m top overlap into roof slab) & Outer Right Wall
+          pushQuadBothSides(
+            wallPos, wallNorm, wallUv,
+            ax + aInX, y0, az + aInZ,
+            bx + bInX, y0, bz + bInZ,
+            bx + bInX, yInnerWallTop, bz + bInZ,
+            ax + aInX, yInnerWallTop, az + aInZ,
+            uScale
+          );
+          pushQuadBothSides(
+            wallPos, wallNorm, wallUv,
+            ax + aOutX, y0, az + aOutZ,
+            bx + bOutX, y0, bz + bOutZ,
+            bx + bOutX, y1 + roofThick, bz + bOutZ,
+            ax + aOutX, y1 + roofThick, az + aOutZ,
+            uScale
+          );
+
+          // 45-degree chamfered concrete corner haunch strips along BOTH left & right wall-ceiling joints
+          const chOuterOff = hw + 0.08; // Embeds 8cm into inner wall
+          const chInnerOff = hw - chamferSize;
+          const chBotY = y1 - chamferSize;
+          const chTopY = y1 + 0.08; // Embeds 8cm into roof slab
+          for (const side of [-1, 1]) {
+            pushBevelQuadBothSides(
+              chamferPos, chamferNorm, chamferUv,
+              ax + maX * chOuterOff * side, chBotY, az + maZ * chOuterOff * side,
+              bx + mbX * chOuterOff * side, chBotY, bz + mbZ * chOuterOff * side,
+              bx + mbX * chInnerOff * side, chTopY, bz + mbZ * chInnerOff * side,
+              ax + maX * chInnerOff * side, chTopY, az + maZ * chInnerOff * side,
+              uScale
+            );
+          }
+
+          // Amber-yellow reflective crash guide strips near floor (y = 0.24..0.46m)
+          const sOff = hw - 0.04;
+          for (const side of [-1, 1]) {
+            pushQuadBothSides(
+              amberStripPos, amberStripNorm, amberStripUv,
+              ax + maX * sOff * side, 0.24, az + maZ * sOff * side,
+              bx + mbX * sOff * side, 0.24, bz + mbZ * sOff * side,
+              bx + mbX * sOff * side, 0.46, bz + mbZ * sOff * side,
+              ax + maX * sOff * side, 0.46, az + maZ * sOff * side,
+              uScale
+            );
+          }
+
+          // Airtight Hollow Ceiling Slab (outer top at y1 + roofThick, inner ceiling widened +0.35m into walls)
+          const yRoofTop = y1 + roofThick;
+          roofPos.push(
+            // Outer top facing +Y
+            ax - aOutX, yRoofTop, az - aOutZ,
+            ax + aOutX, yRoofTop, az + aOutZ,
+            bx + bOutX, yRoofTop, bz + bOutZ,
+            ax - aOutX, yRoofTop, az - aOutZ,
+            bx + bOutX, yRoofTop, bz + bOutZ,
+            bx - bOutX, yRoofTop, bz - bOutZ,
+            // Inner ceiling facing -Y inside tunnel (overlaps walls horizontally)
+            ax - aCeilX, y1, az - aCeilZ,
+            bx + bCeilX, y1, bz + bCeilZ,
+            ax + aCeilX, y1, az + aCeilZ,
+            ax - aCeilX, y1, az - aCeilZ,
+            bx - bCeilX, y1, bz - bCeilZ,
+            bx + bCeilX, y1, bz + bCeilZ
+          );
+          for (let k = 0; k < 6; k++) roofNorm.push(0, 1, 0);
+          for (let k = 0; k < 6; k++) roofNorm.push(0, -1, 0);
+          roofUv.push(0, 0, 1, 0, 1, uScale, 0, 0, 1, uScale, 0, uScale);
+          roofUv.push(0, 0, 1, uScale, 1, 0, 0, 0, 0, uScale, 1, uScale);
+
+          // Warm orange ceiling light strips every ~18m along tunnel center
+          const steps = Math.max(1, Math.floor(len / 18));
+          for (let s = 0; s < steps; s++) {
+            const t = (s + 0.5) / steps;
+            lightPositions.push({
+              x: rawAx + dxRaw * t,
+              y: y1 - 0.12,
+              z: rawAz + dzRaw * t,
+              yaw,
+              len: Math.min(6.5, (len / steps) * 0.52),
+            });
+          }
         }
       }
     }
 
-    // Hollow Portal Frames STRICTLY at exposed chain ends (NO transverse blocking walls!)
+    // Hollow Arched Portal Frames STRICTLY at exposed chain ends (NO transverse blocking walls!)
     const wallTex = createTunnelWallTexture(maxAniso);
     const hazardTex = createHazardStripeTexture(maxAniso);
     const portalConcreteMat = new THREE.MeshStandardMaterial({
       color: 0xa4acb8,
       roughness: 0.85,
       metalness: 0.08,
+    });
+    const portalArchRingMat = new THREE.MeshStandardMaterial({
+      color: 0xc2cad6, // Slightly lighter decorative arch crown molding catching portal light
+      emissive: new THREE.Color(0x1f2530),
+      emissiveIntensity: 0.25,
+      roughness: 0.78,
+      metalness: 0.1,
     });
     const pillarBaseHazardMat = new THREE.MeshStandardMaterial({
       map: hazardTex,
@@ -1052,7 +1309,77 @@ export function buildChongqingV2Environment(
     const pillarBaseGeo = new THREE.BoxGeometry(1.22, 2.4, 1.62);
     const signTexCache = new Map<string, THREE.CanvasTexture>();
     const placedSignCoords: Vec2Tuple[] = [];
-    disposables.push(wallTex, hazardTex, portalConcreteMat, pillarBaseHazardMat, pillarUpperGeo, pillarBaseGeo);
+    disposables.push(
+      wallTex,
+      hazardTex,
+      portalConcreteMat,
+      portalArchRingMat,
+      pillarBaseHazardMat,
+      pillarUpperGeo,
+      pillarBaseGeo
+    );
+
+    // Helper: creates a gentle segmented arch spandrel + proud concrete arch crown ring
+    // Springing height = 5.05m at pillars, crown height = 6.85m at center -> keeps full center clearance
+    // AND stays strictly below/behind the Chinese nameplate (y=7.25..9.15, z=0.88).
+    const buildPortalArchMeshes = (hw: number) => {
+      const archSegs = 12;
+      const ySpring = 5.05;
+      const yCrown = 6.85;
+      const yArchAt = (u: number) => yCrown - (yCrown - ySpring) * (u * u);
+
+      // 1. Curved upper spandrel haunches filling the corners between portal frame & arch curve
+      const spandrelShape = new THREE.Shape();
+      spandrelShape.moveTo(-hw - 0.12, 6.96);
+      spandrelShape.lineTo(hw + 0.12, 6.96);
+      spandrelShape.lineTo(hw + 0.12, ySpring);
+      for (let i = archSegs; i >= 0; i--) {
+        const u = -1 + (2 * i) / archSegs;
+        spandrelShape.lineTo(u * hw, yArchAt(u));
+      }
+      spandrelShape.lineTo(-hw - 0.12, ySpring);
+      spandrelShape.closePath();
+
+      const spandrelGeo = new THREE.ExtrudeGeometry(spandrelShape, {
+        depth: 1.56,
+        bevelEnabled: false,
+        steps: 1,
+      });
+      spandrelGeo.translate(0, 0, -0.78);
+      disposables.push(spandrelGeo);
+
+      // 2. Decorative segmented concrete arch crown trim ring protruding slightly proud (z <= 0.84 < sign 0.88)
+      const ringThickness = 0.34;
+      const ringShape = new THREE.Shape();
+      for (let i = 0; i <= archSegs; i++) {
+        const u = -1 + (2 * i) / archSegs;
+        const x = u * (hw + 0.08);
+        const y = yArchAt(u);
+        if (i === 0) ringShape.moveTo(x, y);
+        else ringShape.lineTo(x, y);
+      }
+      for (let i = archSegs; i >= 0; i--) {
+        const u = -1 + (2 * i) / archSegs;
+        const x = u * (hw + 0.24);
+        // Keep crown top strictly <= 7.16m so the blue Chinese nameplate (y >= 7.25m) is 100% unobstructed
+        const y = Math.min(7.16, yArchAt(u) + ringThickness);
+        ringShape.lineTo(x, y);
+      }
+      ringShape.closePath();
+
+      const ringGeo = new THREE.ExtrudeGeometry(ringShape, {
+        depth: 1.66,
+        bevelEnabled: false,
+        steps: 1,
+      });
+      ringGeo.translate(0, 0, -0.82); // Front face sits at z = +0.84m (behind sign at z = +0.88m)
+      disposables.push(ringGeo);
+
+      return {
+        spandrelMesh: new THREE.Mesh(spandrelGeo, portalConcreteMat),
+        ringMesh: new THREE.Mesh(ringGeo, portalArchRingMat),
+      };
+    };
 
     for (const portal of tunnelNetwork.portals) {
       const hw = portal.halfWidth;
@@ -1072,13 +1399,17 @@ export function buildChongqingV2Environment(
         portalGroup.add(upperMesh);
       }
 
-      // Upper portal crossbeam spanning y=6.9m..9.4m (leaves >= 6.9..7.8m completely open below!)
+      // Upper portal crossbeam spanning y=6.9m..9.4m (leaves >= 6.85m central arch clearance open below!)
       const beamW = hw * 2 + 2.35;
       const beamGeo = new THREE.BoxGeometry(beamW, 2.5, 1.65);
       const beamMesh = new THREE.Mesh(beamGeo, portalConcreteMat);
       beamMesh.position.set(0, 8.15, 0);
       portalGroup.add(beamMesh);
       disposables.push(beamGeo);
+
+      // Gentle arched concrete spandrel & decorative crown ring inside upper portal opening
+      const { spandrelMesh, ringMesh } = buildPortalArchMeshes(hw);
+      portalGroup.add(spandrelMesh, ringMesh);
 
       // High-contrast green/blue nameplate sign ("隧道名" + "限高 4.5m") on every exposed bore
       const tooClose = placedSignCoords.some((c) => Math.hypot(c[0] - portal.x, c[1] - portal.z) < 3.0);
@@ -1132,6 +1463,23 @@ export function buildChongqingV2Environment(
         emissiveIntensity: 0.25,
         roughness: 0.9,
         metalness: 0.08,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      group.add(mesh);
+      disposables.push(geo, mat);
+    }
+
+    if (chamferPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(chamferPos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(chamferNorm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(chamferUv, 2));
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x87909d,
+        emissive: new THREE.Color(0x232934),
+        emissiveIntensity: 0.34,
+        roughness: 0.88,
+        metalness: 0.06,
       });
       const mesh = new THREE.Mesh(geo, mat);
       group.add(mesh);
@@ -1300,8 +1648,10 @@ export function buildChongqingV2Environment(
       lampBulbMat.color.setHex(mode === 'night' ? 0xffcb66 : 0xffb347);
       lampBulbMat.opacity = mode === 'night' ? 1.0 : 0.7;
     }
-    if (bridgeTowerMat) {
-      bridgeTowerMat.emissiveIntensity = mode === 'night' ? 0.52 : mode === 'dusk' ? 0.28 : 0.04;
+    if (bridgeTowerMats) {
+      bridgeTowerMats.towerMat.emissiveIntensity = mode === 'night' ? 0.52 : mode === 'dusk' ? 0.28 : 0.04;
+      bridgeTowerMats.towerBaseConcreteMat.emissiveIntensity = mode === 'night' ? 0.24 : mode === 'dusk' ? 0.14 : 0.0;
+      bridgeTowerMats.towerBaseDarkMat.emissiveIntensity = mode === 'night' ? 0.18 : mode === 'dusk' ? 0.1 : 0.0;
     }
   };
 

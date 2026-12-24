@@ -3,23 +3,29 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   buildBuildingSpatialGrid,
+  CAR_HALF_WIDTH,
   createInitialCarState,
   enforceElevatedGuardrails,
   findNearestRoad,
   findSpawnTransform,
   getVehicleCollisionRadius,
+  getVehicleHalfWidth,
   isPointInsideAnyBuilding,
   resetCarToNearestRoad,
+  SCOOTER_HALF_WIDTH,
   speedToKmh,
   stepCarPhysics,
   teleportCarToPreset,
 } from './carPhysics';
 import { computeSignalStopFactor } from './aiTraffic';
-import { pointInWater } from './geoHelpers';
+import { clampCameraInsideTunnel, closestPointOnSeg2D, pointInWater } from './geoHelpers';
 import { parseAndNormalizeMapData } from './mapLoader';
 import {
+  BRIDGE_PIER_BOTTOM_Y,
+  collectBridgePierSpecs,
   collectElevatedJointCaps,
   collectElevatedSegments,
+  getMapVisualGuardrailSegments,
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
 } from './elevatedGeometry';
@@ -484,20 +490,20 @@ test('v0.8.1 union capsule guardrail passes freely inside overlapping forks and 
     ],
     buildings: [],
   });
-  // Inside deck edge (x=3.8m, well within halfWidth 5.4 + 0.6 = 6.0m) -> ZERO collision
+  // Inside deck edge (x=3.8m, within halfWidth 5.4 - carHalfWidth 1.0 - 0.15 = 4.25m) -> ZERO collision
   const forkState = createInitialCarState({ x: 3.8, y: 3.3, z: 10, yaw: Math.PI, onBridge: true }, 'car');
   forkState.vx = 10;
   forkState.vz = 30;
   const passRes = enforceElevatedGuardrails(forkState, map, 1.65);
   assert.equal(passRes.hit, false, 'expected free passage inside overlapping fork capsule');
 
-  // Outside outer capsule boundary (x=-6.8m, overflow = +0.8m) moving outward at angle
+  // Outside outer capsule boundary (x=-6.8m) moving outward at angle -> clamps to -(5.4 - 1.0 - 0.15) = -4.25m
   const outState = createInitialCarState({ x: -6.8, y: 3.3, z: -20, yaw: 0.4, onBridge: true }, 'car');
   outState.vx = -12;
   outState.vz = -32;
   const hitRes = enforceElevatedGuardrails(outState, map, 1.65);
   assert.equal(hitRes.hit, true, 'expected outer edge clamp to trigger');
-  assert.ok(Math.abs(outState.x + 6.0) < 0.05, `expected clamp onto -6.0m boundary, got x=${outState.x}`);
+  assert.ok(Math.abs(outState.x + 4.25) < 0.06, `expected clamp onto -4.25m half-width boundary, got x=${outState.x}`);
   const afterSpeed = Math.hypot(outState.vx, outState.vz);
   assert.ok(afterSpeed >= 25 && afterSpeed <= 30, `expected ~85% retained tangent slide speed, got ${afterSpeed.toFixed(1)}`);
 });
@@ -691,4 +697,169 @@ test('v0.9.0 teleport presets 4 (Xinyi ramp) and 5 (tunnel portal) zero velocity
   const fwdZ = -Math.cos(s.yaw);
   const inwardDot = fwdX * -bestPortal.outX + fwdZ * -bestPortal.outZ;
   assert.ok(inwardDot > 0.95, `expected car facing directly INTO tunnel portal, dot=${inwardDot.toFixed(3)}`);
+});
+
+test('v0.9.1 guardrail collision accounts for vehicle half-width on Qiansimen & Huanghuayuan bridges (zero water overhang)', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  assert.equal(CAR_HALF_WIDTH, 1.0);
+  assert.equal(SCOOTER_HALF_WIDTH, 0.55);
+
+  const distToRoad = (road: (typeof map.roads)[number], x: number, z: number) => {
+    let best = Infinity;
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const d = Math.sqrt(
+        closestPointOnSeg2D(x, z, road.p[i][0], road.p[i][1], road.p[i + 1][0], road.p[i + 1][1]).distSq
+      );
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  for (const preset of [1, 2] as const) {
+    for (const vt of ['car', 'scooter'] as const) {
+      for (const dir of ['left', 'right'] as const) {
+        const s = createInitialCarState({ x: 0, y: 0.24, z: 0, yaw: 0 }, vt);
+        const m = teleportCarToPreset(s, map, grid, preset);
+        const hw = m.road.width * 0.5;
+        const maxCenterAllowed = Math.max(2.2, hw - getVehicleHalfWidth(vt) - 0.15);
+
+        let maxDist = 0;
+        let railHits = 0;
+        for (let f = 0; f < 160; f++) {
+          stepCarPhysics(
+            s,
+            {
+              ...IDLE_INPUT,
+              throttle: true,
+              boost: true,
+              left: dir === 'left' && f > 20 && f < 95,
+              right: dir === 'right' && f > 20 && f < 95,
+            },
+            1 / 60,
+            map,
+            grid
+          );
+          if (s.guardrailHit) railHits++;
+          maxDist = Math.max(maxDist, distToRoad(m.road, s.x, s.z));
+        }
+
+        assert.ok(railHits > 0, `preset ${preset} ${vt} ${dir}: expected guardrail scrape contact`);
+        assert.ok(
+          maxDist <= maxCenterAllowed + 0.03,
+          `preset ${preset} ${vt} ${dir}: car center exceeded ${maxCenterAllowed.toFixed(2)}m (got ${maxDist.toFixed(3)}m)`
+        );
+        assert.ok(s.y > 2.8, `preset ${preset} ${vt} ${dir}: expected vehicle to remain elevated, y=${s.y}`);
+      }
+    }
+  }
+});
+
+test('v0.9.1 single-source visualGuardrailSegments blocks Xinyi Street R220 from crossing onto adjacent viaducts', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  const sharedA = getMapVisualGuardrailSegments(map);
+  const sharedB = getMapVisualGuardrailSegments(map);
+  assert.strictEqual(sharedA, sharedB, 'expected single cached visualGuardrailSegments reference');
+  assert.ok(sharedA.length > 5000, `expected comprehensive guardrail segment list, got ${sharedA.length}`);
+
+  const r220 = map.roads[220];
+  assert.ok(r220 && r220.n.includes('信义街'));
+  const r87 = map.roads[87];
+
+  const distToRoad = (road: (typeof map.roads)[number], x: number, z: number) => {
+    let best = Infinity;
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const d = Math.sqrt(
+        closestPointOnSeg2D(x, z, road.p[i][0], road.p[i][1], road.p[i + 1][0], road.p[i + 1][1]).distSq
+      );
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  const s = createInitialCarState({ x: 0, y: 0.24, z: 0, yaw: 0 }, 'car');
+  teleportCarToPreset(s, map, grid, 4);
+
+  let maxD220 = 0;
+  let minSlideKmh = Infinity;
+  for (let f = 1; f <= 410; f++) {
+    stepCarPhysics(s, { ...IDLE_INPUT, throttle: true }, 1 / 60, map, grid);
+    const d220 = distToRoad(r220, s.x, s.z);
+    const d87 = distToRoad(r87, s.x, s.z);
+    if (d87 > 10) {
+      maxD220 = Math.max(maxD220, d220);
+      if (f > 60) minSlideKmh = Math.min(minSlideKmh, s.speed * 3.6);
+    }
+  }
+
+  assert.ok(
+    maxD220 <= 3.4,
+    `expected car to stay strictly inside R220 outer guardrail (<= 3.35m), got ${maxD220.toFixed(3)}m`
+  );
+  assert.ok(
+    minSlideKmh >= 45,
+    `expected smooth tangent sliding along R220 curve without snagging, minSlideKmh=${minSlideKmh.toFixed(1)}`
+  );
+  assert.ok(s.y > 2.8, `expected car to remain elevated on R220, y=${s.y.toFixed(2)}`);
+});
+
+test('v0.9.1 38m grounded & underwater bridge piers extend cleanly down to y = -3.8m on Qiansimen & Huanghuayuan', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const piers = collectBridgePierSpecs(map.roads, map.water);
+
+  const qsmWater = piers.filter((p) => p.roadName.includes('千厮门') && p.overWater);
+  const hhyWater = piers.filter((p) => p.roadName.includes('黄花园') && p.overWater);
+
+  assert.ok(qsmWater.length >= 20, `expected >= 20 Qiansimen water piers, got ${qsmWater.length}`);
+  assert.ok(hhyWater.length >= 25, `expected >= 25 Huanghuayuan water piers, got ${hhyWater.length}`);
+  for (const pier of piers) {
+    assert.equal(pier.bottomY, BRIDGE_PIER_BOTTOM_Y, 'every pier must extend to y = -3.8m');
+    assert.ok(
+      Math.abs(pier.topY - (pier.deckY - 1.2)) < 1e-6,
+      'every pier top must meet box girder underside at deckY - 1.2m'
+    );
+  }
+});
+
+test('v0.9.1 tunnel chase camera clamps horizontally >= 1.3m inside tunnel walls when hugging wall', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+
+  // Use first segment of 临江门地下道 (R424, width = 9 -> innerHw = 5.70m -> maxAllowed = 4.40m)
+  const r424 = map.roads.find((r) => r.isTunnel && r.n.includes('临江门地下道') && r.p.length >= 2)!;
+  assert.ok(r424, 'expected 临江门地下道 tunnel road');
+  const [ax, az] = r424.p[0];
+  const [bx, bz] = r424.p[1];
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  const ux = dx / len;
+  const uz = dz / len;
+  const perpX = -uz;
+  const perpZ = ux;
+
+  const innerHw = Math.max(5.2, r424.width * 0.5 + 1.2);
+  const carX = ax + ux * (len * 0.5) + perpX * (innerHw - 1.1);
+  const carZ = az + uz * (len * 0.5) + perpZ * (innerHw - 1.1);
+
+  // Camera swinging right into/past the right tunnel wall (lat = innerHw + 0.6)
+  const rawCamX = ax + ux * (len * 0.35) + perpX * (innerHw + 0.6);
+  const rawCamZ = az + uz * (len * 0.35) + perpZ * (innerHw + 0.6);
+
+  const clamped = clampCameraInsideTunnel(map.roads, rawCamX, rawCamZ, carX, carZ, 1.3);
+  assert.equal(clamped.clamped, true, 'expected wall-clipping tunnel camera to be clamped inward');
+  assert.ok(
+    Math.abs(clamped.lateralOffset) <= innerHw - 1.3 + 1e-4,
+    `expected clamped lateral offset <= ${(innerHw - 1.3).toFixed(2)}m, got ${clamped.lateralOffset.toFixed(3)}m`
+  );
+  // Longitudinal position along the tunnel must be preserved (no forward snap!)
+  const origAlong = (rawCamX - ax) * ux + (rawCamZ - az) * uz;
+  const newAlong = (clamped.x - ax) * ux + (clamped.z - az) * uz;
+  assert.ok(Math.abs(newAlong - origAlong) < 0.01, 'expected longitudinal camera distance preserved');
 });

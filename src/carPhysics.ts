@@ -1,6 +1,8 @@
 import {
   collectElevatedJointCaps,
   DeckJointCap,
+  getMapVisualGuardrailSegments,
+  VisualGuardrailSegment,
 } from './elevatedGeometry';
 import {
   closestPointOnSeg2D,
@@ -31,9 +33,75 @@ export function getMapJointCaps(map: CityMapData): DeckJointCap[] {
 
 export const CAR_RADIUS = 1.65;
 export const SCOOTER_RADIUS = 0.9;
+export const CAR_HALF_WIDTH = 1.0;
+export const SCOOTER_HALF_WIDTH = 0.55;
 
 export function getVehicleCollisionRadius(type: VehicleType): number {
   return type === 'scooter' ? SCOOTER_RADIUS : CAR_RADIUS;
+}
+
+export function getVehicleHalfWidth(type: VehicleType): number {
+  return type === 'scooter' ? SCOOTER_HALF_WIDTH : CAR_HALF_WIDTH;
+}
+
+interface GuardrailSpatialGrid {
+  cellSize: number;
+  cells: Map<string, VisualGuardrailSegment[]>;
+}
+
+const guardrailGridCache = new WeakMap<CityMapData, GuardrailSpatialGrid>();
+const GUARDRAIL_CELL_SIZE = 40;
+
+function getMapGuardrailGrid(map: CityMapData): GuardrailSpatialGrid {
+  let grid = guardrailGridCache.get(map);
+  if (!grid) {
+    const segs = getMapVisualGuardrailSegments(map);
+    const cells = new Map<string, VisualGuardrailSegment[]>();
+    const pad = 2.0;
+    for (const seg of segs) {
+      const x0 = Math.floor((seg.minX - pad) / GUARDRAIL_CELL_SIZE);
+      const x1 = Math.floor((seg.maxX + pad) / GUARDRAIL_CELL_SIZE);
+      const z0 = Math.floor((seg.minZ - pad) / GUARDRAIL_CELL_SIZE);
+      const z1 = Math.floor((seg.maxZ + pad) / GUARDRAIL_CELL_SIZE);
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let cz = z0; cz <= z1; cz++) {
+          const key = `${cx},${cz}`;
+          let bucket = cells.get(key);
+          if (!bucket) {
+            bucket = [];
+            cells.set(key, bucket);
+          }
+          bucket.push(seg);
+        }
+      }
+    }
+    grid = { cellSize: GUARDRAIL_CELL_SIZE, cells };
+    guardrailGridCache.set(map, grid);
+  }
+  return grid;
+}
+
+function segmentsCross2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number
+): boolean {
+  const rx = bx - ax;
+  const rz = bz - az;
+  const sx = dx - cx;
+  const sz = dz - cz;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) < 1e-8) return false;
+  const qpx = cx - ax;
+  const qpz = cz - az;
+  const t = (qpx * sz - qpz * sx) / denom;
+  const u = (qpx * rz - qpz * rx) / denom;
+  return t >= 0 && t <= 1 && u >= -0.02 && u <= 1.02;
 }
 
 const CELL_SIZE = 100;
@@ -544,30 +612,160 @@ export function enforceWaterBankCollision(
 }
 
 /**
- * Physical guardrail anti-fall containment for elevated bridge decks & ramps.
- * Unified union capsule-distance algorithm:
- * - For every elevated bridge/ramp segment (and high joint cap) with |segY - state.y| < 2.8m,
- *   compute shortest capsule distance d and signed overflow = d - (halfWidth + 0.6).
- * - Take minOverflow across the ENTIRE union of elevated segments & caps:
- *   * If minOverflow <= 0: 100% free passage — ZERO internal walls or fork/island nose traps!
- *   * If minOverflow > 0: clamp vehicle smoothly onto the nearest capsule boundary point
- *     (overflow = 0) and project velocity along the boundary tangent retaining ~85% speed.
- * - Grounded ramp exit ONLY applies when the vehicle itself is already near ground (state.y <= 1.05)
- *   AND the closest elevated segment is grounded (segY <= 0.85), preventing nearby low ramps
- *   underneath/beside curved viaducts (like Xinyi St R220 / R515) from disabling guardrails.
+ * Single-Source-of-Truth physical guardrail containment for elevated bridge decks & ramps:
+ * 1. Primary wall: lightweight 2D circle (center = car, radius = carHalfWidth + seg.halfThick)
+ *    plus swept-crossing check against the EXACT shared `visualGuardrailSegments` list used to
+ *    render 3D guardrails. Wherever a guardrail is visible, 100% of crossings are blocked with
+ *    smooth tangent sliding (~15% impact speed loss, never snagging or tunneling).
+ * 2. Outer union capsule safety clamp: accounts for vehicle half-width (`carHalfWidth = 1.0m`
+ *    car / `0.55m` scooter) with legal center bound `Math.max(2.2, halfWidth - carHalfWidth - 0.15)`
+ *    so doors/bumpers glide flush along the inner guardrail face with zero overhang over water.
  */
 export function enforceElevatedGuardrails(
   state: CarState,
   map: CityMapData,
-  _radius: number
+  _radius: number,
+  prevX?: number,
+  prevZ?: number
 ): { hit: boolean; intensity: number } {
   // Only enforce when meaningfully above ground (not at grounded ramp tips)
   if (state.y <= 0.65) {
     return { hit: false, intensity: 0 };
   }
 
-  const CAPSULE_PAD = 0.6;
-  const VERTICAL_TOL = 1.45;
+  const carHalfWidth = getVehicleHalfWidth(state.vehicleType);
+  const pX = prevX !== undefined ? prevX : state.x - state.vx * (1 / 60);
+  const pZ = prevZ !== undefined ? prevZ : state.z - state.vz * (1 / 60);
+
+  let anyHit = false;
+  let maxIntensity = 0;
+
+  // --- Phase 1: Single-Source-of-Truth `visualGuardrailSegments` 2D circle-vs-segment collision ---
+  const railGrid = getMapGuardrailGrid(map);
+  const seenSegs = new Set<VisualGuardrailSegment>();
+  const queryPad = carHalfWidth + 0.55;
+
+  for (let pass = 0; pass < 2; pass++) {
+    seenSegs.clear();
+    const minX = Math.min(pX, state.x) - queryPad;
+    const maxX = Math.max(pX, state.x) + queryPad;
+    const minZ = Math.min(pZ, state.z) - queryPad;
+    const maxZ = Math.max(pZ, state.z) + queryPad;
+
+    const cx0 = Math.floor(minX / railGrid.cellSize);
+    const cx1 = Math.floor(maxX / railGrid.cellSize);
+    const cz0 = Math.floor(minZ / railGrid.cellSize);
+    const cz1 = Math.floor(maxZ / railGrid.cellSize);
+
+    let passMoved = false;
+
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = railGrid.cells.get(`${cx},${cz}`);
+        if (!bucket) continue;
+
+        for (const seg of bucket) {
+          if (seenSegs.has(seg)) continue;
+          seenSegs.add(seg);
+
+          // Ignore rails on completely different stacked vertical levels
+          if (state.y < seg.minY - 1.1 || state.y > seg.maxY + 1.35) continue;
+
+          const hitRadius = carHalfWidth + seg.halfThick;
+          if (
+            maxX < seg.minX - hitRadius ||
+            minX > seg.maxX + hitRadius ||
+            maxZ < seg.minZ - hitRadius ||
+            minZ > seg.maxZ + hitRadius
+          ) {
+            continue;
+          }
+
+          const cp = closestPointOnSeg2D(
+            state.x,
+            state.z,
+            seg.ax,
+            seg.az,
+            seg.bx,
+            seg.bz
+          );
+          const crossed = segmentsCross2D(
+            pX,
+            pZ,
+            state.x,
+            state.z,
+            seg.ax,
+            seg.az,
+            seg.bx,
+            seg.bz
+          );
+
+          if (!crossed && cp.distSq >= hitRadius * hitRadius) continue;
+
+          // Keep vehicle strictly on the side it approached from (prevents tunneling across rail)
+          const prevSide =
+            (pX - seg.ax) * seg.inNx + (pZ - seg.az) * seg.inNz;
+          const sideSign = prevSide >= -0.05 ? 1 : -1;
+
+          let nx = seg.inNx * sideSign;
+          let nz = seg.inNz * sideSign;
+          const baseX = cp.x;
+          const baseZ = cp.z;
+
+          if (!crossed && (cp.t <= 0.001 || cp.t >= 0.999)) {
+            const ox = state.x - cp.x;
+            const oz = state.z - cp.z;
+            const oLen = Math.hypot(ox, oz);
+            if (oLen > 1e-5 && ox * nx + oz * nz > 0) {
+              nx = ox / oLen;
+              nz = oz / oLen;
+            }
+          }
+
+          state.x = baseX + nx * (hitRadius + 0.006);
+          state.z = baseZ + nz * (hitRadius + 0.006);
+          passMoved = true;
+
+          // Velocity tangent slide: nx,nz points AWAY from rail back into lane, so vn < 0 is into rail
+          const vn = state.vx * nx + state.vz * nz;
+          const outSpeed = -vn;
+          if (outSpeed > 0.05) {
+            const tx = -nz;
+            const tz = nx;
+            const tangentVel = state.vx * tx + state.vz * tz;
+            const origSpeed = Math.hypot(state.vx, state.vz);
+            const tangentSign = tangentVel >= 0 ? 1 : -1;
+            const isHardImpact = outSpeed > 2.5;
+            const retainedFactor = isHardImpact ? 0.85 : 0.985;
+            const slideSpeed = Math.max(
+              Math.abs(tangentVel) * retainedFactor,
+              origSpeed * (isHardImpact ? 0.82 : 0.96)
+            );
+            state.vx = tx * tangentSign * slideSpeed;
+            state.vz = tz * tangentSign * slideSpeed;
+
+            const tFx = tx * tangentSign;
+            const tFz = tz * tangentSign;
+            const tangentYaw = Math.atan2(-tFx, -tFz);
+            let dyaw = tangentYaw - state.yaw;
+            while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+            while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+            if (Math.abs(dyaw) < Math.PI * 0.45) {
+              state.yaw += dyaw * 0.14;
+            }
+
+            anyHit = true;
+            maxIntensity = Math.max(maxIntensity, Math.min(1, outSpeed / 12 + 0.18));
+          }
+        }
+      }
+    }
+
+    if (!passMoved) break;
+  }
+
+  // --- Phase 2: Outer union-capsule containment accounting for vehicle half-width ---
+  const VERTICAL_TOL = 1.15;
 
   let minOverflow = Infinity;
   let bestCx = state.x;
@@ -584,10 +782,10 @@ export function enforceElevatedGuardrails(
     const ox = state.x - cap.x;
     const oz = state.z - cap.z;
     const dist = Math.hypot(ox, oz);
-    const lim = cap.radius + CAPSULE_PAD;
+    const lim = Math.max(2.2, cap.radius - carHalfWidth - 0.15);
     const overflow = dist - lim;
     if (overflow <= 0) {
-      return { hit: false, intensity: 0 };
+      return { hit: anyHit, intensity: maxIntensity };
     }
     if (overflow < minOverflow) {
       minOverflow = overflow;
@@ -603,7 +801,7 @@ export function enforceElevatedGuardrails(
   // 2. Check every elevated bridge & ramp segment as a union of smooth capsules
   for (const road of map.roads) {
     if (!road.isBridge && !road.isRamp) continue;
-    const lim = road.width * 0.5 + CAPSULE_PAD;
+    const lim = Math.max(2.2, road.width * 0.5 - carHalfWidth - 0.15);
 
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
@@ -631,9 +829,9 @@ export function enforceElevatedGuardrails(
       const dist = Math.hypot(ox, oz);
       const overflow = dist - lim;
 
-      // Inside ANY elevated capsule -> strictly free passage (no internal walls!)
+      // Inside ANY elevated capsule -> no outer capsule overflow
       if (overflow <= 0) {
-        return { hit: false, intensity: 0 };
+        return { hit: anyHit, intensity: maxIntensity };
       }
 
       if (overflow < minOverflow) {
@@ -655,13 +853,13 @@ export function enforceElevatedGuardrails(
   }
 
   if (!Number.isFinite(minOverflow) || minOverflow <= 0 || minOverflow > 24) {
-    return { hit: false, intensity: 0 };
+    return { hit: anyHit, intensity: maxIntensity };
   }
 
   // Only permit leaving the elevated union when the car itself has genuinely descended
   // to the grounded end of a ramp (never allow nearby low ramps to disable curve guardrails!)
   if (state.y <= 1.05 && bestSegY <= 0.85) {
-    return { hit: false, intensity: 0 };
+    return { hit: anyHit, intensity: maxIntensity };
   }
 
   // Smoothly clamp back to the exact capsule boundary (overflow = 0)
@@ -699,10 +897,10 @@ export function enforceElevatedGuardrails(
     }
 
     const intensity = Math.min(1, outSpeed / 12 + 0.18);
-    return { hit: true, intensity };
+    return { hit: true, intensity: Math.max(maxIntensity, intensity) };
   }
 
-  return { hit: false, intensity: 0 };
+  return { hit: anyHit, intensity: maxIntensity };
 }
 
 export function stepCarPhysics(
@@ -863,7 +1061,9 @@ export function stepCarPhysics(
   state.vx *= aero;
   state.vz *= aero;
 
-  // Integrate position
+  // Integrate position (save previous position for swept guardrail crossing check)
+  const prevX = state.x;
+  const prevZ = state.z;
   state.x += state.vx * dt;
   state.z += state.vz * dt;
 
@@ -904,7 +1104,7 @@ export function stepCarPhysics(
   const waterHit = enforceWaterBankCollision(state, map, radius);
 
   // Elevated bridge/ramp solid physical guardrail containment & tangent slide
-  const guardResult = enforceElevatedGuardrails(state, map, radius);
+  const guardResult = enforceElevatedGuardrails(state, map, radius, prevX, prevZ);
 
   // Single-source-of-truth elevation tracking along sloped bridge decks and ramps
   const elev = querySurfaceHeight(map, state.x, state.z, state.y, 3.0);

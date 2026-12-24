@@ -14,7 +14,7 @@ import {
   teleportCarToPreset,
   TeleportPreset,
 } from '../carPhysics';
-import { isPointInsideTunnel } from '../geoHelpers';
+import { clampCameraInsideTunnel, isPointInsideTunnel } from '../geoHelpers';
 import { querySurfaceHeight } from '../surfaceHeight';
 import {
   CameraMode,
@@ -753,8 +753,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const height = inTunnel
             ? (isScooter ? 2.25 : 2.5)
             : (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
-          const desiredX = carState.x - fx * dist;
-          const desiredZ = carState.z - fz * dist;
+          let desiredX = carState.x - fx * dist;
+          let desiredZ = carState.z - fz * dist;
+          if (inTunnel) {
+            const clampedTarget = clampCameraInsideTunnel(
+              mapData.roads,
+              desiredX,
+              desiredZ,
+              carState.x,
+              carState.z,
+              1.3
+            );
+            desiredX = clampedTarget.x;
+            desiredZ = clampedTarget.z;
+          }
           const isCarElevated = carState.y >= 0.75 || carState.onBridge;
           const desiredMinY = isCarElevated
             ? Math.max(
@@ -783,12 +795,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             const yDamp = 1 - Math.exp(-12.0 * dt);
             camera.position.y += (_camTargetPos.y - camera.position.y) * yDamp;
           }
-          // Anti-clip protection: keep inside tunnel ceiling (y <= +6.1m inside 7.8m roof) and above deck surface
+          // Anti-clip protection: keep inside tunnel ceiling & >= 1.3m inside inner tunnel walls every frame
           if (inTunnel) {
             const tunnelCeilY = carState.y + 6.1;
             const tunnelFloorY = carState.y + 1.35;
             if (camera.position.y > tunnelCeilY) camera.position.y = tunnelCeilY;
             if (camera.position.y < tunnelFloorY) camera.position.y = tunnelFloorY;
+            const clampedCam = clampCameraInsideTunnel(
+              mapData.roads,
+              camera.position.x,
+              camera.position.z,
+              carState.x,
+              carState.z,
+              1.3
+            );
+            camera.position.x = clampedCam.x;
+            camera.position.z = clampedCam.z;
           } else if (isCarElevated) {
             const surfaceYAtCam = querySurfaceHeight(
               mapData,

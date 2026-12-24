@@ -2,15 +2,18 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildChongqingV2Environment } from './chongqingV2';
 import {
+  BridgePierSpec,
+  collectBridgePierSpecs,
   collectElevatedJointCaps,
   collectElevatedSegments,
   DeckJointCap,
   ElevatedSegmentInfo,
+  getMapVisualGuardrailSegments,
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
+  VisualGuardrailSegment,
 } from './elevatedGeometry';
 import { createFacadeTextureLibrary } from './envTextures';
-import { closestPointOnSeg2D, pointInRing2D, pointInWater } from './geoHelpers';
 import { sampleRoadSegmentY } from './surfaceHeight';
 import {
   BuildingCategory,
@@ -19,18 +22,17 @@ import {
   LightingMode,
   NormalizedBuilding,
   NormalizedRoad,
-  WalkwayItem,
-  WaterPolygon,
-  ZonePolygon,
 } from './types';
 
 export {
+  collectBridgePierSpecs,
   collectElevatedJointCaps,
   collectElevatedSegments,
+  getMapVisualGuardrailSegments,
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
 };
-export type { DeckJointCap, ElevatedSegmentInfo };
+export type { BridgePierSpec, DeckJointCap, ElevatedSegmentInfo, VisualGuardrailSegment };
 
 export interface LightingPresetConfig {
   skyTop: number;
@@ -504,6 +506,8 @@ function pushBox(
 
   // Top (+Y)
   pushQuad(pos, norm, uv, ...p7, ...p6, ...p5, ...p4, 0, 0, 1, 1);
+  // Bottom (-Y)
+  pushQuad(pos, norm, uv, ...p0, ...p1, ...p2, ...p3, 0, 0, 1, 1);
   // Front (+Z)
   pushQuad(pos, norm, uv, ...p3, ...p2, ...p6, ...p7, 0, 0, 1, 1);
   // Back (-Z)
@@ -515,8 +519,8 @@ function pushBox(
 }
 
 /**
- * Builds an exact sloped prism (e.g. guardrail or bridge deck apron) between
- * (ax, ay, az) and (bx, by, bz) so sloped bridge tapers and ramps never twist or gap.
+ * Builds a truly CLOSED 6-sided sloped prism (including bottom soffit face)
+ * with verified outward normals so box girders and guardrails never look paper-thin.
  */
 function pushSlopedPrism(
   pos: number[],
@@ -534,71 +538,145 @@ function pushSlopedPrism(
   ux: number,
   uz: number
 ) {
-  const px = -uz * halfWidth;
-  const pz = ux * halfWidth;
+  pushSlopedTrapezoidPrism(
+    pos,
+    norm,
+    uv,
+    ax,
+    ayBottom,
+    ayTop,
+    az,
+    bx,
+    byBottom,
+    byTop,
+    bz,
+    halfWidth,
+    halfWidth,
+    ux,
+    uz
+  );
+}
 
-  // 8 corners: start(A) left/right bottom/top, end(B) left/right bottom/top
-  const aLB: [number, number, number] = [ax - px, ayBottom, az - pz];
-  const aRB: [number, number, number] = [ax + px, ayBottom, az + pz];
-  const aLT: [number, number, number] = [ax - px, ayTop, az - pz];
-  const aRT: [number, number, number] = [ax + px, ayTop, az + pz];
+/**
+ * Builds a closed 6-sided sloped trapezoidal prism whose bottom half-width (`botHalfWidth`)
+ * and top half-width (`topHalfWidth`) can differ (for chamfered box-girder haunches & deck curbs).
+ */
+function pushSlopedTrapezoidPrism(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  ax: number,
+  ayBottom: number,
+  ayTop: number,
+  az: number,
+  bx: number,
+  byBottom: number,
+  byTop: number,
+  bz: number,
+  botHalfWidth: number,
+  topHalfWidth: number,
+  ux: number,
+  uz: number
+) {
+  const bpx = -uz * botHalfWidth;
+  const bpz = ux * botHalfWidth;
+  const tpx = -uz * topHalfWidth;
+  const tpz = ux * topHalfWidth;
 
-  const bLB: [number, number, number] = [bx - px, byBottom, bz - pz];
-  const bRB: [number, number, number] = [bx + px, byBottom, bz + pz];
-  const bLT: [number, number, number] = [bx - px, byTop, bz - pz];
-  const bRT: [number, number, number] = [bx + px, byTop, bz + pz];
+  const aLB: [number, number, number] = [ax - bpx, ayBottom, az - bpz];
+  const aRB: [number, number, number] = [ax + bpx, ayBottom, az + bpz];
+  const aLT: [number, number, number] = [ax - tpx, ayTop, az - tpz];
+  const aRT: [number, number, number] = [ax + tpx, ayTop, az + tpz];
 
-  // Top face
+  const bLB: [number, number, number] = [bx - bpx, byBottom, bz - bpz];
+  const bRB: [number, number, number] = [bx + bpx, byBottom, bz + bpz];
+  const bLT: [number, number, number] = [bx - tpx, byTop, bz - tpz];
+  const bRT: [number, number, number] = [bx + tpx, byTop, bz + tpz];
+
+  // Top face (+Y)
   pushQuad(pos, norm, uv, ...aLT, ...aRT, ...bRT, ...bLT, 0, 0, 1, 1);
-  // Left side
+  // Bottom face (-Y)
+  pushQuad(pos, norm, uv, ...aRB, ...aLB, ...bLB, ...bRB, 0, 0, 1, 1);
+  // Left side (-p outward)
   pushQuad(pos, norm, uv, ...bLB, ...aLB, ...aLT, ...bLT, 0, 0, 1, 1);
-  // Right side
+  // Right side (+p outward)
   pushQuad(pos, norm, uv, ...aRB, ...bRB, ...bRT, ...aRT, 0, 0, 1, 1);
-  // Start cap
+  // Start cap (-u outward)
   pushQuad(pos, norm, uv, ...aLB, ...aRB, ...aRT, ...aLT, 0, 0, 1, 1);
-  // End cap
+  // End cap (+u outward)
   pushQuad(pos, norm, uv, ...bRB, ...bLB, ...bLT, ...bRT, 0, 0, 1, 1);
 }
 
-function isPointInPlazaOrWalkway(
-  px: number,
-  pz: number,
-  plazas: ZonePolygon[],
-  walkways: WalkwayItem[]
-): boolean {
-  for (const z of plazas) {
-    if (px < z.minX - 1 || px > z.maxX + 1 || pz < z.minZ - 1 || pz > z.maxZ + 1) continue;
-    if (pointInRing2D(px, pz, z.p)) return true;
+/**
+ * Closed 3D cylindrical frustum (top cap, bottom cap, outer side wall) for thick solid
+ * elevated junction caps so box girder depth stays unbroken across interchange merges.
+ */
+function pushClosedCylinder(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  cx: number,
+  yBottom: number,
+  yTop: number,
+  cz: number,
+  botRadius: number,
+  topRadius: number,
+  segments = 16
+) {
+  for (let i = 0; i < segments; i++) {
+    const a0 = (i / segments) * Math.PI * 2;
+    const a1 = ((i + 1) / segments) * Math.PI * 2;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+
+    const tx0 = cx + c0 * topRadius;
+    const tz0 = cz + s0 * topRadius;
+    const tx1 = cx + c1 * topRadius;
+    const tz1 = cz + s1 * topRadius;
+
+    const bx0 = cx + c0 * botRadius;
+    const bz0 = cz + s0 * botRadius;
+    const bx1 = cx + c1 * botRadius;
+    const bz1 = cz + s1 * botRadius;
+
+    // Top face (+Y)
+    pos.push(cx, yTop, cz, tx1, yTop, tz1, tx0, yTop, tz0);
+    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    uv.push(0.5, 0.5, 0.5 + c1 * 0.5, 0.5 + s1 * 0.5, 0.5 + c0 * 0.5, 0.5 + s0 * 0.5);
+
+    // Bottom face (-Y)
+    pos.push(cx, yBottom, cz, bx0, yBottom, bz0, bx1, yBottom, bz1);
+    norm.push(0, -1, 0, 0, -1, 0, 0, -1, 0);
+    uv.push(0.5, 0.5, 0.5 + c0 * 0.5, 0.5 + s0 * 0.5, 0.5 + c1 * 0.5, 0.5 + s1 * 0.5);
+
+    // Outer side quad (verified outward radial normal)
+    pushQuad(
+      pos,
+      norm,
+      uv,
+      bx1, yBottom, bz1,
+      bx0, yBottom, bz0,
+      tx0, yTop, tz0,
+      tx1, yTop, tz1,
+      0, 0, 1, 1
+    );
   }
-  for (const wk of walkways) {
-    for (let i = 0; i < wk.p.length - 1; i++) {
-      const [ax, az] = wk.p[i];
-      const [bx, bz] = wk.p[i + 1];
-      if (
-        px < Math.min(ax, bx) - 4.5 ||
-        px > Math.max(ax, bx) + 4.5 ||
-        pz < Math.min(az, bz) - 4.5 ||
-        pz > Math.max(az, bz) + 4.5
-      ) continue;
-      if (closestPointOnSeg2D(px, pz, ax, az, bx, bz).distSq <= 4.0 * 4.0) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 function buildRoadGeometries(
   roads: NormalizedRoad[],
-  elevatedSegs: ElevatedSegmentInfo[],
+  visualGuardrails: VisualGuardrailSegment[],
   jointCaps: DeckJointCap[],
-  waterPolys: WaterPolygon[],
-  plazas: ZonePolygon[],
-  walkways: WalkwayItem[]
+  pierSpecs: BridgePierSpec[]
 ): {
   roadGeo: THREE.BufferGeometry | null;
   markingGeo: THREE.BufferGeometry | null;
-  bridgeTrimGeo: THREE.BufferGeometry | null;
+  guardrailGeo: THREE.BufferGeometry | null;
+  boxGirderGeo: THREE.BufferGeometry | null;
+  chamferBeamGeo: THREE.BufferGeometry | null;
+  pierGeo: THREE.BufferGeometry | null;
 } {
   const rPos: number[] = [];
   const rNorm: number[] = [];
@@ -608,9 +686,21 @@ function buildRoadGeometries(
   const mNorm: number[] = [];
   const mUv: number[] = [];
 
-  const bPos: number[] = [];
-  const bNorm: number[] = [];
-  const bUv: number[] = [];
+  const gPos: number[] = [];
+  const gNorm: number[] = [];
+  const gUv: number[] = [];
+
+  const boxPos: number[] = [];
+  const boxNorm: number[] = [];
+  const boxUv: number[] = [];
+
+  const chPos: number[] = [];
+  const chNorm: number[] = [];
+  const chUv: number[] = [];
+
+  const pPos: number[] = [];
+  const pNorm: number[] = [];
+  const pUv: number[] = [];
 
   for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
     const road = roads[roadIdx];
@@ -688,131 +778,116 @@ function buildRoadGeometries(
         }
       }
 
-      // Bridge / ramp concrete box girder underside, capsule-aligned guardrails, and pier crossheads
-      if (road.isBridge || road.isRamp) {
-        const slabThick = road.isRamp ? 0.92 : 1.12;
-        const railH = road.isRamp ? 0.78 : 1.08;
-        const railW = 0.42;
-        const yaw = Math.atan2(ux, uz);
-        // Align outer face of visual barrier precisely with v0.8.1 union capsule boundary (hw + 0.6)
-        const rOff = hw + 0.6 - railW * 0.5;
+      // Solid closed 3D concrete box girder (deckY - 1.4m .. deckY - 0.05m, halfWidth - 0.15m)
+      // plus dark-gray chamfered lower edge beam & cantilevered guardrail fascia on all b:1 bridges/ramps
+      if ((road.isBridge || road.isRamp) && (yA > 0.35 || yB > 0.35)) {
+        const girderHW = Math.max(1.5, hw - 0.15);
+        const topA = Math.max(0.02, yA - 0.05);
+        const topB = Math.max(0.02, yB - 0.05);
+        const botA = yA >= 1.45 ? yA - 1.4 : Math.max(-0.2, yA - 1.4);
+        const botB = yB >= 1.45 ? yB - 1.4 : Math.max(-0.2, yB - 1.4);
 
-        const aBottom = Math.max(0.0, yA - slabThick);
-        const bBottom = Math.max(0.0, yB - slabThick);
+        // 1. Primary closed light-gray concrete box girder (1.35m thick, width = halfWidth - 0.15m)
+        pushSlopedPrism(
+          boxPos, boxNorm, boxUv,
+          ax, Math.min(topA - 0.05, botA), topA, az,
+          bx, Math.min(topB - 0.05, botB), topB, bz,
+          girderHW, ux, uz
+        );
 
-        // Subdivide long guardrail spans so only sub-segments outside ALL other
-        // elevated road decks are rendered (eliminates wedge dividers cutting across lanes)
-        const railSteps = Math.max(1, Math.ceil(len / 4.5));
-        for (const side of [-1, 1]) {
-          const ox = -uz * rOff * side;
-          const oz = ux * rOff * side;
-          for (let rs = 0; rs < railSteps; rs++) {
-            const t0 = rs / railSteps;
-            const t1 = (rs + 1) / railSteps;
-            const tm = (t0 + t1) * 0.5;
+        // 2. Cantilevered upper fascia edge supporting visual guardrails flush with deck edge
+        const fasciaBotA = Math.max(botA, yA - 0.34);
+        const fasciaBotB = Math.max(botB, yB - 0.34);
+        pushSlopedTrapezoidPrism(
+          chPos, chNorm, chUv,
+          ax, Math.min(topA - 0.04, fasciaBotA), topA, az,
+          bx, Math.min(topB - 0.04, fasciaBotB), topB, bz,
+          girderHW, hw + 0.24, ux, uz
+        );
 
-            const sx = ax + dx * t0 + ox;
-            const sz = az + dz * t0 + oz;
-            const sy = yA + (yB - yA) * t0;
-
-            const mx = ax + dx * tm + ox;
-            const mz = az + dz * tm + oz;
-            const my = yA + (yB - yA) * tm;
-
-            const ex = ax + dx * t1 + ox;
-            const ez = az + dz * t1 + oz;
-            const ey = yA + (yB - yA) * t1;
-
-            const groundedGuard = my < 1.3;
-            if (
-              isPointInsideOtherElevatedDeck(mx, my, mz, roadIdx, elevatedSegs, 0.72, 2.8) ||
-              isPointInsideOtherElevatedDeck(sx, sy, sz, roadIdx, elevatedSegs, 0.72, 2.8) ||
-              isPointInsideOtherElevatedDeck(ex, ey, ez, roadIdx, elevatedSegs, 0.72, 2.8) ||
-              isPointInsideJointCap(mx, my, mz, jointCaps, 0.55) ||
-              isPointInsideJointCap(sx, sy, sz, jointCaps, 0.55) ||
-              isPointInsideJointCap(ex, ey, ez, jointCaps, 0.55) ||
-              (groundedGuard && isPointInPlazaOrWalkway(mx, mz, plazas, walkways))
-            ) {
-              continue;
-            }
-
-            pushSlopedPrism(
-              bPos, bNorm, bUv,
-              sx, Math.max(0, sy - 0.16), sy + railH - 0.08, sz,
-              ex, Math.max(0, ey - 0.16), ey + railH - 0.08, ez,
-              railW * 0.5, ux, uz
-            );
-          }
-        }
-
-        // Solid concrete box girder soffit extending cleanly down ~0.92-1.12m beneath the deck
-        // Seated slightly below deck Y with zero longitudinal overhang so curved joints stay clean
-        if (yA > 0.35 || yB > 0.35) {
-          const gTopA = Math.max(0, yA - 0.18);
-          const gTopB = Math.max(0, yB - 0.18);
-          const gBotA = Math.min(gTopA, aBottom);
-          const gBotB = Math.min(gTopB, bBottom);
-          pushSlopedPrism(
-            bPos, bNorm, bUv,
-            ax, gBotA, gTopA, az,
-            bx, gBotB, gTopB, bz,
-            hw + 0.56, ux, uz
+        // 3. Steady dark-gray 45-deg chamfered lower concrete edge beam strengthening depth profile
+        if (yA > 1.2 || yB > 1.2) {
+          const chTopA = Math.max(0.02, yA - 1.0);
+          const chTopB = Math.max(0.02, yB - 1.0);
+          const chBotA = Math.min(chTopA - 0.05, botA - 0.06);
+          const chBotB = Math.min(chTopB - 0.05, botB - 0.06);
+          pushSlopedTrapezoidPrism(
+            chPos, chNorm, chUv,
+            ax, chBotA, chTopA, az,
+            bx, chBotB, chTopB, bz,
+            Math.max(1.0, girderHW - 0.48),
+            girderHW + 0.04,
+            ux,
+            uz
           );
-          // Subtle narrower lower box-girder spine beneath high elevated decks for real viaduct profile
-          if (yA > 1.35 || yB > 1.35) {
-            pushSlopedPrism(
-              bPos, bNorm, bUv,
-              ax, Math.max(0, gBotA - 0.20), Math.max(0, gBotA + 0.16), az,
-              bx, Math.max(0, gBotB - 0.20), Math.max(0, gBotB + 0.16), bz,
-              hw * 0.72, ux, uz
-            );
-          }
-        }
-
-        // Support piers with concrete crosshead caps flush to the girder underside
-        // Extending vertically to y=0 on land or y=-2.5m on riverbeds (never floating!)
-        if (road.isBridge) {
-          const pierCount = Math.max(1, Math.floor(len / 60));
-          for (let pi = 0; pi <= pierCount; pi++) {
-            const t = pierCount === 0 ? 0.5 : pi / pierCount;
-            if (pi === 0 && i > 0) continue;
-            const deckY = yA + (yB - yA) * t;
-            const pierTop = deckY - slabThick + 0.12;
-            if (pierTop < 0.55) continue;
-            const ppx = ax + dx * t;
-            const ppz = az + dz * t;
-            if (isPointInsideOtherElevatedDeck(ppx, pierTop * 0.5, ppz, roadIdx, elevatedSegs, 1.0, pierTop * 0.5 + 0.8)) {
-              continue;
-            }
-            const overRiver = waterPolys.length > 0 && pointInWater(ppx, ppz, waterPolys);
-            const pierBottom = overRiver ? -2.5 : 0;
-            const pierH = pierTop - pierBottom;
-            // Main pier shaft seated deep into ground/riverbed
-            pushBox(
-              bPos, bNorm, bUv,
-              ppx, pierBottom + pierH * 0.5, ppz,
-              Math.max(2.0, road.width * 0.36), pierH, 2.5, yaw
-            );
-            // Pier cap / crosshead beam right beneath deck soffit for authentic viaduct structure
-            if (pierTop > 1.2) {
-              pushBox(
-                bPos, bNorm, bUv,
-                ppx, pierTop - 0.28, ppz,
-                road.width * 0.96, 0.56, 2.9, yaw
-              );
-            }
-          }
         }
       }
     }
   }
 
-  // High elevated deck joint caps only (y >= 2.2m) with matching concrete soffit depth (1.05m)
+  // Single-Source-of-Truth visual guardrail mesh built 1-to-1 from `visualGuardrails`
+  for (const seg of visualGuardrails) {
+    pushSlopedPrism(
+      gPos, gNorm, gUv,
+      seg.ax, Math.max(0, seg.ya - 0.16), seg.ya + seg.railH - 0.08, seg.az,
+      seg.bx, Math.max(0, seg.yb - 0.16), seg.yb + seg.railH - 0.08, seg.bz,
+      seg.halfThick, seg.ux, seg.uz
+    );
+  }
+
+  // Grounded / underwater vertical concrete piers every ~38m along b:1 bridges (y = -3.8m .. deckY - 1.2m)
+  for (const pier of pierSpecs) {
+    const hw = pier.width * 0.5;
+    const pierH = pier.topY - pier.bottomY;
+    if (pierH <= 0.5) continue;
+
+    // Crosshead bent cap cradling the underside of the 1.4m box girder
+    pushBox(
+      pPos, pNorm, pUv,
+      pier.x, pier.deckY - 1.46, pier.z,
+      pier.width * 0.94, 0.72, 2.5, pier.yaw
+    );
+
+    // Twin concrete pier columns spaced out under the box girder shoulders (clearly visible from side views!)
+    const colOff = Math.max(1.75, hw * 0.56);
+    const lx = -pier.uz * colOff;
+    const lz = pier.ux * colOff;
+    const colCenterY = pier.bottomY + pierH * 0.5;
+    for (const side of [-1, 1]) {
+      pushBox(
+        pPos, pNorm, pUv,
+        pier.x + lx * side, colCenterY, pier.z + lz * side,
+        1.65, pierH, 2.15, pier.yaw
+      );
+    }
+
+    // Waterline concrete pile cap / anti-collision base breaking the river surface (y = -3.8m .. -0.95m)
+    if (pier.overWater) {
+      const capTopY = -0.95;
+      const capH = capTopY - pier.bottomY;
+      pushBox(
+        chPos, chNorm, chUv,
+        pier.x, pier.bottomY + capH * 0.5, pier.z,
+        pier.width * 0.88, capH, 3.6, pier.yaw
+      );
+    }
+  }
+
+  // High elevated deck joint caps (y >= 2.2m) with matching closed 1.35m concrete box-girder depth
   for (const cap of jointCaps) {
     if (cap.y < 2.2) continue;
     pushDisc(rPos, rNorm, rUv, cap.x, cap.y + 0.01, cap.z, cap.radius, 16);
-    pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 0.22), cap.z, cap.radius + 0.56, 16);
-    pushDisc(bPos, bNorm, bUv, cap.x, Math.max(0.02, cap.y - 1.05), cap.z, cap.radius + 0.3, 16);
+    const girderR = Math.max(1.5, cap.radius - 0.15);
+    pushClosedCylinder(
+      boxPos, boxNorm, boxUv,
+      cap.x, Math.max(0.02, cap.y - 1.4), cap.y - 0.05, cap.z,
+      girderR, girderR, 16
+    );
+    pushClosedCylinder(
+      chPos, chNorm, chUv,
+      cap.x, Math.max(0.02, cap.y - 1.46), Math.max(0.08, cap.y - 1.0), cap.z,
+      Math.max(1.0, girderR - 0.48), girderR + 0.04, 16
+    );
   }
 
   const makeGeo = (pos: number[], norm: number[], uv: number[]) => {
@@ -827,7 +902,10 @@ function buildRoadGeometries(
   return {
     roadGeo: makeGeo(rPos, rNorm, rUv),
     markingGeo: makeGeo(mPos, mNorm, mUv),
-    bridgeTrimGeo: makeGeo(bPos, bNorm, bUv),
+    guardrailGeo: makeGeo(gPos, gNorm, gUv),
+    boxGirderGeo: makeGeo(boxPos, boxNorm, boxUv),
+    chamferBeamGeo: makeGeo(chPos, chNorm, chUv),
+    pierGeo: makeGeo(pPos, pNorm, pUv),
   };
 }
 
@@ -1143,69 +1221,41 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
 }
 
 /**
- * Lightweight glowing amber cat's-eye reflectors along both guardrails of
- * elevated bridges and ramps to dramatically boost night interchange readability.
+ * Lightweight glowing amber cat's-eye reflectors placed strictly along the
+ * shared `visualGuardrails` segments so night markers always sit flush on real rails.
  */
 function buildBridgeReflectors(
-  roads: NormalizedRoad[],
-  elevatedSegs: ElevatedSegmentInfo[],
-  jointCaps: DeckJointCap[]
+  visualGuardrails: VisualGuardrailSegment[]
 ): {
   mesh: THREE.InstancedMesh;
   material: THREE.MeshBasicMaterial;
   geometry: THREE.BufferGeometry;
 } | null {
-  const positions: Array<[number, number, number]> = [];
+  const positions: Array<[number, number, number, number]> = [];
   const spacing = 16;
+  let accum = 0;
+  let lastRoadIdx = -1;
+  let lastSide = 0;
 
-  for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
-    const road = roads[roadIdx];
-    if (!road.isBridge && !road.isRamp) continue;
-    const hw = road.width * 0.5;
-    const railH = road.isRamp ? 0.78 : 1.08;
-    const railW = 0.42;
-    const rOff = hw + 0.6 - railW * 0.5;
-
-    for (let i = 0; i < road.p.length - 1; i++) {
-      const [ax, az] = road.p[i];
-      const [bx, bz] = road.p[i + 1];
-      const yA = sampleRoadSegmentY(road, i, 0);
-      const yB = sampleRoadSegmentY(road, i, 1);
-      const dx = bx - ax;
-      const dz = bz - az;
-      const len = Math.hypot(dx, dz);
-      if (len < 3) continue;
-
-      const ux = dx / len;
-      const uz = dz / len;
-      const steps = Math.max(1, Math.floor(len / spacing));
-      for (let s = 0; s <= steps; s++) {
-        if (s === 0 && i > 0) continue;
-        const t = steps === 0 ? 0.5 : s / steps;
-        const cx = ax + dx * t;
-        const cz = az + dz * t;
-        const baseY = yA + (yB - yA) * t;
-        const cy = baseY + railH - 0.02;
-        if (cy < 0.85) continue;
-
-        const lx = cx - uz * rOff;
-        const lz = cz + ux * rOff;
-        if (
-          !isPointInsideOtherElevatedDeck(lx, baseY, lz, roadIdx, elevatedSegs, 0.72, 2.8) &&
-          !isPointInsideJointCap(lx, baseY, lz, jointCaps, 0.55)
-        ) {
-          positions.push([lx, cy, lz]);
-        }
-
-        const rx = cx + uz * rOff;
-        const rz = cz - ux * rOff;
-        if (
-          !isPointInsideOtherElevatedDeck(rx, baseY, rz, roadIdx, elevatedSegs, 0.72, 2.8) &&
-          !isPointInsideJointCap(rx, baseY, rz, jointCaps, 0.55)
-        ) {
-          positions.push([rx, cy, rz]);
-        }
-      }
+  for (const seg of visualGuardrails) {
+    const len = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az);
+    if (len < 0.2) continue;
+    if (seg.roadIdx !== lastRoadIdx || seg.side !== lastSide) {
+      accum = spacing * 0.5;
+      lastRoadIdx = seg.roadIdx;
+      lastSide = seg.side;
+    }
+    accum += len;
+    if (accum >= spacing) {
+      accum -= spacing;
+      const my = (seg.ya + seg.yb) * 0.5 + seg.railH - 0.02;
+      if (my < 0.85) continue;
+      positions.push([
+        (seg.ax + seg.bx) * 0.5,
+        my,
+        (seg.az + seg.bz) * 0.5,
+        Math.atan2(seg.ux, seg.uz),
+      ]);
     }
   }
 
@@ -1221,9 +1271,9 @@ function buildBridgeReflectors(
   const dummy = new THREE.Object3D();
 
   for (let i = 0; i < positions.length; i++) {
-    const [x, y, z] = positions[i];
+    const [x, y, z, yaw] = positions[i];
     dummy.position.set(x, y, z);
-    dummy.rotation.set(0, 0, 0);
+    dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     mesh.setMatrixAt(i, dummy.matrix);
@@ -1397,23 +1447,49 @@ export function buildCityWorld(
   });
   disposables.push(markingMat);
 
-  const bridgeMat = new THREE.MeshStandardMaterial({
-    color: 0x676f7d,
+  const guardrailMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa3b0,
+    emissive: new THREE.Color(0x181d26),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.18,
     roughness: 0.78,
-    metalness: 0.16,
+    metalness: 0.14,
+    side: THREE.DoubleSide,
   });
-  disposables.push(bridgeMat);
+  const boxGirderMat = new THREE.MeshStandardMaterial({
+    color: 0xb4bcc8, // Light-gray concrete box girder clearly readable against dark river
+    emissive: new THREE.Color(0x1d232e),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.24,
+    roughness: 0.84,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+  });
+  const chamferBeamMat = new THREE.MeshStandardMaterial({
+    color: 0x4b5360, // Steady dark-gray chamfered lower concrete beam & wet waterline pier bases
+    emissive: new THREE.Color(0x11151d),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.18,
+    roughness: 0.88,
+    metalness: 0.1,
+    side: THREE.DoubleSide,
+  });
+  const bridgePierMat = new THREE.MeshStandardMaterial({
+    color: 0x8f98a6, // Solid structural concrete bridge pier shafts & crosshead bent caps
+    emissive: new THREE.Color(0x181e28),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.22,
+    roughness: 0.86,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(guardrailMat, boxGirderMat, chamferBeamMat, bridgePierMat);
 
   const elevatedSegs = collectElevatedSegments(map.roads);
   const jointCaps = collectElevatedJointCaps(map.roads, elevatedSegs);
-  const plazaZones = map.zones.filter((z) => z.k === 'p');
+  const visualGuardrails = getMapVisualGuardrailSegments(map);
+  const pierSpecs = collectBridgePierSpecs(map.roads, map.water);
   const roadGeos = buildRoadGeometries(
     map.roads,
-    elevatedSegs,
+    visualGuardrails,
     jointCaps,
-    map.water,
-    plazaZones,
-    map.walkways
+    pierSpecs
   );
   if (roadGeos.roadGeo) {
     const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
@@ -1425,10 +1501,25 @@ export function buildCityWorld(
     root.add(markingMesh);
     disposables.push(roadGeos.markingGeo);
   }
-  if (roadGeos.bridgeTrimGeo) {
-    const bridgeMesh = new THREE.Mesh(roadGeos.bridgeTrimGeo, bridgeMat);
-    root.add(bridgeMesh);
-    disposables.push(roadGeos.bridgeTrimGeo);
+  if (roadGeos.guardrailGeo) {
+    const guardrailMesh = new THREE.Mesh(roadGeos.guardrailGeo, guardrailMat);
+    root.add(guardrailMesh);
+    disposables.push(roadGeos.guardrailGeo);
+  }
+  if (roadGeos.boxGirderGeo) {
+    const boxGirderMesh = new THREE.Mesh(roadGeos.boxGirderGeo, boxGirderMat);
+    root.add(boxGirderMesh);
+    disposables.push(roadGeos.boxGirderGeo);
+  }
+  if (roadGeos.chamferBeamGeo) {
+    const chamferMesh = new THREE.Mesh(roadGeos.chamferBeamGeo, chamferBeamMat);
+    root.add(chamferMesh);
+    disposables.push(roadGeos.chamferBeamGeo);
+  }
+  if (roadGeos.pierGeo) {
+    const pierMesh = new THREE.Mesh(roadGeos.pierGeo, bridgePierMat);
+    root.add(pierMesh);
+    disposables.push(roadGeos.pierGeo);
   }
 
   // Categorized Buildings (5 facade sets + Raffles City + Grand Theatre) + rooftop boxes & aviation beacons
@@ -1610,8 +1701,8 @@ export function buildCityWorld(
     root.add(signalRig.group);
   }
 
-  // Amber cat's-eye reflector markers along elevated bridge & ramp guardrails
-  const bridgeReflectors = buildBridgeReflectors(map.roads, elevatedSegs, jointCaps);
+  // Amber cat's-eye reflector markers along the exact shared visualGuardrails
+  const bridgeReflectors = buildBridgeReflectors(visualGuardrails);
   if (bridgeReflectors) {
     root.add(bridgeReflectors.mesh);
     disposables.push(bridgeReflectors.geometry, bridgeReflectors.material);
@@ -1645,6 +1736,12 @@ export function buildCityWorld(
     roadMat.color.setHex(cfg.roadColor);
     mountainMat.color.setHex(cfg.mountainColor);
     markingMat.color.setHex(cfg.markingColor);
+
+    const concreteEmissive = mode === 'day' ? 0.0 : mode === 'dusk' ? 0.16 : 0.24;
+    guardrailMat.emissiveIntensity = concreteEmissive * 0.85;
+    boxGirderMat.emissiveIntensity = concreteEmissive;
+    chamferBeamMat.emissiveIntensity = concreteEmissive * 0.72;
+    bridgePierMat.emissiveIntensity = concreteEmissive * 0.92;
 
     facadeMaterials.com.color.setHex(cfg.buildingTint);
     facadeMaterials.com.emissiveIntensity = cfg.windowEmissiveIntensity;

@@ -102,6 +102,151 @@ export function isPointInsideTunnel(
   return false;
 }
 
+export interface TunnelCameraClampResult {
+  x: number;
+  z: number;
+  clamped: boolean;
+  lateralOffset: number;
+  maxAllowedOffset: number;
+}
+
+/**
+ * When the vehicle is inside a `tu === 1` tunnel, horizontally clamps the chase camera
+ * `(camX, camZ)` so it stays at least `wallMargin` (default 1.3m) inside the tunnel's
+ * inner concrete walls — shifting the camera smoothly toward lane center when hugging
+ * a tunnel wall so the camera never clips into the wall and hides the vehicle.
+ */
+export function clampCameraInsideTunnel(
+  roads: NormalizedRoad[],
+  camX: number,
+  camZ: number,
+  carX: number,
+  carZ: number,
+  wallMargin = 1.3
+): TunnelCameraClampResult {
+  // 1. Identify the exact tunnel road bore containing the vehicle
+  let carRoad: NormalizedRoad | null = null;
+  let bestCarDistSq = Infinity;
+  for (const road of roads) {
+    if (!road.isTunnel || road.isBridge || road.p.length < 2) continue;
+    const hw = Math.max(5.2, road.width * 0.5 + 1.2);
+    const bound = hw + 2.5;
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      if (
+        carX < Math.min(ax, bx) - bound ||
+        carX > Math.max(ax, bx) + bound ||
+        carZ < Math.min(az, bz) - bound ||
+        carZ > Math.max(az, bz) + bound
+      ) {
+        continue;
+      }
+      const cp = closestPointOnSeg2D(carX, carZ, ax, az, bx, bz);
+      if (cp.distSq <= bound * bound && cp.distSq < bestCarDistSq) {
+        bestCarDistSq = cp.distSq;
+        carRoad = road;
+      }
+    }
+  }
+
+  if (!carRoad) {
+    return {
+      x: camX,
+      z: camZ,
+      clamped: false,
+      lateralOffset: 0,
+      maxAllowedOffset: 0,
+    };
+  }
+
+  // 2. Include carRoad + directly endpoint-connected tunnel roads (within 6m) so the trailing
+  // camera smoothly tracks across road joints without jumping into separate parallel bores
+  const candidates: NormalizedRoad[] = [carRoad];
+  const carEnds: Vec2Tuple[] = [carRoad.p[0], carRoad.p[carRoad.p.length - 1]];
+  for (const road of roads) {
+    if (road === carRoad || !road.isTunnel || road.isBridge || road.p.length < 2) continue;
+    const rEnds: Vec2Tuple[] = [road.p[0], road.p[road.p.length - 1]];
+    let linked = false;
+    for (const ce of carEnds) {
+      for (const re of rEnds) {
+        if ((ce[0] - re[0]) ** 2 + (ce[1] - re[1]) ** 2 <= 36) {
+          linked = true;
+          break;
+        }
+      }
+      if (linked) break;
+    }
+    if (linked) candidates.push(road);
+  }
+
+  // 3. Project camera onto the closest segment of the active tunnel bore
+  let bestCamDistSq = Infinity;
+  let bestAx = 0;
+  let bestAz = 0;
+  let bestUx = 1;
+  let bestUz = 0;
+  let bestInnerHw = 5.2;
+
+  for (const road of candidates) {
+    const innerHw = Math.max(5.2, road.width * 0.5 + 1.2);
+    for (let i = 0; i < road.p.length - 1; i++) {
+      const [ax, az] = road.p[i];
+      const [bx, bz] = road.p[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.25) continue;
+      const cp = closestPointOnSeg2D(camX, camZ, ax, az, bx, bz);
+      if (cp.distSq < bestCamDistSq) {
+        bestCamDistSq = cp.distSq;
+        bestAx = ax;
+        bestAz = az;
+        bestUx = dx / len;
+        bestUz = dz / len;
+        bestInnerHw = innerHw;
+      }
+    }
+  }
+
+  if (!Number.isFinite(bestCamDistSq)) {
+    return {
+      x: camX,
+      z: camZ,
+      clamped: false,
+      lateralOffset: 0,
+      maxAllowedOffset: 0,
+    };
+  }
+
+  const rx = camX - bestAx;
+  const rz = camZ - bestAz;
+  const along = rx * bestUx + rz * bestUz;
+  const perpX = -bestUz;
+  const perpZ = bestUx;
+  const lat = rx * perpX + rz * perpZ;
+  const maxAllowed = Math.max(0.5, bestInnerHw - wallMargin);
+
+  if (Math.abs(lat) <= maxAllowed) {
+    return {
+      x: camX,
+      z: camZ,
+      clamped: false,
+      lateralOffset: lat,
+      maxAllowedOffset: maxAllowed,
+    };
+  }
+
+  const clampedLat = lat >= 0 ? maxAllowed : -maxAllowed;
+  return {
+    x: bestAx + bestUx * along + perpX * clampedLat,
+    z: bestAz + bestUz * along + perpZ * clampedLat,
+    clamped: true,
+    lateralOffset: clampedLat,
+    maxAllowedOffset: maxAllowed,
+  };
+}
+
 export function isPointInMapWater(
   map: Pick<CityMapData, 'water'>,
   x: number,
