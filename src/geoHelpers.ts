@@ -1,4 +1,8 @@
-import type { TunnelWallSegment } from './tunnelChains';
+import type {
+  TunnelNetwork,
+  TunnelPortalPillar,
+  TunnelWallSegment,
+} from './tunnelChains';
 import {
   BuildingCategory,
   CityMapData,
@@ -70,32 +74,58 @@ export function closestPointOnSeg2D(
 }
 
 /**
- * Returns true if a ground-level point (x, z) is inside any tunnel segment (`tu === 1`).
+ * Returns true if a ground-level point (x, z) is inside any tunnel segment (`tu === 1`)
+ * or connected `<= 16m` gap connector.
  */
 export function isPointInsideTunnel(
   roads: NormalizedRoad[],
   x: number,
   z: number,
-  currentY = 0.24
+  currentY = 0.24,
+  tunnelNetwork?: TunnelNetwork
 ): boolean {
   // Don't trigger tunnel camera pull-in while cruising on an elevated viaduct above a tunnel
   if (currentY > 1.8) return false;
-  for (const road of roads) {
+  for (let rIdx = 0; rIdx < roads.length; rIdx++) {
+    const road = roads[rIdx];
     if (!road.isTunnel || road.isBridge) continue;
-    const hw = Math.max(5.2, road.width * 0.5 + 1.2);
-    const hwSq = hw * hw;
+    const vhw = tunnelNetwork?.roadVertexHalfWidths.get(rIdx);
+    const baseHw = Math.max(5.2, road.width * 0.5 + 1.2);
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
       const [bx, bz] = road.p[i + 1];
+      const hwA = vhw ? vhw[i] : baseHw;
+      const hwB = vhw ? vhw[i + 1] : baseHw;
+      const maxHw = Math.max(hwA, hwB);
       if (
-        x < Math.min(ax, bx) - hw ||
-        x > Math.max(ax, bx) + hw ||
-        z < Math.min(az, bz) - hw ||
-        z > Math.max(az, bz) + hw
+        x < Math.min(ax, bx) - maxHw ||
+        x > Math.max(ax, bx) + maxHw ||
+        z < Math.min(az, bz) - maxHw ||
+        z > Math.max(az, bz) + maxHw
       ) {
         continue;
       }
-      if (closestPointOnSeg2D(x, z, ax, az, bx, bz).distSq <= hwSq) {
+      const cp = closestPointOnSeg2D(x, z, ax, az, bx, bz);
+      const localHw = hwA + (hwB - hwA) * cp.t;
+      if (cp.distSq <= localHw * localHw) {
+        return true;
+      }
+    }
+  }
+  if (tunnelNetwork) {
+    for (const conn of tunnelNetwork.connectors) {
+      const maxHw = Math.max(conn.hwA, conn.hwB);
+      if (
+        x < Math.min(conn.ax, conn.bx) - maxHw ||
+        x > Math.max(conn.ax, conn.bx) + maxHw ||
+        z < Math.min(conn.az, conn.bz) - maxHw ||
+        z > Math.max(conn.az, conn.bz) + maxHw
+      ) {
+        continue;
+      }
+      const cp = closestPointOnSeg2D(x, z, conn.ax, conn.az, conn.bx, conn.bz);
+      const localHw = conn.hwA + (conn.hwB - conn.hwA) * cp.t;
+      if (cp.distSq <= localHw * localHw) {
         return true;
       }
     }
@@ -104,6 +134,18 @@ export function isPointInsideTunnel(
 }
 
 export const TUNNEL_CAMERA_WALL_MARGIN = 1.9; // m: lateral clamp ±Math.max(0.4, innerHalfWidth - 1.9)
+export const TUNNEL_CAMERA_LOS_CLEARANCE = 0.75; // m: 3-point sightline minimum clearance from walls & pillars
+export const TUNNEL_CAMERA_MIN_DIST = 3.8; // m: closest camera pull-in distance on sharp tunnel corners
+
+export interface TunnelCameraClampOptions {
+  carYaw?: number;
+  carHalfWidth?: number;
+  carRearLength?: number;
+  portalPillars?: TunnelPortalPillar[];
+  tunnelNetwork?: TunnelNetwork;
+  clearance?: number;
+  minDist?: number;
+}
 
 export interface TunnelCameraClampResult {
   x: number;
@@ -112,39 +154,88 @@ export interface TunnelCameraClampResult {
   lateralOffset: number;
   maxAllowedOffset: number;
   losBlocked: boolean;
+  minSightlineClearance: number;
 }
 
-function raySegmentIntersectT(
-  ox: number,
-  oz: number,
-  dx: number,
-  dz: number,
+function segmentsIntersectStrict2D(
   ax: number,
   az: number,
   bx: number,
   bz: number,
-  endPad = 0.03
-): number | null {
-  const sx = bx - ax;
-  const sz = bz - az;
-  const denom = dx * sz - dz * sx;
-  if (Math.abs(denom) < 1e-8) return null;
-  const qpx = ax - ox;
-  const qpz = az - oz;
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number,
+  endPad = 0.02
+): boolean {
+  const rx = bx - ax;
+  const rz = bz - az;
+  const sx = dx - cx;
+  const sz = dz - cz;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) < 1e-8) return false;
+  const qpx = cx - ax;
+  const qpz = cz - az;
   const t = (qpx * sz - qpz * sx) / denom;
-  const u = (qpx * dz - qpz * dx) / denom;
-  if (t > 0.02 && t <= 1.0 && u >= -endPad && u <= 1.0 + endPad) {
-    return t;
+  const u = (qpx * rz - qpz * rx) / denom;
+  return t > 0.015 && t <= 1.0 && u >= -endPad && u <= 1.0 + endPad;
+}
+
+function segSegMinDist2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number
+): number {
+  const rx = bx - ax;
+  const rz = bz - az;
+  const sx = dx - cx;
+  const sz = dz - cz;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) > 1e-9) {
+    const qpx = cx - ax;
+    const qpz = cz - az;
+    const t = (qpx * sz - qpz * sx) / denom;
+    const u = (qpx * rz - qpz * rx) / denom;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+      return 0;
+    }
   }
-  return null;
+  const d1 = closestPointOnSeg2D(ax, az, cx, cz, dx, dz).distSq;
+  const d2 = closestPointOnSeg2D(bx, bz, cx, cz, dx, dz).distSq;
+  const d3 = closestPointOnSeg2D(cx, cz, ax, az, bx, bz).distSq;
+  const d4 = closestPointOnSeg2D(dx, dz, ax, az, bx, bz).distSq;
+  return Math.sqrt(Math.min(d1, d2, d3, d4));
+}
+
+interface ObstacleSeg2D {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  isWall: boolean;
+  inNx: number;
+  inNz: number;
 }
 
 /**
- * When the vehicle is inside a `tu === 1` tunnel, horizontally clamps the chase camera
- * `(camX, camZ)` relative to the current tunnel centerline within
- * `±Math.max(0.4, innerHalfWidth - wallMargin)` (default `wallMargin = 1.9m`), AND verifies
- * that the sightline from `(carX, carZ)` to the camera never crosses any `tunnelWallSegments`
- * (shifting toward lane center or pulling closer if blocked on a tight bend/wall scrape).
+ * 3-point tunnel camera anti-occlusion & centerline containment:
+ * 1. Horizontally clamps chase camera `(camX, camZ)` within `±Math.max(0.4, innerHalfWidth - wallMargin)`
+ *    relative to the continuous tunnel chain centerline.
+ * 2. Every frame checks 2D line-of-sight from THREE vehicle anchor points
+ *    (`center`, `rearLeft`, `rearRight`) toward the camera against ALL nearby
+ *    `tunnelWallSegments` AND `portalPillars`.
+ * 3. Whenever ANY of the 3 sightlines crosses a wall/pillar or passes `< 0.75m` from one,
+ *    smoothly pulls the camera inward toward the tunnel centerline and closer (down to `3.8m`)
+ *    so 100% of the car body stays completely visible even while scraping dead-tight along the right wall.
  */
 export function clampCameraInsideTunnel(
   roads: NormalizedRoad[],
@@ -153,35 +244,48 @@ export function clampCameraInsideTunnel(
   carX: number,
   carZ: number,
   wallMargin = TUNNEL_CAMERA_WALL_MARGIN,
-  wallSegments?: TunnelWallSegment[]
+  wallSegments?: TunnelWallSegment[],
+  options?: TunnelCameraClampOptions
 ): TunnelCameraClampResult {
-  // 1. Identify the exact tunnel road bore containing the vehicle
-  let carRoad: NormalizedRoad | null = null;
-  let bestCarDistSq = Infinity;
-  for (const road of roads) {
-    if (!road.isTunnel || road.isBridge || road.p.length < 2) continue;
-    const hw = Math.max(5.2, road.width * 0.5 + 1.2);
-    const bound = hw + 2.5;
-    for (let i = 0; i < road.p.length - 1; i++) {
-      const [ax, az] = road.p[i];
-      const [bx, bz] = road.p[i + 1];
-      if (
-        carX < Math.min(ax, bx) - bound ||
-        carX > Math.max(ax, bx) + bound ||
-        carZ < Math.min(az, bz) - bound ||
-        carZ > Math.max(az, bz) + bound
-      ) {
-        continue;
-      }
-      const cp = closestPointOnSeg2D(carX, carZ, ax, az, bx, bz);
-      if (cp.distSq <= bound * bound && cp.distSq < bestCarDistSq) {
-        bestCarDistSq = cp.distSq;
-        carRoad = road;
+  const tunnelNet = options?.tunnelNetwork;
+  const clearance = options?.clearance ?? TUNNEL_CAMERA_LOS_CLEARANCE;
+  const minDist = options?.minDist ?? TUNNEL_CAMERA_MIN_DIST;
+
+  // 1. Identify the exact tunnel road bore containing the vehicle (or camera while exiting portal)
+  const findNearestTunnelRoad = (qx: number, qz: number): number => {
+    let bestIdx = -1;
+    let bestDistSq = Infinity;
+    for (let rIdx = 0; rIdx < roads.length; rIdx++) {
+      const road = roads[rIdx];
+      if (!road.isTunnel || road.isBridge || road.p.length < 2) continue;
+      const hw = Math.max(5.2, road.width * 0.5 + 1.2);
+      const bound = hw + 3.5;
+      for (let i = 0; i < road.p.length - 1; i++) {
+        const [ax, az] = road.p[i];
+        const [bx, bz] = road.p[i + 1];
+        if (
+          qx < Math.min(ax, bx) - bound ||
+          qx > Math.max(ax, bx) + bound ||
+          qz < Math.min(az, bz) - bound ||
+          qz > Math.max(az, bz) + bound
+        ) {
+          continue;
+        }
+        const cp = closestPointOnSeg2D(qx, qz, ax, az, bx, bz);
+        if (cp.distSq <= bound * bound && cp.distSq < bestDistSq) {
+          bestDistSq = cp.distSq;
+          bestIdx = rIdx;
+        }
       }
     }
-  }
+    return bestIdx;
+  };
 
-  if (!carRoad) {
+  let anchorRoadIdx = findNearestTunnelRoad(carX, carZ);
+  if (anchorRoadIdx < 0) {
+    anchorRoadIdx = findNearestTunnelRoad(camX, camZ);
+  }
+  if (anchorRoadIdx < 0) {
     return {
       x: camX,
       z: camZ,
@@ -189,42 +293,57 @@ export function clampCameraInsideTunnel(
       lateralOffset: 0,
       maxAllowedOffset: 0,
       losBlocked: false,
+      minSightlineClearance: Infinity,
     };
   }
 
-  // 2. Include carRoad + endpoint-connected tunnel chain neighbors (2 hops within 6m)
-  // so multi-road curved tunnels (e.g. 临江门地下道 R424->R422->R423->R166) track continuously
-  const candidateSet = new Set<NormalizedRoad>([carRoad]);
-  const frontier: NormalizedRoad[] = [carRoad];
-  for (let hop = 0; hop < 2 && frontier.length > 0; hop++) {
-    const nextFrontier: NormalizedRoad[] = [];
-    for (const cur of frontier) {
-      const curEnds: Vec2Tuple[] = [cur.p[0], cur.p[cur.p.length - 1]];
-      for (const road of roads) {
-        if (candidateSet.has(road) || !road.isTunnel || road.isBridge || road.p.length < 2) {
-          continue;
-        }
-        const rEnds: Vec2Tuple[] = [road.p[0], road.p[road.p.length - 1]];
-        let linked = false;
-        for (const ce of curEnds) {
-          for (const re of rEnds) {
-            if ((ce[0] - re[0]) ** 2 + (ce[1] - re[1]) ** 2 <= 36) {
-              linked = true;
-              break;
-            }
+  // 2. Collect connected tunnel chain candidates (via precomputed TunnelNetwork chain or 16m BFS)
+  const candidateIndices: number[] = [];
+  if (tunnelNet) {
+    const ownerChain = tunnelNet.chains.find((c) =>
+      c.roadIndices.includes(anchorRoadIdx)
+    );
+    if (ownerChain) {
+      for (const idx of ownerChain.roadIndices) candidateIndices.push(idx);
+    } else {
+      candidateIndices.push(anchorRoadIdx);
+    }
+  } else {
+    const candidateSet = new Set<number>([anchorRoadIdx]);
+    const frontier: number[] = [anchorRoadIdx];
+    const LINK_EPS_SQ = 16 * 16;
+    for (let hop = 0; hop < 2 && frontier.length > 0; hop++) {
+      const nextFrontier: number[] = [];
+      for (const curIdx of frontier) {
+        const cur = roads[curIdx];
+        const curEnds: Vec2Tuple[] = [cur.p[0], cur.p[cur.p.length - 1]];
+        for (let rIdx = 0; rIdx < roads.length; rIdx++) {
+          const road = roads[rIdx];
+          if (candidateSet.has(rIdx) || !road.isTunnel || road.isBridge || road.p.length < 2) {
+            continue;
           }
-          if (linked) break;
-        }
-        if (linked) {
-          candidateSet.add(road);
-          nextFrontier.push(road);
+          const rEnds: Vec2Tuple[] = [road.p[0], road.p[road.p.length - 1]];
+          let linked = false;
+          for (const ce of curEnds) {
+            for (const re of rEnds) {
+              if ((ce[0] - re[0]) ** 2 + (ce[1] - re[1]) ** 2 <= LINK_EPS_SQ) {
+                linked = true;
+                break;
+              }
+            }
+            if (linked) break;
+          }
+          if (linked) {
+            candidateSet.add(rIdx);
+            nextFrontier.push(rIdx);
+          }
         }
       }
+      frontier.length = 0;
+      frontier.push(...nextFrontier);
     }
-    frontier.length = 0;
-    frontier.push(...nextFrontier);
+    for (const idx of candidateSet) candidateIndices.push(idx);
   }
-  const candidates = Array.from(candidateSet);
 
   const projectToCenterline = (px: number, pz: number) => {
     let bestDistSq = Infinity;
@@ -234,8 +353,10 @@ export function clampCameraInsideTunnel(
     let bestUz = 0;
     let bestInnerHw = 5.2;
 
-    for (const road of candidates) {
-      const innerHw = Math.max(5.2, road.width * 0.5 + 1.2);
+    for (const rIdx of candidateIndices) {
+      const road = roads[rIdx];
+      const vhw = tunnelNet?.roadVertexHalfWidths.get(rIdx);
+      const baseHw = Math.max(5.2, road.width * 0.5 + 1.2);
       for (let i = 0; i < road.p.length - 1; i++) {
         const [ax, az] = road.p[i];
         const [bx, bz] = road.p[i + 1];
@@ -250,7 +371,27 @@ export function clampCameraInsideTunnel(
           bestAz = az;
           bestUx = dx / len;
           bestUz = dz / len;
-          bestInnerHw = innerHw;
+          bestInnerHw = vhw
+            ? vhw[i] + (vhw[i + 1] - vhw[i]) * cp.t
+            : baseHw;
+        }
+      }
+    }
+
+    if (tunnelNet) {
+      for (const conn of tunnelNet.connectors) {
+        const dx = conn.bx - conn.ax;
+        const dz = conn.bz - conn.az;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.2) continue;
+        const cp = closestPointOnSeg2D(px, pz, conn.ax, conn.az, conn.bx, conn.bz);
+        if (cp.distSq < bestDistSq) {
+          bestDistSq = cp.distSq;
+          bestAx = conn.ax;
+          bestAz = conn.az;
+          bestUx = dx / len;
+          bestUz = dz / len;
+          bestInnerHw = conn.hwA + (conn.hwB - conn.hwA) * cp.t;
         }
       }
     }
@@ -263,7 +404,18 @@ export function clampCameraInsideTunnel(
     const perpZ = bestUx;
     const lat = rx * perpX + rz * perpZ;
     const maxAllowed = Math.max(0.4, bestInnerHw - wallMargin);
-    return { bestAx, bestAz, bestUx, bestUz, perpX, perpZ, along, lat, maxAllowed, bestInnerHw };
+    return {
+      bestAx,
+      bestAz,
+      bestUx,
+      bestUz,
+      perpX,
+      perpZ,
+      along,
+      lat,
+      maxAllowed,
+      bestInnerHw,
+    };
   };
 
   // 3. Enforce lateral offset strictly within ±Math.max(0.4, innerHalfWidth - wallMargin)
@@ -276,6 +428,7 @@ export function clampCameraInsideTunnel(
       lateralOffset: 0,
       maxAllowedOffset: 0,
       losBlocked: false,
+      minSightlineClearance: Infinity,
     };
   }
 
@@ -285,6 +438,7 @@ export function clampCameraInsideTunnel(
   let finalLat = proj.lat;
   let finalMaxAllowed = proj.maxAllowed;
   let losBlocked = false;
+  let minSightlineClearance = Infinity;
 
   if (Math.abs(proj.lat) > proj.maxAllowed) {
     const clampedLat = proj.lat >= 0 ? proj.maxAllowed : -proj.maxAllowed;
@@ -294,84 +448,359 @@ export function clampCameraInsideTunnel(
     finalLat = clampedLat;
   }
 
-  // 4. Line-of-Sight & wall proximity guard against single-source `tunnelWallSegments`
-  if (wallSegments && wallSegments.length > 0) {
-    const pad = 3.0;
-    const qMinX = Math.min(carX, outX) - pad;
-    const qMaxX = Math.max(carX, outX) + pad;
-    const qMinZ = Math.min(carZ, outZ) - pad;
-    const qMaxZ = Math.max(carZ, outZ) + pad;
+  // 4. 3-Point Sightline Anti-Occlusion (Center, Rear-Left, Rear-Right) against ALL
+  //    nearby tunnelWallSegments + portalPillars (never skips around-the-corner walls!)
+  const hasWalls = Boolean(wallSegments && wallSegments.length > 0);
+  const portalPillars = options?.portalPillars;
+  const hasPillars = Boolean(portalPillars && portalPillars.length > 0);
 
-    const nearbyWalls: TunnelWallSegment[] = [];
-    for (const seg of wallSegments) {
-      if (
-        seg.maxX < qMinX ||
-        seg.minX > qMaxX ||
-        seg.maxZ < qMinZ ||
-        seg.minZ > qMaxZ
-      ) {
-        continue;
-      }
-      // Only consider walls whose interior side contains the player (belongs to active bore)
-      const carSide = (carX - seg.ax) * seg.inNx + (carZ - seg.az) * seg.inNz;
-      if (carSide < -0.35) continue;
-      nearbyWalls.push(seg);
+  if (hasWalls || hasPillars) {
+    // Vehicle forward/right basis (Three.js -Z forward at yaw = 0)
+    let fx: number;
+    let fz: number;
+    let rx: number;
+    let rz: number;
+    if (options?.carYaw !== undefined) {
+      fx = -Math.sin(options.carYaw);
+      fz = -Math.cos(options.carYaw);
+      rx = Math.cos(options.carYaw);
+      rz = -Math.sin(options.carYaw);
+    } else {
+      const vdx = carX - camX;
+      const vdz = carZ - camZ;
+      const vlen = Math.hypot(vdx, vdz) || 1;
+      fx = vdx / vlen;
+      fz = vdz / vlen;
+      rx = -fz;
+      rz = fx;
     }
 
-    const findFirstWallHit = (tx: number, tz: number) => {
-      const dx = tx - carX;
-      const dz = tz - carZ;
-      let bestT = Infinity;
-      let hitSeg: TunnelWallSegment | null = null;
-      for (const seg of nearbyWalls) {
-        const t = raySegmentIntersectT(carX, carZ, dx, dz, seg.ax, seg.az, seg.bx, seg.bz);
-        if (t !== null && t < bestT) {
-          bestT = t;
-          hitSeg = seg;
+    const carHalfW = options?.carHalfWidth ?? 1.0;
+    const carRearL = options?.carRearLength ?? 2.2;
+
+    const anchorPts: Array<{ x: number; z: number; isCenter: boolean }> = [
+      { x: carX, z: carZ, isCenter: true },
+      {
+        x: carX - rx * carHalfW - fx * carRearL,
+        z: carZ - rz * carHalfW - fz * carRearL,
+        isCenter: false,
+      },
+      {
+        x: carX + rx * carHalfW - fx * carRearL,
+        z: carZ + rz * carHalfW - fz * carRearL,
+        isCenter: false,
+      },
+    ];
+
+    const pad = 10.0;
+    const qMinX = Math.min(carX, camX, outX, anchorPts[1].x, anchorPts[2].x) - pad;
+    const qMaxX = Math.max(carX, camX, outX, anchorPts[1].x, anchorPts[2].x) + pad;
+    const qMinZ = Math.min(carZ, camZ, outZ, anchorPts[1].z, anchorPts[2].z) - pad;
+    const qMaxZ = Math.max(carZ, camZ, outZ, anchorPts[1].z, anchorPts[2].z) + pad;
+
+    const obstacles: ObstacleSeg2D[] = [];
+    if (wallSegments) {
+      for (const seg of wallSegments) {
+        if (
+          seg.maxX < qMinX ||
+          seg.minX > qMaxX ||
+          seg.maxZ < qMinZ ||
+          seg.minZ > qMaxZ
+        ) {
+          continue;
+        }
+        obstacles.push({
+          ax: seg.ax,
+          az: seg.az,
+          bx: seg.bx,
+          bz: seg.bz,
+          minX: seg.minX,
+          maxX: seg.maxX,
+          minZ: seg.minZ,
+          maxZ: seg.maxZ,
+          isWall: true,
+          inNx: seg.inNx,
+          inNz: seg.inNz,
+        });
+      }
+    }
+    if (portalPillars) {
+      for (const pillar of portalPillars) {
+        if (
+          pillar.maxX < qMinX ||
+          pillar.minX > qMaxX ||
+          pillar.maxZ < qMinZ ||
+          pillar.minZ > qMaxZ
+        ) {
+          continue;
+        }
+        for (const edge of pillar.edges) {
+          obstacles.push({
+            ax: edge.ax,
+            az: edge.az,
+            bx: edge.bx,
+            bz: edge.bz,
+            minX: edge.minX,
+            maxX: edge.maxX,
+            minZ: edge.minZ,
+            maxZ: edge.maxZ,
+            isWall: false,
+            inNx: 0,
+            inNz: 0,
+          });
         }
       }
-      return hitSeg ? { t: bestT, seg: hitSeg } : null;
-    };
-
-    // 4a. Keep camera body clear of nearby inner walls even on curved transitions
-    const minCamWallDist = Math.max(1.2, Math.min(wallMargin - 0.15, 1.75));
-    const minCamWallDistSq = minCamWallDist * minCamWallDist;
-    for (const seg of nearbyWalls) {
-      const cp = closestPointOnSeg2D(outX, outZ, seg.ax, seg.az, seg.bx, seg.bz);
-      const camSide = (outX - seg.ax) * seg.inNx + (outZ - seg.az) * seg.inNz;
-      if (camSide < minCamWallDist && cp.distSq < minCamWallDistSq) {
-        const push = minCamWallDist - camSide + 0.05;
-        outX += seg.inNx * push;
-        outZ += seg.inNz * push;
-        clamped = true;
-      }
     }
 
-    // 4b. Guarantee unobstructed player -> camera sightline (zero wall segments crossed)
-    const firstHit = findFirstWallHit(outX, outZ);
-    if (firstHit) {
+    const evaluateCandidate = (cx: number, cz: number) => {
+      let blocked = false;
+      let minClr = Infinity;
+
+      for (let aIdx = 0; aIdx < anchorPts.length; aIdx++) {
+        const pt = anchorPts[aIdx];
+        const rdx = cx - pt.x;
+        const rdz = cz - pt.z;
+        const rLen = Math.hypot(rdx, rdz);
+        if (rLen < 1e-4) continue;
+
+        const sMinX = Math.min(pt.x, cx) - clearance - 0.5;
+        const sMaxX = Math.max(pt.x, cx) + clearance + 0.5;
+        const sMinZ = Math.min(pt.z, cz) - clearance - 0.5;
+        const sMaxZ = Math.max(pt.z, cz) + clearance + 0.5;
+
+        for (let oi = 0; oi < obstacles.length; oi++) {
+          const obs = obstacles[oi];
+          if (
+            obs.maxX < sMinX ||
+            obs.minX > sMaxX ||
+            obs.maxZ < sMinZ ||
+            obs.minZ > sMaxZ
+          ) {
+            continue;
+          }
+
+          // 1. Hard crossing check along the FULL sightline from anchor point to camera
+          if (
+            segmentsIntersectStrict2D(
+              pt.x,
+              pt.z,
+              cx,
+              cz,
+              obs.ax,
+              obs.az,
+              obs.bx,
+              obs.bz
+            )
+          ) {
+            blocked = true;
+            minClr = 0;
+            return { ok: false, blocked: true, minClearance: 0 };
+          }
+
+          // 2. Clearance check (>= 0.75m)
+          let d: number;
+          if (pt.isCenter) {
+            d = segSegMinDist2D(pt.x, pt.z, cx, cz, obs.ax, obs.az, obs.bx, obs.bz);
+          } else {
+            const startD = Math.sqrt(
+              closestPointOnSeg2D(pt.x, pt.z, obs.ax, obs.az, obs.bx, obs.bz).distSq
+            );
+            if (startD >= clearance) {
+              d = segSegMinDist2D(pt.x, pt.z, cx, cz, obs.ax, obs.az, obs.bx, obs.bz);
+            } else {
+              // Rear corner itself is physically scraping this wall: verify sightline pulls
+              // cleanly away from the wall immediately past the corner (past first ~0.95m)
+              const tSkip = Math.min(0.42, 0.95 / rLen);
+              const sx = pt.x + rdx * tSkip;
+              const sz = pt.z + rdz * tSkip;
+              d = segSegMinDist2D(sx, sz, cx, cz, obs.ax, obs.az, obs.bx, obs.bz);
+              const camD = Math.sqrt(
+                closestPointOnSeg2D(cx, cz, obs.ax, obs.az, obs.bx, obs.bz).distSq
+              );
+              if (camD <= startD + 0.35) {
+                d = Math.min(d, startD);
+              }
+            }
+          }
+
+          if (d < minClr) minClr = d;
+        }
+      }
+
+      // Also keep camera body itself clear of every wall/pillar (>= max(clearance, 1.05m))
+      const camPad = Math.max(clearance, 1.05);
+      for (let oi = 0; oi < obstacles.length; oi++) {
+        const obs = obstacles[oi];
+        if (
+          cx < obs.minX - camPad ||
+          cx > obs.maxX + camPad ||
+          cz < obs.minZ - camPad ||
+          cz > obs.maxZ + camPad
+        ) {
+          continue;
+        }
+        const camD = Math.sqrt(
+          closestPointOnSeg2D(cx, cz, obs.ax, obs.az, obs.bx, obs.bz).distSq
+        );
+        if (camD < minClr) minClr = camD;
+      }
+
+      return {
+        ok: !blocked && minClr >= clearance,
+        blocked,
+        minClearance: minClr,
+      };
+    };
+
+    const initialEval = evaluateCandidate(outX, outZ);
+    minSightlineClearance = initialEval.minClearance;
+
+    if (!initialEval.ok) {
       losBlocked = true;
       clamped = true;
 
-      // Strategy 1: Shift camera cleanly toward tunnel centerline first (keeps full view of car & road)
-      const centerX = proj.bestAx + proj.bestUx * proj.along;
-      const centerZ = proj.bestAz + proj.bestUz * proj.along;
-      const centerHit = findFirstWallHit(centerX, centerZ);
-      if (!centerHit) {
-        outX = centerX;
-        outZ = centerZ;
-      } else {
-        // Strategy 2: Pull camera closer along unobstructed portion of player -> centerline ray
-        const safeT = Math.max(0.28, centerHit.t - 0.16);
-        outX = carX + (centerX - carX) * safeT + centerHit.seg.inNx * 0.45;
-        outZ = carZ + (centerZ - carZ) * safeT + centerHit.seg.inNz * 0.45;
-        // Final safety fallback if an extreme hairpin still blocks
-        const finalCheck = findFirstWallHit(outX, outZ);
-        if (finalCheck) {
-          const pullT = Math.max(0.22, finalCheck.t - 0.12);
-          outX = carX + (outX - carX) * pullT;
-          outZ = carZ + (outZ - carZ) * pullT;
+      let bestSafeX = outX;
+      let bestSafeZ = outZ;
+      let bestSafeClr = initialEval.blocked ? -1 : initialEval.minClearance;
+      let foundOk = false;
+
+      const tryCandidate = (cx: number, cz: number): boolean => {
+        const ev = evaluateCandidate(cx, cz);
+        if (ev.ok) {
+          outX = cx;
+          outZ = cz;
+          minSightlineClearance = ev.minClearance;
+          foundOk = true;
+          return true;
         }
+        if (!ev.blocked && ev.minClearance > bestSafeClr) {
+          bestSafeClr = ev.minClearance;
+          bestSafeX = cx;
+          bestSafeZ = cz;
+        }
+        return false;
+      };
+
+      // Stage 1: Smooth lateral inward pull toward tunnel centerline (and slight opposite-side peek)
+      // Preserves longitudinal follow distance on straight & gently curved tunnels!
+      const latSign = finalLat >= 0 ? 1 : -1;
+      const stage1Lats = [
+        finalLat * 0.8,
+        finalLat * 0.6,
+        finalLat * 0.4,
+        finalLat * 0.2,
+        0,
+        -latSign * proj.maxAllowed * 0.28,
+        -latSign * proj.maxAllowed * 0.56,
+        -latSign * proj.maxAllowed * 0.85,
+      ];
+      for (const candLat of stage1Lats) {
+        const cx = proj.bestAx + proj.bestUx * proj.along + proj.perpX * candLat;
+        const cz = proj.bestAz + proj.bestUz * proj.along + proj.perpZ * candLat;
+        if (tryCandidate(cx, cz)) break;
+      }
+
+      // Stage 2: Combined inward centerline pull + closer zoom (down to minDist = 3.8m)
+      // Handles tight 90-degree underground turns (e.g. 临江门 -> 石灰市) & exit portal pillars!
+      if (!foundOk) {
+        const carProj = projectToCenterline(carX, carZ);
+        const curDist = Math.hypot(outX - carX, outZ - carZ);
+        const maxSearchDist = Math.max(minDist, curDist);
+        const distSteps: number[] = [];
+        for (const frac of [0.9, 0.78, 0.66, 0.54]) {
+          const d = Math.max(minDist, maxSearchDist * frac);
+          if (distSteps.length === 0 || Math.abs(d - distSteps[distSteps.length - 1]) > 0.2) {
+            distSteps.push(d);
+          }
+        }
+        if (distSteps.length === 0 || distSteps[distSteps.length - 1] > minDist + 0.05) {
+          distSteps.push(minDist);
+        }
+
+        const carLatSign = carProj && carProj.lat !== 0 ? (carProj.lat >= 0 ? 1 : -1) : latSign;
+        const centerX = proj.bestAx + proj.bestUx * proj.along;
+        const centerZ = proj.bestAz + proj.bestUz * proj.along;
+        const toCenterDx = centerX - carX;
+        const toCenterDz = centerZ - carZ;
+        const toCenterLen = Math.hypot(toCenterDx, toCenterDz) || 1;
+        const tcUx = toCenterDx / toCenterLen;
+        const tcUz = toCenterDz / toCenterLen;
+
+        for (const d of distSteps) {
+          if (foundOk) break;
+
+          // Candidate A: pull along car -> centerline at distance d, then test lateral offsets inside bore
+          const baseX = carX + tcUx * d;
+          const baseZ = carZ + tcUz * d;
+          const bp = projectToCenterline(baseX, baseZ);
+          if (bp) {
+            const offsets = [
+              0,
+              -carLatSign * bp.maxAllowed * 0.35,
+              -carLatSign * bp.maxAllowed * 0.7,
+              -carLatSign * bp.maxAllowed,
+              carLatSign * bp.maxAllowed * 0.35,
+            ];
+            for (const off of offsets) {
+              const cx = bp.bestAx + bp.bestUx * bp.along + bp.perpX * off;
+              const cz = bp.bestAz + bp.bestUz * bp.along + bp.perpZ * off;
+              if (Math.hypot(cx - carX, cz - carZ) < minDist - 0.15) continue;
+              if (tryCandidate(cx, cz)) break;
+            }
+          }
+          if (foundOk) break;
+
+          // Candidate B: pull straight behind vehicle tail (-fwd * d) snapped inward to centerline
+          const tailX = carX - fx * d;
+          const tailZ = carZ - fz * d;
+          const tp = projectToCenterline(tailX, tailZ);
+          if (tp) {
+            const offsets = [
+              0,
+              -carLatSign * tp.maxAllowed * 0.4,
+              -carLatSign * tp.maxAllowed * 0.8,
+              Math.max(-tp.maxAllowed, Math.min(tp.maxAllowed, tp.lat)),
+            ];
+            for (const off of offsets) {
+              const cx = tp.bestAx + tp.bestUx * tp.along + tp.perpX * off;
+              const cz = tp.bestAz + tp.bestUz * tp.along + tp.perpZ * off;
+              if (Math.hypot(cx - carX, cz - carZ) < minDist - 0.15) continue;
+              if (tryCandidate(cx, cz)) break;
+            }
+          }
+          if (foundOk) break;
+
+          // Candidate C: directly along car's own tunnel road centerline behind the car
+          if (carProj) {
+            const backSign =
+              (camX - carX) * carProj.bestUx + (camZ - carZ) * carProj.bestUz >= 0
+                ? 1
+                : -1;
+            const alongBack = carProj.along + backSign * d;
+            for (const off of [
+              0,
+              -carLatSign * carProj.maxAllowed * 0.45,
+              -carLatSign * carProj.maxAllowed * 0.85,
+            ]) {
+              const cx =
+                carProj.bestAx +
+                carProj.bestUx * alongBack +
+                carProj.perpX * off;
+              const cz =
+                carProj.bestAz +
+                carProj.bestUz * alongBack +
+                carProj.perpZ * off;
+              if (Math.hypot(cx - carX, cz - carZ) < minDist - 0.15) continue;
+              if (tryCandidate(cx, cz)) break;
+            }
+          }
+        }
+      }
+
+      if (!foundOk && bestSafeClr >= 0) {
+        outX = bestSafeX;
+        outZ = bestSafeZ;
+        minSightlineClearance = bestSafeClr;
       }
     }
 
@@ -405,6 +834,7 @@ export function clampCameraInsideTunnel(
     lateralOffset: finalLat,
     maxAllowedOffset: finalMaxAllowed,
     losBlocked,
+    minSightlineClearance,
   };
 }
 

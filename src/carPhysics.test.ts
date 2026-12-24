@@ -18,12 +18,18 @@ import {
   stepCarPhysics,
   teleportCarToPreset,
 } from './carPhysics';
-import { computeSignalStopFactor } from './aiTraffic';
+import {
+  buildTrafficRoutes,
+  computeSignalStopFactor,
+  isRouteAllowedForArchetype,
+} from './aiTraffic';
 import {
   clampCameraInsideTunnel,
   closestPointOnSeg2D,
   isPointInsideTunnel,
   pointInWater,
+  TUNNEL_CAMERA_LOS_CLEARANCE,
+  TUNNEL_CAMERA_MIN_DIST,
   TUNNEL_CAMERA_WALL_MARGIN,
 } from './geoHelpers';
 import { parseAndNormalizeMapData } from './mapLoader';
@@ -48,10 +54,16 @@ import {
 } from './elevatedGeometry';
 import { querySurfaceHeight } from './surfaceHeight';
 import {
-  TUNNEL_INNER_HEIGHT,
+  applyBuildingTunnelClearance,
   buildTunnelChains,
+  getMapTunnelNetwork,
+  getMapTunnelPortalPillars,
   getMapTunnelWallSegments,
   getTunnelInnerHalfWidth,
+  TUNNEL_BUILDING_BASE_Y,
+  TUNNEL_CONNECT_EPS,
+  TUNNEL_INNER_HEIGHT,
+  TUNNEL_WALL_VERTEX_OVERLAP,
 } from './tunnelChains';
 import { CarInput, getSignalLightState } from './types';
 
@@ -638,12 +650,12 @@ test('v0.8.1 teleport presets 1/2/3 zero velocity and place cleanly on bridges &
 test('v0.9.0 hollow tunnel chains merge connected tu===1 segments and expose portals only at open ends', () => {
   const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
   const map = parseAndNormalizeMapData(diskRaw);
-  const net = buildTunnelChains(map.roads, 6.0);
+  const net = buildTunnelChains(map.roads, TUNNEL_CONNECT_EPS);
 
   const tunnelRoadCount = map.roads.filter((r) => r.isTunnel && !r.isBridge).length;
   assert.equal(tunnelRoadCount, 57, `expected 57 tunnel road segments, got ${tunnelRoadCount}`);
-  assert.equal(net.chains.length, 27, `expected 27 continuous tunnel chains, got ${net.chains.length}`);
-  assert.equal(net.portals.length, 58, `expected 58 exposed tunnel portals, got ${net.portals.length}`);
+  assert.equal(net.chains.length, 21, `expected 21 merged continuous tunnel chains (incl. T-junctions), got ${net.chains.length}`);
+  assert.equal(net.portals.length, 52, `expected 52 genuine external open-air tunnel portals, got ${net.portals.length}`);
   assert.ok(TUNNEL_INNER_HEIGHT >= 7.2, `expected tunnel inner height >= 7.2m, got ${TUNNEL_INNER_HEIGHT}`);
 
   for (const road of map.roads) {
@@ -1051,5 +1063,249 @@ test('v0.9.2 tunnel chase camera clamps within ±(innerHalfWidth - 1.9) and keep
       false,
       'expected player -> camera sightline to cross zero tunnelWallSegments'
     );
+  }
+});
+
+test('v0.9.3 merges <=16m tunnels ignoring road name differences with consistent widths and zero interior portals', () => {
+  assert.equal(TUNNEL_CONNECT_EPS, 16.0);
+  assert.ok(TUNNEL_WALL_VERTEX_OVERLAP >= 0.4, `expected >= 0.4m vertex overlap, got ${TUNNEL_WALL_VERTEX_OVERLAP}`);
+
+  // Synthetic test: two differently named tu===1 tunnels separated by 14m (<= 16m) and different widths
+  const synMap = parseAndNormalizeMapData({
+    meta: { halfSize: 600 },
+    roads: [
+      { t: 'secondary_link', p: [[-120, 0], [-7, 0]], n: '臨江門地下道', l: 2, tu: 1 },
+      { t: 'secondary', p: [[7, 0], [120, 0]], n: '石灰市地下道', l: 3, tu: 1 },
+    ],
+    buildings: [],
+  });
+  const synNet = getMapTunnelNetwork(synMap);
+  assert.equal(synNet.chains.length, 1, 'expected <=16m tunnels with different names to merge into 1 chain');
+  assert.equal(synNet.portals.length, 2, 'expected strictly 2 external portals and ZERO interior portal between linked tunnels');
+  assert.equal(synNet.connectors.length, 1, 'expected 1 smooth gap connector segment bridging the 14m gap');
+  const hw0 = synNet.roadVertexHalfWidths.get(0)!;
+  const hw1 = synNet.roadVertexHalfWidths.get(1)!;
+  assert.ok(
+    Math.abs(hw0[hw0.length - 1] - hw1[0]) < 1e-6,
+    `expected seamless consistent inner half-width across merged junction (${hw0[hw0.length - 1]} vs ${hw1[0]})`
+  );
+
+  // Real Chongqing map: 临江门地下道 + 石灰市地下道 + 解放碑地下环道 + 凤凰门地下道 + 太平门 + 储奇门 all merge with ZERO interior portals
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const net = getMapTunnelNetwork(map);
+  const walls = getMapTunnelWallSegments(map);
+
+  const ringChain = net.chains.find((c) => c.roadIndices.includes(424))!;
+  assert.ok(ringChain, 'expected 临江门地下道 chain');
+  for (const idx of [424, 422, 423, 166, 441, 440, 439, 442, 425, 170, 426, 326, 167, 169]) {
+    assert.ok(
+      ringChain.roadIndices.includes(idx),
+      `expected road R${idx} (${map.roads[idx].n}) merged into continuous 临江门-石灰市-解放碑 tunnel chain`
+    );
+  }
+
+  // Zero portals at any interior junction between 临江门, 石灰市, 解放碑, 凤凰门, 太平门, 储奇门
+  const badInteriorPortals = net.portals.filter(
+    (p) =>
+      (p.roadIdx === 166 && p.end === 1) ||
+      p.roadIdx === 441 ||
+      p.roadIdx === 440 ||
+      p.roadIdx === 439 ||
+      p.roadIdx === 442 ||
+      (p.roadIdx === 426 && p.end === 0) ||
+      (p.roadIdx === 167 && p.end === 0) ||
+      (p.roadIdx === 169 && p.end === 1)
+  );
+  assert.equal(badInteriorPortals.length, 0, 'expected zero interior portals/arches between connected underground roads');
+
+  // Verify flush consistent inner half-width at R166 -> R441 -> R440 transitions
+  const r166Hw = net.roadVertexHalfWidths.get(166)!;
+  const r441Hw = net.roadVertexHalfWidths.get(441)!;
+  const r440Hw = net.roadVertexHalfWidths.get(440)!;
+  assert.ok(Math.abs(r166Hw[r166Hw.length - 1] - r441Hw[0]) < 1e-6, 'expected zero width step at R166->R441');
+  assert.ok(Math.abs(r441Hw[r441Hw.length - 1] - r440Hw[0]) < 1e-6, 'expected zero width step at R441->R440');
+
+  // Verify wall corners at R166->R441 (-327.8, -104.3) and R441->R440 (-326.8, -47.1) meet tightly (<= 0.25m)
+  const r166Right = walls.filter((w) => w.roadIdx === 166 && w.side === 1);
+  const r441Right = walls.filter((w) => w.roadIdx === 441 && w.side === 1);
+  const end166 = r166Right[r166Right.length - 1];
+  const start441 = r441Right[0];
+  const cornerGap = Math.hypot(end166.bx - start441.ax, end166.bz - start441.az);
+  assert.ok(cornerGap <= 0.25, `expected airtight corner join at 临江门->石灰市 right wall (<= 0.25m), got ${cornerGap.toFixed(3)}m`);
+});
+
+test('v0.9.3 building tunnel clearance elevates tunnel-overpass buildings, removes 22m portal blockers, and clears full [5] right-wall run', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const net = getMapTunnelNetwork(map);
+  const stats = applyBuildingTunnelClearance(map.buildings, map.roads, net);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  assert.ok(stats.elevatedCount >= 60, `expected >= 60 elevated tunnel-overpass buildings, got ${stats.elevatedCount}`);
+  assert.ok(stats.portalRemovedCount >= 4, `expected >= 4 portal-corridor cleared buildings, got ${stats.portalRemovedCount}`);
+
+  // Confirm the buildings that previously blocked 石灰市地下道 (#906, #905, #907, #201) are elevated with ground collision disabled
+  for (const bi of [906, 905, 907, 201]) {
+    const b = map.buildings[bi];
+    assert.equal(b.tunnelClearance, 'elevated', `expected building #${bi} to be elevated above 石灰市地下道`);
+    assert.equal(b.baseY, TUNNEL_BUILDING_BASE_Y);
+    assert.equal(
+      isPointInsideAnyBuilding(grid, b.cx, b.cz, 0, 0.24),
+      false,
+      `expected ground-height collision (y=0.24 < 7.2m) disabled for elevated building #${bi}`
+    );
+  }
+
+  // Confirm building #97 blocking 凤凰门地下道 exit portal (R326:e1) is removed from spatial grid
+  assert.equal(map.buildings[97].tunnelClearance, 'portal_removed');
+
+  // Drive straight down 石灰市地下道 (R441 -> R440 -> R439 -> R442 -> R170 -> 凤凰门地下道) -> must never stall at 0 km/h!
+  const sStraight = createInitialCarState({ x: -327.8, y: 0.24, z: -100, yaw: Math.PI }, 'car');
+  let straightExited = false;
+  let straightExitRoad = '';
+  let straightBuildingHits = 0;
+  for (let f = 0; f < 2600; f++) {
+    const right = sStraight.z > 375 && f % 3 === 0;
+    stepCarPhysics(sStraight, { ...IDLE_INPUT, throttle: true, right }, 1 / 60, map, grid);
+    if (sStraight.collided) straightBuildingHits++;
+    if (!isPointInsideTunnel(map.roads, sStraight.x, sStraight.z, sStraight.y, net)) {
+      straightExited = true;
+      straightExitRoad = findNearestRoad(map, sStraight.x, sStraight.z).road.n;
+      break;
+    }
+  }
+  assert.equal(straightExited, true, 'expected unobstructed exit down 石灰市地下道 -> 解放碑地下环道 -> 凤凰门地下道');
+  assert.equal(straightBuildingHits, 0, 'expected zero building collisions along 石灰市地下道');
+  assert.equal(straightExitRoad, '凤凰门出口', `expected exit onto 凤凰门出口, got ${straightExitRoad}`);
+
+  // Drive from Preset [5] (临江门地下道) hugging the right wall continuously until exiting into open air!
+  const sHug = createInitialCarState({ x: 0, y: 0.24, z: 0, yaw: 0 }, 'car');
+  teleportCarToPreset(sHug, map, grid, 5);
+  let entered = false;
+  let exited = false;
+  let minKmh = Infinity;
+  let exitStreet = '';
+  for (let f = 0; f < 4000; f++) {
+    stepCarPhysics(sHug, { ...IDLE_INPUT, throttle: true, right: f >= 90 && f % 3 === 0 }, 1 / 60, map, grid);
+    const inTun = isPointInsideTunnel(map.roads, sHug.x, sHug.z, sHug.y, net);
+    if (inTun && !entered) entered = true;
+    if (entered && !exited) {
+      if (!inTun) {
+        exited = true;
+        exitStreet = findNearestRoad(map, sHug.x, sHug.z).road.n;
+        break;
+      }
+      minKmh = Math.min(minKmh, sHug.speed * 3.6);
+    }
+  }
+  assert.equal(entered, true, 'expected entry into 临江门地下道 from preset [5]');
+  assert.equal(exited, true, 'expected full unobstructed right-wall run to exit tunnel into open air');
+  assert.ok(minKmh >= 35, `expected smooth driving without stalling (minKmh >= 35), got ${minKmh.toFixed(1)}`);
+  assert.equal(exitStreet, '凤凰门出口', `expected exit street 凤凰门出口, got ${exitStreet}`);
+});
+
+test('v0.9.3 3-point tunnel camera anti-occlusion keeps center/rearLeft/rearRight >= 0.75m clear of walls and portal pillars (>= 3.8m)', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const net = getMapTunnelNetwork(map);
+  const walls = getMapTunnelWallSegments(map);
+  const pillars = getMapTunnelPortalPillars(map);
+
+  assert.equal(TUNNEL_CAMERA_LOS_CLEARANCE, 0.75);
+  assert.equal(TUNNEL_CAMERA_MIN_DIST, 3.8);
+  assert.ok(pillars.length > 60, `expected portal pillar collision footprints, got ${pillars.length}`);
+
+  // Case 1: Sharp 90-deg right turn at 临江门 (R166) -> 石灰市 (R441) hugging the right corner wall (-334.2, -97.9)
+  const cornerCarX = -333.1;
+  const cornerCarZ = -94.0;
+  const cornerCarYaw = Math.PI; // heading South (+Z) along R441 right wall
+  // Raw camera lags behind around the right-wall corner at (-335.6, -99.5)
+  const cornerCam = clampCameraInsideTunnel(
+    map.roads,
+    -335.6,
+    -99.5,
+    cornerCarX,
+    cornerCarZ,
+    TUNNEL_CAMERA_WALL_MARGIN,
+    walls,
+    {
+      carYaw: cornerCarYaw,
+      carHalfWidth: getVehicleHalfWidth('car'),
+      carRearLength: 2.2,
+      portalPillars: pillars,
+      tunnelNetwork: net,
+      clearance: TUNNEL_CAMERA_LOS_CLEARANCE,
+      minDist: TUNNEL_CAMERA_MIN_DIST,
+    }
+  );
+  assert.equal(cornerCam.clamped, true, 'expected camera around right corner to pull inward');
+  assert.ok(
+    cornerCam.minSightlineClearance >= TUNNEL_CAMERA_LOS_CLEARANCE - 1e-3,
+    `expected >= 0.75m 3-point sightline clearance around R166->R441 corner, got ${cornerCam.minSightlineClearance.toFixed(3)}m`
+  );
+  const cornerCamDist = Math.hypot(cornerCam.x - cornerCarX, cornerCam.z - cornerCarZ);
+  assert.ok(
+    cornerCamDist >= TUNNEL_CAMERA_MIN_DIST - 0.15,
+    `expected camera distance >= 3.8m, got ${cornerCamDist.toFixed(2)}m`
+  );
+
+  // Case 2: Scraping right past 凤凰门地下道 exit portal (R326:e1) right pillar
+  const exitPortal = net.portals.find((p) => p.roadIdx === 326 && p.end === 1)!;
+  assert.ok(exitPortal, 'expected 凤凰门地下道 external exit portal');
+  const rightX = -exitPortal.outZ;
+  const rightZ = exitPortal.outX;
+  const exitCarX = exitPortal.x - exitPortal.outX * 1.5 + rightX * (exitPortal.halfWidth - 1.15);
+  const exitCarZ = exitPortal.z - exitPortal.outZ * 1.5 + rightZ * (exitPortal.halfWidth - 1.15);
+  const exitCarYaw = Math.atan2(-exitPortal.outX, -exitPortal.outZ);
+  const rawExitCamX = exitCarX - exitPortal.outX * 5.5 + rightX * 1.2;
+  const rawExitCamZ = exitCarZ - exitPortal.outZ * 5.5 + rightZ * 1.2;
+
+  const exitCam = clampCameraInsideTunnel(
+    map.roads,
+    rawExitCamX,
+    rawExitCamZ,
+    exitCarX,
+    exitCarZ,
+    TUNNEL_CAMERA_WALL_MARGIN,
+    walls,
+    {
+      carYaw: exitCarYaw,
+      carHalfWidth: getVehicleHalfWidth('car'),
+      carRearLength: 2.2,
+      portalPillars: pillars,
+      tunnelNetwork: net,
+      clearance: TUNNEL_CAMERA_LOS_CLEARANCE,
+      minDist: TUNNEL_CAMERA_MIN_DIST,
+    }
+  );
+  assert.ok(
+    exitCam.minSightlineClearance >= TUNNEL_CAMERA_LOS_CLEARANCE - 1e-3,
+    `expected >= 0.75m clearance past exit portal pillar, got ${exitCam.minSightlineClearance.toFixed(3)}m`
+  );
+});
+
+test('v0.9.3 AI traffic forbids buses from tu===1 tunnels while keeping tunnel small cars centered', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const routes = buildTrafficRoutes(map);
+
+  const tunnelRoutes = routes.filter((r) => r.isTunnel);
+  const openAirRoutes = routes.filter((r) => !r.isTunnel);
+  assert.ok(tunnelRoutes.length > 0, 'expected tunnel traffic routes to exist');
+  assert.ok(openAirRoutes.length > 0, 'expected open-air traffic routes to exist');
+
+  for (const r of tunnelRoutes) {
+    assert.equal(
+      isRouteAllowedForArchetype(r, 'bus'),
+      false,
+      `AI bus must NEVER be allowed on tunnel route ${r.road.n}`
+    );
+    assert.equal(isRouteAllowedForArchetype(r, 'sedan'), true);
+    assert.equal(isRouteAllowedForArchetype(r, 'taxi'), true);
+    assert.equal(r.laneOffset, 0, 'tunnel small cars should stay centered rather than hugging right wall');
+  }
+  for (const r of openAirRoutes) {
+    assert.equal(isRouteAllowedForArchetype(r, 'bus'), true);
   }
 });

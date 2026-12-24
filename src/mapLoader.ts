@@ -4,6 +4,7 @@ import {
   isGrandTheatreBuilding,
   isRafflesCityBuilding,
 } from './geoHelpers';
+import { applyBuildingTunnelClearance } from './tunnelChains';
 import {
   BRIDGE_DECK_Y,
   BusStopItem,
@@ -684,6 +685,7 @@ export function parseAndNormalizeMapData(
   const version = typeof raw.meta?.version === 'number' ? raw.meta.version : 1;
 
   const connectedRoads = connectBridgeEndpointsAndRamps(roads, halfSize);
+  applyBuildingTunnelClearance(buildings, connectedRoads);
 
   return {
     version,

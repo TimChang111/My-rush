@@ -25,6 +25,7 @@ import {
   getTunnelInnerHalfWidth,
   TUNNEL_INNER_HEIGHT,
   TUNNEL_WALL_THICK,
+  TUNNEL_WALL_VERTEX_OVERLAP,
 } from './tunnelChains';
 import {
   CityMapData,
@@ -1082,20 +1083,40 @@ export function buildChongqingV2Environment(
       exposedPortalKeys.add(`${portal.roadIdx}:${portal.end}`);
     }
 
-    // Airtight ceiling slabs, 45-deg upper wall-ceiling haunches, and warm orange ceiling lights
+    // Airtight ceiling slabs, 45-deg upper wall-ceiling haunches, gap connectors, junction caps & ceiling lights
+    const pushRoofDisc = (cx: number, cz: number, radius: number, segs = 16) => {
+      const yRoofTop = y1 + roofThick;
+      for (let s = 0; s < segs; s++) {
+        const a0 = (s / segs) * Math.PI * 2;
+        const a1 = ((s + 1) / segs) * Math.PI * 2;
+        const x0 = cx + Math.cos(a0) * radius;
+        const z0 = cz + Math.sin(a0) * radius;
+        const x1 = cx + Math.cos(a1) * radius;
+        const z1 = cz + Math.sin(a1) * radius;
+        // Top exterior roof (+Y)
+        roofPos.push(cx, yRoofTop, cz, x1, yRoofTop, z1, x0, yRoofTop, z0);
+        for (let k = 0; k < 3; k++) roofNorm.push(0, 1, 0);
+        roofUv.push(0.5, 0.5, 1, 0.5, 0.5, 1);
+        // Bottom interior ceiling (-Y)
+        roofPos.push(cx, y1, cz, x0, y1, z0, x1, y1, z1);
+        for (let k = 0; k < 3; k++) roofNorm.push(0, -1, 0);
+        roofUv.push(0.5, 0.5, 0.5, 1, 1, 0.5);
+      }
+    };
+
     for (const chain of tunnelNetwork.chains) {
       for (let rLocal = 0; rLocal < chain.roads.length; rLocal++) {
         const tr = chain.roads[rLocal];
         const roadIdx = chain.roadIndices[rLocal];
-        const hw = getTunnelInnerHalfWidth(tr); // >= roadHalfWidth + 1.2m
-        const outerHw = hw + wallThick;
-        const ceilInnerHw = hw + 0.35; // Horizontal overlap into inner walls for airtight top seam
+        const vhw =
+          tunnelNetwork.roadVertexHalfWidths.get(roadIdx) ??
+          new Array<number>(tr.p.length).fill(getTunnelInnerHalfWidth(tr));
         const vCount = tr.p.length;
 
         const startIsExposed = exposedPortalKeys.has(`${roadIdx}:0`);
         const endIsExposed = exposedPortalKeys.has(`${roadIdx}:1`);
 
-        // Compute mitered vertex perpendiculars so curved tunnel roofs have zero V-shaped seam cracks
+        // Compute mitered vertex perpendiculars matching tunnelWallSegments 1-to-1 (including 2-way road joints!)
         const segDirs: Array<[number, number]> = [];
         for (let i = 0; i < vCount - 1; i++) {
           const dx = tr.p[i + 1][0] - tr.p[i][0];
@@ -1104,10 +1125,24 @@ export function buildChongqingV2Environment(
           segDirs.push(len >= 0.25 ? [dx / len, dz / len] : [0, 0]);
         }
 
-        const miterUnitX = new Float64Array(vCount);
-        const miterUnitZ = new Float64Array(vCount);
-        const miterScale = new Float64Array(vCount);
+        const miterX = new Float64Array(vCount);
+        const miterZ = new Float64Array(vCount);
         for (let v = 0; v < vCount; v++) {
+          if (v === 0) {
+            const jm = tunnelNetwork.jointMiters.get(`${roadIdx}:0`);
+            if (jm) {
+              miterX[v] = jm.mx;
+              miterZ[v] = jm.mz;
+              continue;
+            }
+          } else if (v === vCount - 1) {
+            const jm = tunnelNetwork.jointMiters.get(`${roadIdx}:1`);
+            if (jm) {
+              miterX[v] = jm.mx;
+              miterZ[v] = jm.mz;
+              continue;
+            }
+          }
           const prevDir = v > 0 ? segDirs[v - 1] : null;
           const nextDir = v < vCount - 1 ? segDirs[v] : null;
           const hasPrev = prevDir !== null && (prevDir[0] !== 0 || prevDir[1] !== 0);
@@ -1124,22 +1159,19 @@ export function buildChongqingV2Environment(
               const uxM = mx / mLen;
               const uzM = mz / mLen;
               const cosHalf = Math.max(0.74, uxM * p1x + uzM * p1z);
-              miterUnitX[v] = uxM;
-              miterUnitZ[v] = uzM;
-              miterScale[v] = Math.min(1.35, 1 / cosHalf);
+              const sc = Math.min(1.35, 1 / cosHalf);
+              miterX[v] = uxM * sc;
+              miterZ[v] = uzM * sc;
             } else {
-              miterUnitX[v] = p1x;
-              miterUnitZ[v] = p1z;
-              miterScale[v] = 1;
+              miterX[v] = p1x;
+              miterZ[v] = p1z;
             }
           } else if (hasNext) {
-            miterUnitX[v] = -nextDir![1];
-            miterUnitZ[v] = nextDir![0];
-            miterScale[v] = 1;
+            miterX[v] = -nextDir![1];
+            miterZ[v] = nextDir![0];
           } else if (hasPrev) {
-            miterUnitX[v] = -prevDir![1];
-            miterUnitZ[v] = prevDir![0];
-            miterScale[v] = 1;
+            miterX[v] = -prevDir![1];
+            miterZ[v] = prevDir![0];
           }
         }
 
@@ -1149,42 +1181,47 @@ export function buildChongqingV2Environment(
           const dxRaw = rawBx - rawAx;
           const dzRaw = rawBz - rawAz;
           const len = Math.hypot(dxRaw, dzRaw);
-          if (len < 1.2) continue;
+          if (len < 0.25) continue;
           const ux = dxRaw / len;
           const uz = dzRaw / len;
 
-          const extStart = i === 0 && !startIsExposed ? 0.55 : 0;
-          const extEnd = i === vCount - 2 && !endIsExposed ? 0.55 : 0;
+          const hwA = vhw[i];
+          const hwB = vhw[i + 1];
+          const outerHwA = hwA + wallThick;
+          const outerHwB = hwB + wallThick;
+          const ceilInnerHwA = hwA + 0.35;
+          const ceilInnerHwB = hwB + 0.35;
+
+          const extStart = i > 0 || !startIsExposed ? TUNNEL_WALL_VERTEX_OVERLAP : 0;
+          const extEnd = i < vCount - 2 || !endIsExposed ? TUNNEL_WALL_VERTEX_OVERLAP : 0;
           const ax = rawAx - ux * extStart;
           const az = rawAz - uz * extStart;
           const bx = rawBx + ux * extEnd;
           const bz = rawBz + uz * extEnd;
 
-          const maX = miterUnitX[i] * miterScale[i];
-          const maZ = miterUnitZ[i] * miterScale[i];
-          const mbX = miterUnitX[i + 1] * miterScale[i + 1];
-          const mbZ = miterUnitZ[i + 1] * miterScale[i + 1];
+          const maX = miterX[i];
+          const maZ = miterZ[i];
+          const mbX = miterX[i + 1];
+          const mbZ = miterZ[i + 1];
 
-          const aOutX = maX * outerHw, aOutZ = maZ * outerHw;
-          const bOutX = mbX * outerHw, bOutZ = mbZ * outerHw;
-          const aCeilX = maX * ceilInnerHw, aCeilZ = maZ * ceilInnerHw;
-          const bCeilX = mbX * ceilInnerHw, bCeilZ = mbZ * ceilInnerHw;
+          const aOutX = maX * outerHwA, aOutZ = maZ * outerHwA;
+          const bOutX = mbX * outerHwB, bOutZ = mbZ * outerHwB;
+          const aCeilX = maX * ceilInnerHwA, aCeilZ = maZ * ceilInnerHwA;
+          const bCeilX = mbX * ceilInnerHwB, bCeilZ = mbZ * ceilInnerHwB;
 
           const yaw = Math.atan2(ux, uz);
           const uScale = Math.max(0.4, (len + extStart + extEnd) / 12);
 
           // 45-degree chamfered concrete corner haunch strips along BOTH left & right wall-ceiling joints
-          const chOuterOff = hw + 0.08;
-          const chInnerOff = hw - chamferSize;
           const chBotY = y1 - chamferSize;
           const chTopY = y1 + 0.08;
           for (const side of [-1, 1]) {
             pushBevelQuadBothSides(
               chamferPos, chamferNorm, chamferUv,
-              ax + maX * chOuterOff * side, chBotY, az + maZ * chOuterOff * side,
-              bx + mbX * chOuterOff * side, chBotY, bz + mbZ * chOuterOff * side,
-              bx + mbX * chInnerOff * side, chTopY, bz + mbZ * chInnerOff * side,
-              ax + maX * chInnerOff * side, chTopY, az + maZ * chInnerOff * side,
+              ax + maX * (hwA + 0.08) * side, chBotY, az + maZ * (hwA + 0.08) * side,
+              bx + mbX * (hwB + 0.08) * side, chBotY, bz + mbZ * (hwB + 0.08) * side,
+              bx + mbX * (hwB - chamferSize) * side, chTopY, bz + mbZ * (hwB - chamferSize) * side,
+              ax + maX * (hwA - chamferSize) * side, chTopY, az + maZ * (hwA - chamferSize) * side,
               uScale
             );
           }
@@ -1223,6 +1260,53 @@ export function buildChongqingV2Environment(
             });
           }
         }
+      }
+
+      // Smooth ceiling & chamfer bridge across any <= 16m connected gap
+      for (const conn of chain.connectors) {
+        const dx = conn.bx - conn.ax;
+        const dz = conn.bz - conn.az;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.2) continue;
+        const ux = dx / len;
+        const uz = dz / len;
+        const px = -uz;
+        const pz = ux;
+        const ext = TUNNEL_WALL_VERTEX_OVERLAP;
+        const ax = conn.ax - ux * ext;
+        const az = conn.az - uz * ext;
+        const bx = conn.bx + ux * ext;
+        const bz = conn.bz + uz * ext;
+        const yRoofTop = y1 + roofThick;
+        const uScale = Math.max(0.4, (len + ext * 2) / 12);
+        const aOutX = px * (conn.hwA + wallThick), aOutZ = pz * (conn.hwA + wallThick);
+        const bOutX = px * (conn.hwB + wallThick), bOutZ = pz * (conn.hwB + wallThick);
+        const aCeilX = px * (conn.hwA + 0.35), aCeilZ = pz * (conn.hwA + 0.35);
+        const bCeilX = px * (conn.hwB + 0.35), bCeilZ = pz * (conn.hwB + 0.35);
+
+        roofPos.push(
+          ax - aOutX, yRoofTop, az - aOutZ,
+          ax + aOutX, yRoofTop, az + aOutZ,
+          bx + bOutX, yRoofTop, bz + bOutZ,
+          ax - aOutX, yRoofTop, az - aOutZ,
+          bx + bOutX, yRoofTop, bz + bOutZ,
+          bx - bOutX, yRoofTop, bz - bOutZ,
+          ax - aCeilX, y1, az - aCeilZ,
+          bx + bCeilX, y1, bz + bCeilZ,
+          ax + aCeilX, y1, az + aCeilZ,
+          ax - aCeilX, y1, az - aCeilZ,
+          bx - bCeilX, y1, bz - bCeilZ,
+          bx + bCeilX, y1, bz + bCeilZ
+        );
+        for (let k = 0; k < 6; k++) roofNorm.push(0, 1, 0);
+        for (let k = 0; k < 6; k++) roofNorm.push(0, -1, 0);
+        roofUv.push(0, 0, 1, 0, 1, uScale, 0, 0, 1, uScale, 0, uScale);
+        roofUv.push(0, 0, 1, uScale, 1, 0, 0, 0, 0, uScale, 1, uScale);
+      }
+
+      // Airtight circular roof/ceiling junction caps sealing multi-road underground fork corners
+      for (const cap of chain.junctionCaps) {
+        pushRoofDisc(cap.x, cap.z, cap.radius, 16);
       }
     }
 
@@ -1385,9 +1469,12 @@ export function buildChongqingV2Environment(
       portalGroup.position.set(portal.x, 0, portal.z);
       portalGroup.rotation.y = portal.yaw;
 
-      // Left & Right hollow portal pillars (center 100% open & unobstructed!)
+      // Left & Right hollow portal pillars (center 100% open & unobstructed; omit inner pillar if parallel bore overlaps)
       const pillarOffset = hw + 0.58;
-      for (const side of [-1, 1]) {
+      for (const side of [-1, 1] as const) {
+        if (side === -1 && portal.omitLeftPillar) continue;
+        if (side === 1 && portal.omitRightPillar) continue;
+
         const baseMesh = new THREE.Mesh(pillarBaseGeo, pillarBaseHazardMat);
         baseMesh.position.set(side * pillarOffset, pillarBaseSpan.centerY, 0);
         portalGroup.add(baseMesh);

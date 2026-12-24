@@ -15,6 +15,7 @@ import {
   getMapTunnelNetwork,
   getMapTunnelWallSegments,
   getTunnelInnerHalfWidth,
+  TUNNEL_BUILDING_COLLISION_CUTOFF_Y,
   TunnelWallSegment,
 } from './tunnelChains';
 import {
@@ -165,7 +166,7 @@ export function buildBuildingSpatialGrid(
 ): BuildingSpatialGrid {
   const cells = new Map<string, NormalizedBuilding[]>();
   for (const b of buildings) {
-    if (b.isFloatingSkybridge) continue;
+    if (b.isFloatingSkybridge || b.tunnelClearance === 'portal_removed') continue;
     const x0 = Math.floor((b.minX - CAR_RADIUS) / cellSize);
     const x1 = Math.floor((b.maxX + CAR_RADIUS) / cellSize);
     const z0 = Math.floor((b.minZ - CAR_RADIUS) / cellSize);
@@ -287,7 +288,8 @@ export function isPointInsideAnyBuilding(
   grid: BuildingSpatialGrid,
   x: number,
   z: number,
-  padding = 0
+  padding = 0,
+  queryY = 0.24
 ): boolean {
   const cx = Math.floor(x / grid.cellSize);
   const cz = Math.floor(z / grid.cellSize);
@@ -295,6 +297,14 @@ export function isPointInsideAnyBuilding(
   if (!candidates) return false;
 
   for (const b of candidates) {
+    if (b.tunnelClearance === 'portal_removed') continue;
+    if (
+      (b.tunnelClearance === 'elevated' ||
+        (b.baseY ?? 0) >= TUNNEL_BUILDING_COLLISION_CUTOFF_Y) &&
+      queryY < TUNNEL_BUILDING_COLLISION_CUTOFF_Y
+    ) {
+      continue;
+    }
     if (
       x < b.minX - padding ||
       x > b.maxX + padding ||
@@ -459,6 +469,14 @@ function resolveBuildingCollisions(
         for (const b of bucket) {
           if (seen.has(b)) continue;
           seen.add(b);
+          if (b.tunnelClearance === 'portal_removed') continue;
+          if (
+            (b.tunnelClearance === 'elevated' ||
+              (b.baseY ?? 0) >= TUNNEL_BUILDING_COLLISION_CUTOFF_Y) &&
+            state.y < TUNNEL_BUILDING_COLLISION_CUTOFF_Y
+          ) {
+            continue;
+          }
           if (
             state.x < b.minX - radius ||
             state.x > b.maxX + radius ||
@@ -976,8 +994,8 @@ export function enforceTunnelWallCollisions(
   const pX = prevX !== undefined ? prevX : state.x - state.vx * (1 / 60);
   const pZ = prevZ !== undefined ? prevZ : state.z - state.vz * (1 / 60);
 
-  const wasInTunnel = isPointInsideTunnel(map.roads, pX, pZ, state.y);
-  const nowInTunnel = isPointInsideTunnel(map.roads, state.x, state.z, state.y);
+  const wasInTunnel = isPointInsideTunnel(map.roads, pX, pZ, state.y, net);
+  const nowInTunnel = isPointInsideTunnel(map.roads, state.x, state.z, state.y, net);
   if (!wasInTunnel && !nowInTunnel) {
     return { hit: false, intensity: 0 };
   }
@@ -1150,46 +1168,73 @@ export function enforceTunnelWallCollisions(
   let bestNx = 0;
   let bestNz = 0;
 
-  for (const road of net.roads) {
-    const innerHw = getTunnelInnerHalfWidth(road);
+  const checkCapsuleSeg = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    hwA: number,
+    hwB: number
+  ): boolean => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 1e-6) return false;
+
+    let t = ((state.x - ax) * dx + (state.z - az) * dz) / lenSq;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+
+    const cx = ax + dx * t;
+    const cz = az + dz * t;
+    const ox = state.x - cx;
+    const oz = state.z - cz;
+    const dist = Math.hypot(ox, oz);
+    const innerHw = hwA + (hwB - hwA) * t;
     const lim = Math.max(1.2, innerHw - carHalfWidth - 0.15);
+    const overflow = dist - lim;
 
-    for (let i = 0; i < road.p.length - 1; i++) {
-      const [ax, az] = road.p[i];
-      const [bx, bz] = road.p[i + 1];
-      const dx = bx - ax;
-      const dz = bz - az;
-      const lenSq = dx * dx + dz * dz;
-      if (lenSq < 1e-6) continue;
+    if (overflow <= 0) {
+      return true;
+    }
 
-      let t = ((state.x - ax) * dx + (state.z - az) * dz) / lenSq;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
-
-      const cx = ax + dx * t;
-      const cz = az + dz * t;
-      const ox = state.x - cx;
-      const oz = state.z - cz;
-      const dist = Math.hypot(ox, oz);
-      const overflow = dist - lim;
-
-      if (overflow <= 0) {
-        return { hit: anyHit, intensity: maxIntensity };
+    if (overflow < minOverflow) {
+      minOverflow = overflow;
+      bestCx = cx;
+      bestCz = cz;
+      bestBoundaryDist = lim;
+      if (dist > 1e-5) {
+        bestNx = ox / dist;
+        bestNz = oz / dist;
+      } else {
+        const len = Math.sqrt(lenSq);
+        bestNx = -dz / len;
+        bestNz = dx / len;
       }
+    }
+    return false;
+  };
 
-      if (overflow < minOverflow) {
-        minOverflow = overflow;
-        bestCx = cx;
-        bestCz = cz;
-        bestBoundaryDist = lim;
-        if (dist > 1e-5) {
-          bestNx = ox / dist;
-          bestNz = oz / dist;
-        } else {
-          const len = Math.sqrt(lenSq);
-          bestNx = -dz / len;
-          bestNz = dx / len;
+  for (const chain of net.chains) {
+    for (let rLocal = 0; rLocal < chain.roads.length; rLocal++) {
+      const road = chain.roads[rLocal];
+      const rIdx = chain.roadIndices[rLocal];
+      const vhw = net.roadVertexHalfWidths.get(rIdx);
+      const baseHw = getTunnelInnerHalfWidth(road);
+
+      for (let i = 0; i < road.p.length - 1; i++) {
+        const [ax, az] = road.p[i];
+        const [bx, bz] = road.p[i + 1];
+        const hwA = vhw ? vhw[i] : baseHw;
+        const hwB = vhw ? vhw[i + 1] : baseHw;
+        if (checkCapsuleSeg(ax, az, bx, bz, hwA, hwB)) {
+          return { hit: anyHit, intensity: maxIntensity };
         }
+      }
+    }
+    for (const conn of chain.connectors) {
+      if (checkCapsuleSeg(conn.ax, conn.az, conn.bx, conn.bz, conn.hwA, conn.hwB)) {
+        return { hit: anyHit, intensity: maxIntensity };
       }
     }
   }

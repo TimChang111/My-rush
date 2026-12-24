@@ -19,6 +19,7 @@ export interface TrafficRoute {
   totalLength: number;
   laneOffset: number;
   yOffset: number;
+  isTunnel: boolean;
 }
 
 export interface TrafficAgent {
@@ -59,6 +60,20 @@ const BUS_BLUE = 0x1f6e8c;
 const BUS_WHITE = 0xe8edf2;
 
 /**
+ * Large AI buses are strictly prohibited inside narrow `tu === 1` tunnels
+ * (open-air arterials only); small sedans/taxis may pass through tunnels lightly.
+ */
+export function isRouteAllowedForArchetype(
+  route: Pick<TrafficRoute, 'isTunnel' | 'road'>,
+  archetype: TrafficArchetype
+): boolean {
+  if (archetype === 'bus' && route.isTunnel) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Selects wide ground-level roads (excluding bridges, ramps, and narrow *_link splits)
  * and builds oriented right-hand-lane traffic routes respecting one-way o: 1 / -1 flags.
  */
@@ -83,6 +98,7 @@ export function buildTrafficRoutes(map: CityMapData): TrafficRoute[] {
       totalLength: total,
       laneOffset,
       yOffset: road.yOffset,
+      isTunnel: Boolean(road.isTunnel),
     });
   };
 
@@ -91,8 +107,11 @@ export function buildTrafficRoutes(map: CityMapData): TrafficRoute[] {
     if (road.t.endsWith('_link')) continue;
     if (road.priority < 2 || road.width < 7) continue;
 
-    // Right-hand lane offset from centerline
-    const laneOffset = road.o === 1 || road.o === -1 ? 0 : Math.min(2.6, road.width * 0.23);
+    // Inside narrow tu===1 tunnels keep small cars centered so they never block the right wall
+    const laneOffset =
+      road.isTunnel || road.o === 1 || road.o === -1
+        ? 0
+        : Math.min(2.6, road.width * 0.23);
 
     if (road.o === 1) {
       pushRoute(road, 1, 0);
@@ -431,16 +450,78 @@ export function createAiTrafficSystem(
     return { mesh: g, brakeMat };
   };
 
-  // Pick a route near the player (160m..380m when recycling, wider on initial spawn)
-  const pickRouteNear = (px: number, pz: number, initial: boolean): { routeIndex: number; dist: number } => {
+  // Partition open-air routes vs tunnel routes so large buses NEVER spawn or recycle inside tunnels,
+  // and narrow underground tunnels only ever host a few brisk small passenger cars
+  const openAirMainIndices: number[] = [];
+  const openAirAllIndices: number[] = [];
+  for (let i = 0; i < routes.length; i++) {
+    if (!routes[i].isTunnel) {
+      openAirAllIndices.push(i);
+      if (routes[i].road.priority >= 3) {
+        openAirMainIndices.push(i);
+      }
+    }
+  }
+  const busRoutePool =
+    openAirMainIndices.length > 0
+      ? openAirMainIndices
+      : openAirAllIndices.length > 0
+      ? openAirAllIndices
+      : routes.map((_, idx) => idx);
+  const maxTunnelCars = isMobile ? 2 : 3;
+
+  const agents: TrafficAgent[] = [];
+
+  // Pick a route near the player (150m..390m when recycling, wider on initial spawn)
+  const pickRouteNear = (
+    px: number,
+    pz: number,
+    initial: boolean,
+    archetype: TrafficArchetype,
+    excludeAgentId = -1
+  ): { routeIndex: number; dist: number } => {
     const minD = initial ? 45 : 150;
     const maxD = initial ? 400 : 390;
-    let bestIdx = Math.floor(Math.random() * routes.length);
+
+    let activeTunnelCars = 0;
+    const occupiedTunnelRoutes = new Set<number>();
+    for (const ag of agents) {
+      if (ag.id === excludeAgentId) continue;
+      if (routes[ag.routeIndex]?.isTunnel) {
+        activeTunnelCars++;
+        occupiedTunnelRoutes.add(ag.routeIndex);
+      }
+    }
+
+    // Buses are strictly limited to open-air main roads; small cars only enter tunnels below cap
+    let candidatePool: number[];
+    if (archetype === 'bus') {
+      candidatePool = busRoutePool;
+    } else if (activeTunnelCars >= maxTunnelCars && openAirAllIndices.length > 0) {
+      candidatePool = openAirAllIndices;
+    } else {
+      candidatePool = [];
+      for (let idx = 0; idx < routes.length; idx++) {
+        const r = routes[idx];
+        if (!isRouteAllowedForArchetype(r, archetype)) continue;
+        if (r.isTunnel && occupiedTunnelRoutes.has(idx)) continue;
+        candidatePool.push(idx);
+      }
+      if (candidatePool.length === 0) {
+        candidatePool = openAirAllIndices.length > 0 ? openAirAllIndices : busRoutePool;
+      }
+    }
+
+    let bestIdx = candidatePool[Math.floor(Math.random() * candidatePool.length)];
     let bestDist = Math.random() * routes[bestIdx].totalLength;
 
-    for (let attempt = 0; attempt < 24; attempt++) {
-      const idx = Math.floor(Math.random() * routes.length);
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const idx = candidatePool[Math.floor(Math.random() * candidatePool.length)];
       const r = routes[idx];
+      // Keep tunnel spawns light (~15% chance per eligible small car so most traffic stays above ground)
+      if (r.isTunnel && openAirAllIndices.length > 0 && Math.random() > 0.15) {
+        continue;
+      }
       const d = Math.random() * r.totalLength * 0.85;
       const s = sampleRoute(r, d);
       const distPlayer = Math.hypot(s.x - px, s.z - pz);
@@ -453,9 +534,8 @@ export function createAiTrafficSystem(
     return { routeIndex: bestIdx, dist: bestDist };
   };
 
-  const agents: TrafficAgent[] = [];
   for (let i = 0; i < targetCount; i++) {
-    // Rich Chongqing mix: ~35% yellow taxis, ~15% buses, ~50% sedans
+    // Rich Chongqing mix: ~35% yellow taxis, ~15% buses (open-air only), ~50% sedans
     const rPick = i % 10;
     const archetype: TrafficArchetype =
       rPick === 0 || rPick === 5
@@ -463,9 +543,10 @@ export function createAiTrafficSystem(
         : rPick === 1 || rPick === 3 || rPick === 7 || rPick === 9
         ? 'taxi'
         : 'sedan';
+    if (archetype === 'bus' && openAirAllIndices.length === 0) continue;
 
     const { mesh, brakeMat } = makeVehicleMesh(archetype, i);
-    const spawn = pickRouteNear(0, 0, true);
+    const spawn = pickRouteNear(0, 0, true, archetype);
     const route = routes[spawn.routeIndex];
     const sample = sampleRoute(route, spawn.dist);
 
@@ -536,10 +617,10 @@ export function createAiTrafficSystem(
       const a = agents[i];
       const route = routes[a.routeIndex];
 
-      // Recycle if beyond 450m from player
+      // Recycle if beyond 450m from player (respecting bus no-tunnel rule)
       const distToPlayer = Math.hypot(a.x - playerState.x, a.z - playerState.z);
       if (distToPlayer > 450) {
-        const respawn = pickRouteNear(playerState.x, playerState.z, false);
+        const respawn = pickRouteNear(playerState.x, playerState.z, false, a.archetype, a.id);
         a.routeIndex = respawn.routeIndex;
         a.dist = respawn.dist;
         const r = routes[a.routeIndex];
@@ -548,7 +629,7 @@ export function createAiTrafficSystem(
         a.y = r.yOffset;
         a.z = s.z;
         a.yaw = s.yaw;
-        a.speed = a.baseSpeed * 0.7;
+        a.speed = (r.isTunnel ? Math.max(a.baseSpeed, 16.5) : a.baseSpeed) * 0.8;
         a.mesh.position.set(a.x, a.y, a.z);
         a.mesh.rotation.y = a.yaw;
         continue;
@@ -557,15 +638,17 @@ export function createAiTrafficSystem(
       const fx = -Math.sin(a.yaw);
       const fz = -Math.cos(a.yaw);
 
-      // 1. Respect real traffic signals (smooth stop ~12m before red/yellow)
-      let speedFactor = computeSignalStopFactor(
-        a.x,
-        a.z,
-        fx,
-        fz,
-        map.signals,
-        elapsedTime
-      );
+      // 1. Respect real surface traffic signals (skip inside underground tunnels so cars never stall!)
+      let speedFactor = route.isTunnel
+        ? 1.0
+        : computeSignalStopFactor(
+            a.x,
+            a.z,
+            fx,
+            fz,
+            map.signals,
+            elapsedTime
+          );
 
       // 2. Keep safe following headway from other AI vehicles directly ahead
       for (let j = 0; j < agents.length; j++) {
@@ -591,7 +674,8 @@ export function createAiTrafficSystem(
         if (f < speedFactor) speedFactor = f;
       }
 
-      a.targetSpeed = a.baseSpeed * speedFactor;
+      const cruiseSpeed = route.isTunnel ? Math.max(a.baseSpeed, 16.5) : a.baseSpeed;
+      a.targetSpeed = cruiseSpeed * speedFactor;
       const accelRate = a.targetSpeed < a.speed ? 14 : 6.5;
       a.braking = a.targetSpeed < a.speed - 1.2 || (a.speed < 1.0 && speedFactor === 0);
       a.speed += (a.targetSpeed - a.speed) * (1 - Math.exp(-accelRate * dt));

@@ -1,5 +1,5 @@
-import { closestPointOnSeg2D } from './geoHelpers';
-import { CityMapData, NormalizedRoad, Vec2Tuple } from './types';
+import { closestPointOnSeg2D, pointInRing2D } from './geoHelpers';
+import { CityMapData, NormalizedBuilding, NormalizedRoad, Vec2Tuple } from './types';
 
 export interface TunnelPortal {
   chainId: number;
@@ -15,9 +15,31 @@ export interface TunnelPortal {
   inZ: number;
   /** Three.js Y rotation aligning portal +Z outward toward open air */
   yaw: number;
-  /** Net inner clear half-width (>= roadHalfWidth + 1.2m) */
+  /** Net inner clear half-width (>= roadHalfWidth + 1.2m, consistent across connected chain junctions) */
   halfWidth: number;
   name: string;
+  /** Omit left (-1) or right (+1) pillar if it would intrude into a closely parallel adjacent bore */
+  omitLeftPillar?: boolean;
+  omitRightPillar?: boolean;
+}
+
+export interface TunnelConnectorSegment {
+  chainId: number;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  hwA: number;
+  hwB: number;
+  roadIdxA: number;
+  roadIdxB: number;
+}
+
+export interface TunnelJunctionCap {
+  chainId: number;
+  x: number;
+  z: number;
+  radius: number;
 }
 
 export interface TunnelChain {
@@ -25,18 +47,35 @@ export interface TunnelChain {
   roads: NormalizedRoad[];
   roadIndices: number[];
   portals: TunnelPortal[];
+  connectors: TunnelConnectorSegment[];
+  junctionCaps: TunnelJunctionCap[];
 }
 
 export interface TunnelNetwork {
   roads: NormalizedRoad[];
   chains: TunnelChain[];
   portals: TunnelPortal[];
+  connectors: TunnelConnectorSegment[];
+  junctionCaps: TunnelJunctionCap[];
+  /** Consistent smooth inner half-width per vertex for each tunnel road index in allRoads */
+  roadVertexHalfWidths: Map<number, number[]>;
+  /** Shared miter offset vector (unit*scale) at 2-way road-to-road joints keyed by `${roadIdx}:${end}` */
+  jointMiters: Map<string, { mx: number; mz: number }>;
 }
 
-export const TUNNEL_CONNECT_EPS = 6.0; // m: group connected tu===1 roads within 6m into continuous chains
+/** Merge continuous tu===1 tunnels ignoring road-name differences whenever endpoints are <= 16m */
+export const TUNNEL_CONNECT_EPS = 16.0;
 export const TUNNEL_INNER_CLEAR_PAD = 1.2; // m: added to each side of roadHalfWidth
 export const TUNNEL_INNER_HEIGHT = 7.8; // m: >= 7.2m clear height for buses & chase camera
 export const TUNNEL_WALL_THICK = 0.72; // m: structural concrete tunnel side wall thickness
+/** Interior turn-vertex & road-joint longitudinal wall overlap to eliminate 1-frame white vertical slits */
+export const TUNNEL_WALL_VERTEX_OVERLAP = 0.42;
+/** Raised base height floor (m) for buildings straddling a tunnel body ("tunnel-through-building") */
+export const TUNNEL_BUILDING_BASE_Y = 7.6;
+/** Ground-level vehicle height cutoff (m) below which elevated tunnel-overpass buildings disable collision */
+export const TUNNEL_BUILDING_COLLISION_CUTOFF_Y = 7.2;
+/** Outward open-air clearance corridor length (m) in front of every exposed tunnel portal */
+export const TUNNEL_PORTAL_CLEAR_LEN = 22.0;
 
 export interface TunnelWallSegment {
   chainId: number;
@@ -72,14 +111,163 @@ export interface TunnelWallSegment {
   maxZ: number;
 }
 
+export interface TunnelPortalPillarSegment {
+  portalRoadIdx: number;
+  side: -1 | 1;
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface TunnelPortalPillar {
+  portalRoadIdx: number;
+  portalEnd: 0 | 1;
+  side: -1 | 1;
+  cx: number;
+  cz: number;
+  corners: [Vec2Tuple, Vec2Tuple, Vec2Tuple, Vec2Tuple];
+  edges: TunnelPortalPillarSegment[];
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface BuildingTunnelClearanceStats {
+  elevatedCount: number;
+  portalRemovedCount: number;
+  totalAffected: number;
+  elevatedIndices: number[];
+  portalRemovedIndices: number[];
+}
+
 export function getTunnelInnerHalfWidth(road: Pick<NormalizedRoad, 'width'>): number {
   return Math.max(5.2, road.width * 0.5 + TUNNEL_INNER_CLEAR_PAD);
 }
 
 /**
- * Groups `isTunnel && !isBridge` roads whose endpoints are within `connectDist` (default 6m)
- * into continuous Tunnel Chains via union-find. Exposed portals are generated strictly at
- * unconnected chain openings so NO transverse wall ever blocks linked interior tunnel segments.
+ * Computes exact 2D squared distance between segment AB and segment CD (0 if intersecting).
+ */
+export function segmentToSegmentDistSq2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  cx: number,
+  cz: number,
+  dx: number,
+  dz: number
+): number {
+  const rx = bx - ax;
+  const rz = bz - az;
+  const sx = dx - cx;
+  const sz = dz - cz;
+  const denom = rx * sz - rz * sx;
+  if (Math.abs(denom) > 1e-9) {
+    const qpx = cx - ax;
+    const qpz = cz - az;
+    const t = (qpx * sz - qpz * sx) / denom;
+    const u = (qpx * rz - qpz * rx) / denom;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+      return 0;
+    }
+  }
+  const d1 = closestPointOnSeg2D(ax, az, cx, cz, dx, dz).distSq;
+  const d2 = closestPointOnSeg2D(bx, bz, cx, cz, dx, dz).distSq;
+  const d3 = closestPointOnSeg2D(cx, cz, ax, az, bx, bz).distSq;
+  const d4 = closestPointOnSeg2D(dx, dz, ax, az, bx, bz).distSq;
+  return Math.min(d1, d2, d3, d4);
+}
+
+function polygonSegmentDistSq2D(
+  poly: Vec2Tuple[],
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  if (pointInRing2D(ax, az, poly) || pointInRing2D(bx, bz, poly)) {
+    return 0;
+  }
+  let bestSq = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const [cx, cz] = poly[i];
+    const [dx, dz] = poly[(i + 1) % poly.length];
+    const dSq = segmentToSegmentDistSq2D(ax, az, bx, bz, cx, cz, dx, dz);
+    if (dSq === 0) return 0;
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return bestSq;
+}
+
+/**
+ * Determines whether two tunnel endpoints within `connectDist` (default 16m) represent a real
+ * sequential/branch connection (ignoring road name differences) rather than side-by-side
+ * parallel twin-bore external portals opening outward in the same direction.
+ */
+function shouldConnectTunnelEndpoints(
+  aPt: Vec2Tuple,
+  aOutX: number,
+  aOutZ: number,
+  bPt: Vec2Tuple,
+  bOutX: number,
+  bOutZ: number,
+  connectDist: number
+): { connect: boolean; dist: number } {
+  const dx = bPt[0] - aPt[0];
+  const dz = bPt[1] - aPt[1];
+  const distSq = dx * dx + dz * dz;
+  if (distSq > connectDist * connectDist) {
+    return { connect: false, dist: Math.sqrt(distSq) };
+  }
+  const dist = Math.sqrt(distSq);
+
+  // Directly touching or nearly touching endpoints (<= 2.5m): always connect
+  if (dist <= 2.5) {
+    return { connect: true, dist };
+  }
+
+  const ux = dx / dist;
+  const uz = dz / dist;
+  const outDot = aOutX * bOutX + aOutZ * bOutZ;
+  // Positive when B lies ahead of A's open end (leaving tunnel A toward B)
+  const aFacesB = ux * aOutX + uz * aOutZ;
+  // Positive when A lies ahead of B's open end (leaving tunnel B toward A)
+  const bFacesA = -ux * bOutX - uz * bOutZ;
+
+  // Reject parallel side-by-side twin portals pointing outward in the same direction
+  // (e.g. dual-bore highway tunnels separated laterally by 5m-14m with outDot > 0.72)
+  if (outDot > 0.72 && (aFacesB <= 0.25 || bFacesA <= 0.25)) {
+    return { connect: false, dist };
+  }
+
+  // Genuine head-to-tail continuation across a <= 16m gap (both openings face each other)
+  if (aFacesB > 0.2 && bFacesA > 0.2) {
+    return { connect: true, dist };
+  }
+
+  // Angled L-corner / Y-merge where one opening aims into the other non-parallel tunnel
+  if (
+    outDot < 0.55 &&
+    ((aFacesB > 0.4 && bFacesA > -0.2) || (bFacesA > 0.4 && aFacesB > -0.2))
+  ) {
+    return { connect: true, dist };
+  }
+
+  return { connect: false, dist };
+}
+
+/**
+ * Groups `isTunnel && !isBridge` roads whose endpoints connect within `connectDist` (default 16m,
+ * ignoring road name differences) OR meet via interior T-junctions on another tunnel's bore into
+ * continuous Tunnel Chains. Exposed portals are generated STRICTLY at genuine open-air external
+ * openings — NEVER between two linked underground segments (e.g. 临江门地下道 → 石灰市地下道 →
+ * 解放碑地下环道 → 凤凰门地下道).
  */
 export function buildTunnelChains(
   allRoads: NormalizedRoad[],
@@ -95,7 +283,15 @@ export function buildTunnelChains(
 
   const n = tunnelEntries.length;
   if (n === 0) {
-    return { roads: [], chains: [], portals: [] };
+    return {
+      roads: [],
+      chains: [],
+      portals: [],
+      connectors: [],
+      junctionCaps: [],
+      roadVertexHalfWidths: new Map(),
+      jointMiters: new Map(),
+    };
   }
 
   const parent = new Int32Array(n);
@@ -114,50 +310,328 @@ export function buildTunnelChains(
     if (ra !== rb) parent[rb] = ra;
   };
 
-  const epsSq = connectDist * connectDist;
-  const endpoints: Array<{
+  interface EndpointRec {
+    epIdx: number;
     entryIdx: number;
+    roadIdx: number;
     end: 0 | 1;
     pt: Vec2Tuple;
     innerPt: Vec2Tuple;
+    outX: number;
+    outZ: number;
     connected: boolean;
-  }> = [];
-
-  for (let i = 0; i < n; i++) {
-    const p = tunnelEntries[i].road.p;
-    endpoints.push({
-      entryIdx: i,
-      end: 0,
-      pt: p[0],
-      innerPt: p[1],
-      connected: false,
-    });
-    endpoints.push({
-      entryIdx: i,
-      end: 1,
-      pt: p[p.length - 1],
-      innerPt: p[p.length - 2],
-      connected: false,
-    });
+    neighbors: number[]; // connected endpoint indices
   }
 
-  // Link endpoints within connectDist to form continuous chains and mark interior junctions
+  const endpoints: EndpointRec[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const entry = tunnelEntries[i];
+    const p = entry.road.p;
+    for (const end of [0, 1] as const) {
+      const pt = end === 0 ? p[0] : p[p.length - 1];
+      const innerPt = end === 0 ? p[1] : p[p.length - 2];
+      const dx = pt[0] - innerPt[0];
+      const dz = pt[1] - innerPt[1];
+      const len = Math.hypot(dx, dz) || 1;
+      endpoints.push({
+        epIdx: endpoints.length,
+        entryIdx: i,
+        roadIdx: entry.roadIdx,
+        end,
+        pt,
+        innerPt,
+        outX: dx / len,
+        outZ: dz / len,
+        connected: false,
+        neighbors: [],
+      });
+    }
+  }
+
+  const pendingConnectors: Array<{
+    entryA: number;
+    entryB: number;
+    roadIdxA: number;
+    roadIdxB: number;
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+  }> = [];
+
+  const junctionGroups: Array<{
+    entryIndices: number[];
+    endpoints: EndpointRec[];
+    x: number;
+    z: number;
+    isTJunction: boolean;
+  }> = [];
+
+  // 1. Endpoint-to-endpoint connections within connectDist (<= 16m, ignoring road name differences)
   for (let i = 0; i < endpoints.length; i++) {
     const a = endpoints[i];
     for (let j = i + 1; j < endpoints.length; j++) {
       const b = endpoints[j];
       if (a.entryIdx === b.entryIdx) continue;
-      const dx = a.pt[0] - b.pt[0];
-      const dz = a.pt[1] - b.pt[1];
-      if (dx * dx + dz * dz < epsSq) {
+      const check = shouldConnectTunnelEndpoints(
+        a.pt,
+        a.outX,
+        a.outZ,
+        b.pt,
+        b.outX,
+        b.outZ,
+        connectDist
+      );
+      if (check.connect) {
         a.connected = true;
         b.connected = true;
+        a.neighbors.push(b.epIdx);
+        b.neighbors.push(a.epIdx);
         union(a.entryIdx, b.entryIdx);
+        if (check.dist > 0.25) {
+          pendingConnectors.push({
+            entryA: a.entryIdx,
+            entryB: b.entryIdx,
+            roadIdxA: a.roadIdx,
+            roadIdxB: b.roadIdx,
+            ax: a.pt[0],
+            az: a.pt[1],
+            bx: b.pt[0],
+            bz: b.pt[1],
+          });
+        }
       }
     }
   }
 
-  // Collect grouped chains in deterministic order
+  // 2. Interior T-junctions: endpoint of tunnel A terminating directly on the interior bore of tunnel B
+  // (e.g. 凤凰门地下道 R426:e0, 储奇门地下道 R169:e1, 太平门地下道 R167:e0 -> 解放碑地下环道 R170)
+  for (const ep of endpoints) {
+    if (ep.connected) continue;
+    let bestTarget: {
+      entryIdx: number;
+      roadIdx: number;
+      cx: number;
+      cz: number;
+      dist: number;
+    } | null = null;
+
+    for (let bEntry = 0; bEntry < n; bEntry++) {
+      if (bEntry === ep.entryIdx) continue;
+      const rb = tunnelEntries[bEntry].road;
+      const bHw = getTunnelInnerHalfWidth(rb);
+      const tThresh = Math.max(4.0, bHw * 0.85);
+
+      // Avoid fusing parallel twin-bore portals sitting beside another bore's external portal
+      const bEnd0 = endpoints[bEntry * 2];
+      const bEnd1 = endpoints[bEntry * 2 + 1];
+      const dToEnd0 = Math.hypot(ep.pt[0] - bEnd0.pt[0], ep.pt[1] - bEnd0.pt[1]);
+      const dToEnd1 = Math.hypot(ep.pt[0] - bEnd1.pt[0], ep.pt[1] - bEnd1.pt[1]);
+      if (
+        (dToEnd0 <= bHw + 3.0 &&
+          dToEnd0 > 2.5 &&
+          ep.outX * bEnd0.outX + ep.outZ * bEnd0.outZ > 0.72) ||
+        (dToEnd1 <= bHw + 3.0 &&
+          dToEnd1 > 2.5 &&
+          ep.outX * bEnd1.outX + ep.outZ * bEnd1.outZ > 0.72)
+      ) {
+        continue;
+      }
+
+      for (let k = 0; k < rb.p.length - 1; k++) {
+        const [ax, az] = rb.p[k];
+        const [bx, bz] = rb.p[k + 1];
+        if (
+          ep.pt[0] < Math.min(ax, bx) - tThresh ||
+          ep.pt[0] > Math.max(ax, bx) + tThresh ||
+          ep.pt[1] < Math.min(az, bz) - tThresh ||
+          ep.pt[1] > Math.max(az, bz) + tThresh
+        ) {
+          continue;
+        }
+        const cp = closestPointOnSeg2D(ep.pt[0], ep.pt[1], ax, az, bx, bz);
+        const dist = Math.sqrt(cp.distSq);
+        if (dist <= tThresh && (!bestTarget || dist < bestTarget.dist)) {
+          bestTarget = {
+            entryIdx: bEntry,
+            roadIdx: tunnelEntries[bEntry].roadIdx,
+            cx: cp.x,
+            cz: cp.z,
+            dist,
+          };
+        }
+      }
+    }
+
+    if (bestTarget) {
+      ep.connected = true;
+      union(ep.entryIdx, bestTarget.entryIdx);
+      junctionGroups.push({
+        entryIndices: [ep.entryIdx, bestTarget.entryIdx],
+        endpoints: [ep],
+        x: (ep.pt[0] + bestTarget.cx) * 0.5,
+        z: (ep.pt[1] + bestTarget.cz) * 0.5,
+        isTJunction: true,
+      });
+      if (bestTarget.dist > 0.35) {
+        pendingConnectors.push({
+          entryA: ep.entryIdx,
+          entryB: bestTarget.entryIdx,
+          roadIdxA: ep.roadIdx,
+          roadIdxB: bestTarget.roadIdx,
+          ax: ep.pt[0],
+          az: ep.pt[1],
+          bx: bestTarget.cx,
+          bz: bestTarget.cz,
+        });
+      }
+    }
+  }
+
+  // 3. Collect endpoint-to-endpoint connected components (junction clusters)
+  const epVisited = new Uint8Array(endpoints.length);
+  for (let i = 0; i < endpoints.length; i++) {
+    if (epVisited[i] || endpoints[i].neighbors.length === 0) continue;
+    const queue = [i];
+    epVisited[i] = 1;
+    const groupEps: EndpointRec[] = [];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const rec = endpoints[cur];
+      groupEps.push(rec);
+      for (const nb of rec.neighbors) {
+        if (!epVisited[nb]) {
+          epVisited[nb] = 1;
+          queue.push(nb);
+        }
+      }
+    }
+    let sx = 0;
+    let sz = 0;
+    for (const e of groupEps) {
+      sx += e.pt[0];
+      sz += e.pt[1];
+    }
+    junctionGroups.push({
+      entryIndices: Array.from(new Set(groupEps.map((e) => e.entryIdx))),
+      endpoints: groupEps,
+      x: sx / groupEps.length,
+      z: sz / groupEps.length,
+      isTJunction: false,
+    });
+  }
+
+  // 4. Compute consistent per-vertex inner half-widths so NO connected tunnel joint ever has
+  // a sudden inward choke step (e.g. 临江门 5.70 -> 石灰市 R441 6.60 -> R440 5.20 smoothly blends!)
+  const roadVertexHalfWidths = new Map<number, number[]>();
+  const roadBaseHw = new Map<number, number>();
+  for (const { road, roadIdx } of tunnelEntries) {
+    const baseHw = getTunnelInnerHalfWidth(road);
+    roadBaseHw.set(roadIdx, baseHw);
+    roadVertexHalfWidths.set(
+      roadIdx,
+      new Array<number>(road.p.length).fill(baseHw)
+    );
+  }
+
+  // First assign every junction's unified half-width to its meeting endpoints
+  const endpointTargetHw = new Map<string, number>();
+  for (const jg of junctionGroups) {
+    let jHw = 5.2;
+    for (const eIdx of jg.entryIndices) {
+      const hw = getTunnelInnerHalfWidth(tunnelEntries[eIdx].road);
+      if (hw > jHw) jHw = hw;
+    }
+    for (const ep of jg.endpoints) {
+      const key = `${ep.roadIdx}:${ep.end}`;
+      const prev = endpointTargetHw.get(key) ?? 0;
+      if (jHw > prev) endpointTargetHw.set(key, jHw);
+    }
+  }
+
+  const WIDTH_BLEND_DIST = 36.0;
+  for (const { road, roadIdx } of tunnelEntries) {
+    const baseHw = roadBaseHw.get(roadIdx)!;
+    const vhw = roadVertexHalfWidths.get(roadIdx)!;
+    const startHw = Math.max(baseHw, endpointTargetHw.get(`${roadIdx}:0`) ?? baseHw);
+    const endHw = Math.max(baseHw, endpointTargetHw.get(`${roadIdx}:1`) ?? baseHw);
+
+    // Compute cumulative arc length
+    const arc = new Float64Array(road.p.length);
+    for (let i = 1; i < road.p.length; i++) {
+      arc[i] =
+        arc[i - 1] +
+        Math.hypot(road.p[i][0] - road.p[i - 1][0], road.p[i][1] - road.p[i - 1][1]);
+    }
+    const totalLen = arc[road.p.length - 1];
+
+    if (totalLen <= 45 && Math.abs(startHw - endHw) < 0.05 && startHw > baseHw) {
+      // Short interior bridge road between two wide segments stays uniformly wide (zero pinch)
+      for (let i = 0; i < vhw.length; i++) vhw[i] = startHw;
+    } else {
+      vhw[0] = startHw;
+      vhw[vhw.length - 1] = endHw;
+      for (let i = 1; i < vhw.length - 1; i++) {
+        let hw = baseHw;
+        if (startHw > baseHw && arc[i] < WIDTH_BLEND_DIST) {
+          const t = 1 - arc[i] / WIDTH_BLEND_DIST;
+          const s = t * t * (3 - 2 * t);
+          hw = Math.max(hw, baseHw + (startHw - baseHw) * s);
+        }
+        const rem = totalLen - arc[i];
+        if (endHw > baseHw && rem < WIDTH_BLEND_DIST) {
+          const t = 1 - rem / WIDTH_BLEND_DIST;
+          const s = t * t * (3 - 2 * t);
+          hw = Math.max(hw, baseHw + (endHw - baseHw) * s);
+        }
+        vhw[i] = hw;
+      }
+    }
+  }
+
+  // 5. Compute exact shared miters for every clean 2-way road-to-road continuation joint
+  const jointMiters = new Map<string, { mx: number; mz: number }>();
+  for (const jg of junctionGroups) {
+    if (jg.isTJunction || jg.endpoints.length !== 2) continue;
+    const [epA, epB] = jg.endpoints;
+    if (Math.hypot(epA.pt[0] - epB.pt[0], epA.pt[1] - epB.pt[1]) > 2.5) continue;
+    // Direction vectors leaving the junction are (-outX, -outZ); straight continuation has outDot ~ -1
+    const outDot = epA.outX * epB.outX + epA.outZ * epB.outZ;
+    if (outDot > -0.78) continue; // Sharp bend (> ~38 deg) handled as branch junction
+
+    // Tangent along road A at epA in A's own polyline order (p[i] -> p[i+1])
+    const dirAx = epA.end === 1 ? epA.outX : -epA.outX;
+    const dirAz = epA.end === 1 ? epA.outZ : -epA.outZ;
+    // Tangent along road B aligned to flow in the same direction as A
+    const rawDirBx = epB.end === 0 ? -epB.outX : epB.outX;
+    const rawDirBz = epB.end === 0 ? -epB.outZ : epB.outZ;
+    const sameFlow = dirAx * rawDirBx + dirAz * rawDirBz >= 0;
+    const flowBx = sameFlow ? rawDirBx : -rawDirBx;
+    const flowBz = sameFlow ? rawDirBz : -rawDirBz;
+
+    const pAx = -dirAz;
+    const pAz = dirAx;
+    const pBx = -flowBz;
+    const pBz = flowBx;
+    const sumX = pAx + pBx;
+    const sumZ = pAz + pBz;
+    const sLen = Math.hypot(sumX, sumZ);
+    if (sLen > 1e-4) {
+      const uxM = sumX / sLen;
+      const uzM = sumZ / sLen;
+      const cosHalf = Math.max(0.74, uxM * pAx + uzM * pAz);
+      const scale = Math.min(1.35, 1 / cosHalf);
+      const mx = uxM * scale;
+      const mz = uzM * scale;
+      jointMiters.set(`${epA.roadIdx}:${epA.end}`, { mx, mz });
+      // For B: if sameFlow, B's side=+1 matches A's side=+1; otherwise flip sign
+      const bSign = sameFlow ? 1 : -1;
+      jointMiters.set(`${epB.roadIdx}:${epB.end}`, { mx: mx * bSign, mz: mz * bSign });
+    }
+  }
+
+  // 6. Collect grouped chains in deterministic order
   const chainMap = new Map<number, TunnelChain>();
   const chains: TunnelChain[] = [];
   for (let i = 0; i < n; i++) {
@@ -169,6 +643,8 @@ export function buildTunnelChains(
         roads: [],
         roadIndices: [],
         portals: [],
+        connectors: [],
+        junctionCaps: [],
       };
       chainMap.set(root, chain);
       chains.push(chain);
@@ -177,22 +653,98 @@ export function buildTunnelChains(
     chain.roadIndices.push(tunnelEntries[i].roadIdx);
   }
 
-  // Generate exposed portals strictly at unconnected chain openings
+  // Attach gap connectors to their owning chain
+  const connectors: TunnelConnectorSegment[] = [];
+  for (const pc of pendingConnectors) {
+    const root = find(pc.entryA);
+    const chain = chainMap.get(root)!;
+    const hwArrA = roadVertexHalfWidths.get(pc.roadIdxA)!;
+    const hwArrB = roadVertexHalfWidths.get(pc.roadIdxB)!;
+    const rA = allRoads[pc.roadIdxA];
+    const rB = allRoads[pc.roadIdxB];
+    const dA0 = Math.hypot(pc.ax - rA.p[0][0], pc.az - rA.p[0][1]);
+    const dA1 = Math.hypot(pc.ax - rA.p[rA.p.length - 1][0], pc.az - rA.p[rA.p.length - 1][1]);
+    const hwA = dA0 <= dA1 ? hwArrA[0] : hwArrA[hwArrA.length - 1];
+    const dB0 = Math.hypot(pc.bx - rB.p[0][0], pc.bz - rB.p[0][1]);
+    const dB1 = Math.hypot(pc.bx - rB.p[rB.p.length - 1][0], pc.bz - rB.p[rB.p.length - 1][1]);
+    const hwB = dB0 <= dB1 ? hwArrB[0] : hwArrB[hwArrB.length - 1];
+    const conn: TunnelConnectorSegment = {
+      chainId: chain.id,
+      ax: pc.ax,
+      az: pc.az,
+      bx: pc.bx,
+      bz: pc.bz,
+      hwA,
+      hwB,
+      roadIdxA: pc.roadIdxA,
+      roadIdxB: pc.roadIdxB,
+    };
+    chain.connectors.push(conn);
+    connectors.push(conn);
+  }
+
+  // Attach ceiling junction caps at multi-road underground forks & T-junctions
+  const junctionCaps: TunnelJunctionCap[] = [];
+  for (const jg of junctionGroups) {
+    const distinctCount = new Set(jg.entryIndices).size;
+    let needsCap = jg.isTJunction || distinctCount >= 3;
+    if (!needsCap && jg.endpoints.length === 2) {
+      const [epA, epB] = jg.endpoints;
+      const outDot = epA.outX * epB.outX + epA.outZ * epB.outZ;
+      if (outDot > -0.78) needsCap = true;
+    }
+    if (!needsCap) continue;
+
+    const root = find(jg.entryIndices[0]);
+    const chain = chainMap.get(root)!;
+    let maxHw = 5.2;
+    for (const eIdx of jg.entryIndices) {
+      const rIdx = tunnelEntries[eIdx].roadIdx;
+      const hwArr = roadVertexHalfWidths.get(rIdx)!;
+      for (const h of hwArr) if (h > maxHw) maxHw = h;
+    }
+    const cap: TunnelJunctionCap = {
+      chainId: chain.id,
+      x: jg.x,
+      z: jg.z,
+      radius: maxHw + TUNNEL_WALL_THICK + 0.5,
+    };
+    chain.junctionCaps.push(cap);
+    junctionCaps.push(cap);
+  }
+
+  // 7. Generate exposed portals STRICTLY at unconnected genuine open-air chain openings
   const portals: TunnelPortal[] = [];
   for (const ep of endpoints) {
     if (ep.connected) continue;
     const entry = tunnelEntries[ep.entryIdx];
     const root = find(ep.entryIdx);
     const chain = chainMap.get(root)!;
+    const yaw = Math.atan2(ep.outX, ep.outZ);
+    const vhw = roadVertexHalfWidths.get(entry.roadIdx)!;
+    const halfWidth = ep.end === 0 ? vhw[0] : vhw[vhw.length - 1];
 
-    const ddx = ep.pt[0] - ep.innerPt[0];
-    const ddz = ep.pt[1] - ep.innerPt[1];
-    const dlen = Math.hypot(ddx, ddz) || 1;
-    const outX = ddx / dlen;
-    const outZ = ddz / dlen;
-    const inX = -outX;
-    const inZ = -outZ;
-    const yaw = Math.atan2(outX, outZ);
+    // Check whether either portal pillar would fall inside an adjacent closely-parallel bore
+    const pillarOffset = halfWidth + 0.58;
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const checkPillarIntrudesOtherBore = (side: -1 | 1): boolean => {
+      const px = ep.pt[0] + rightX * pillarOffset * side;
+      const pz = ep.pt[1] + rightZ * pillarOffset * side;
+      for (const other of tunnelEntries) {
+        if (other.roadIdx === entry.roadIdx) continue;
+        const oHw = getTunnelInnerHalfWidth(other.road);
+        const limSq = (oHw - 0.1) * (oHw - 0.1);
+        for (let k = 0; k < other.road.p.length - 1; k++) {
+          const [ax, az] = other.road.p[k];
+          const [bx, bz] = other.road.p[k + 1];
+          if (closestPointOnSeg2D(px, pz, ax, az, bx, bz).distSq < limSq) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
 
     const portal: TunnelPortal = {
       chainId: chain.id,
@@ -200,13 +752,15 @@ export function buildTunnelChains(
       end: ep.end,
       x: ep.pt[0],
       z: ep.pt[1],
-      outX,
-      outZ,
-      inX,
-      inZ,
+      outX: ep.outX,
+      outZ: ep.outZ,
+      inX: -ep.outX,
+      inZ: -ep.outZ,
       yaw,
-      halfWidth: getTunnelInnerHalfWidth(entry.road),
+      halfWidth,
       name: entry.road.n || '隧道',
+      omitLeftPillar: checkPillarIntrudesOtherBore(-1),
+      omitRightPillar: checkPillarIntrudesOtherBore(1),
     };
     chain.portals.push(portal);
     portals.push(portal);
@@ -216,6 +770,10 @@ export function buildTunnelChains(
     roads: tunnelEntries.map((e) => e.road),
     chains,
     portals,
+    connectors,
+    junctionCaps,
+    roadVertexHalfWidths,
+    jointMiters,
   };
 }
 
@@ -227,9 +785,8 @@ interface TunnelBranchLink {
 
 /**
  * Detects genuine underground Y-forks (3+ tunnels meeting at a node or sharp >35 deg
- * bend junction), interior T-junctions (one tunnel endpoint terminating inside another
- * tunnel's bore), and non-parallel crossings so internal dividing curtains are opened
- * strictly at real underground branches while EVERY outer tunnel wall stays 100% sealed.
+ * bend junction) and interior T-junctions so internal dividing curtains are cleanly trimmed
+ * flush to the branch bore while EVERY outer tunnel wall stays 100% sealed.
  */
 function collectTunnelBranchLinks(
   allRoads: NormalizedRoad[],
@@ -257,7 +814,7 @@ function collectTunnelBranchLinks(
     roadIdx: number;
     x: number;
     z: number;
-    /** Unit direction pointing AWAY from this endpoint along the road */
+    /** Unit direction pointing AWAY from this endpoint along the road (inward) */
     dirX: number;
     dirZ: number;
   }
@@ -280,9 +837,8 @@ function collectTunnelBranchLinks(
     endNodes.push({ roadIdx: rIdx, x: pN[0], z: pN[1], dirX: d1x / l1, dirZ: d1z / l1 });
   }
 
-  // 1. Cluster endpoints within connectDist: any cluster with >= 3 distinct tunnel roads (Y-fork)
-  // or 2 roads meeting at a sharp angle (> 35 deg from straight continuation) is a real branch
-  const epsSq = connectDist * connectDist;
+  // 1. Cluster genuinely connected endpoints: >= 3 distinct tunnel roads (Y-fork)
+  // or 2 roads meeting at a sharp angle (> 35 deg from straight continuation)
   const visited = new Uint8Array(endNodes.length);
   for (let i = 0; i < endNodes.length; i++) {
     if (visited[i]) continue;
@@ -291,9 +847,16 @@ function collectTunnelBranchLinks(
     for (let j = i + 1; j < endNodes.length; j++) {
       if (visited[j]) continue;
       for (const c of cluster) {
-        const dx = endNodes[j].x - c.x;
-        const dz = endNodes[j].z - c.z;
-        if (dx * dx + dz * dz <= epsSq) {
+        const check = shouldConnectTunnelEndpoints(
+          [c.x, c.z],
+          -c.dirX,
+          -c.dirZ,
+          [endNodes[j].x, endNodes[j].z],
+          -endNodes[j].dirX,
+          -endNodes[j].dirZ,
+          connectDist
+        );
+        if (check.connect) {
           cluster.push(endNodes[j]);
           visited[j] = 1;
           break;
@@ -314,7 +877,6 @@ function collectTunnelBranchLinks(
 
     let isBranch = distinctRoads.size >= 3;
     if (!isBranch && cluster.length === 2) {
-      // Collinear continuation has opposite dir vectors -> dot ~ -1; sharp angle (> 35 deg) -> dot > -0.82
       const dot = cluster[0].dirX * cluster[1].dirX + cluster[0].dirZ * cluster[1].dirZ;
       if (dot > -0.82) isBranch = true;
     }
@@ -335,15 +897,14 @@ function collectTunnelBranchLinks(
     for (const bIdx of tunnelRoadIndices) {
       if (bIdx === en.roadIdx) continue;
       const rb = allRoads[bIdx];
-      // Skip if en already meets rb at rb's endpoints (handled above)
       const dStart = Math.hypot(en.x - rb.p[0][0], en.z - rb.p[0][1]);
       const dEnd = Math.hypot(
         en.x - rb.p[rb.p.length - 1][0],
         en.z - rb.p[rb.p.length - 1][1]
       );
-      if (dStart <= connectDist || dEnd <= connectDist) continue;
+      if (dStart <= 2.5 || dEnd <= 2.5) continue;
 
-      const tLim = getTunnelInnerHalfWidth(rb) + 2.2;
+      const tLim = Math.max(4.0, getTunnelInnerHalfWidth(rb) * 0.85);
       const tLimSq = tLim * tLim;
       for (let i = 0; i < rb.p.length - 1; i++) {
         const [ax, az] = rb.p[i];
@@ -372,22 +933,28 @@ function isPointInsideRoadBore(
   px: number,
   pz: number,
   road: NormalizedRoad,
-  inset = 0.35
+  vhw: number[] | undefined,
+  inset = 0.04
 ): boolean {
-  const lim = Math.max(1.0, getTunnelInnerHalfWidth(road) - inset);
-  const limSq = lim * lim;
+  const fallbackHw = getTunnelInnerHalfWidth(road);
   for (let i = 0; i < road.p.length - 1; i++) {
     const [ax, az] = road.p[i];
     const [bx, bz] = road.p[i + 1];
+    const hwA = vhw ? vhw[i] : fallbackHw;
+    const hwB = vhw ? vhw[i + 1] : fallbackHw;
+    const maxLim = Math.max(1.0, Math.max(hwA, hwB) - inset);
     if (
-      px < Math.min(ax, bx) - lim ||
-      px > Math.max(ax, bx) + lim ||
-      pz < Math.min(az, bz) - lim ||
-      pz > Math.max(az, bz) + lim
+      px < Math.min(ax, bx) - maxLim ||
+      px > Math.max(ax, bx) + maxLim ||
+      pz < Math.min(az, bz) - maxLim ||
+      pz > Math.max(az, bz) + maxLim
     ) {
       continue;
     }
-    if (closestPointOnSeg2D(px, pz, ax, az, bx, bz).distSq < limSq) {
+    const cp = closestPointOnSeg2D(px, pz, ax, az, bx, bz);
+    const localHw = hwA + (hwB - hwA) * cp.t;
+    const lim = Math.max(1.0, localHw - inset);
+    if (cp.distSq < lim * lim) {
       return true;
     }
   }
@@ -399,10 +966,15 @@ function isPointInsideRoadBore(
  * Consumed identically by:
  * 1. 3D tunnel wall rendering (`chongqingV2.ts`)
  * 2. Physical car/scooter tunnel wall collision (`carPhysics.ts`)
- * 3. Chase camera anti-wall-clip line-of-sight checks (`geoHelpers.ts` / `GameCanvas.tsx`)
+ * 3. 3-point chase camera anti-occlusion checks (`geoHelpers.ts` / `GameCanvas.tsx`)
  *
- * Open chain portals never receive transverse blocking walls, while EVERY longitudinal
- * side wall is 100% sealed (with mitered corners and interior road-joint overlap).
+ * Features:
+ * - Consistent smooth per-vertex inner wall widths across every connected tunnel chain
+ * - Exact shared miters across 2-way road-to-road joints + 0.42m longitudinal overlap at every
+ *   interior turn vertex so zero 1-frame white vertical seam can ever appear
+ * - Sub-centimeter binary-searched flush trimming at Y-forks/T-junctions with zero gaps and
+ *   zero protruding wall stubs
+ * - Seamless wall segments across <= 16m gap connectors
  */
 export function collectTunnelWallSegments(
   allRoads: NormalizedRoad[],
@@ -422,7 +994,7 @@ export function collectTunnelWallSegments(
     for (const rIdx of chain.roadIndices) allTunnelRoadIndices.push(rIdx);
   }
   const branchLinks = collectTunnelBranchLinks(allRoads, allTunnelRoadIndices, connectDist);
-  const BRANCH_CHECK_RADIUS_SQ = 24 * 24;
+  const BRANCH_CHECK_RADIUS_SQ = 26 * 26;
 
   const isInsideConnectedBranch = (
     px: number,
@@ -435,7 +1007,15 @@ export function collectTunnelWallSegments(
       const dx = px - link.jx;
       const dz = pz - link.jz;
       if (dx * dx + dz * dz > BRANCH_CHECK_RADIUS_SQ) continue;
-      if (isPointInsideRoadBore(px, pz, allRoads[link.otherRoadIdx], 0.35)) {
+      if (
+        isPointInsideRoadBore(
+          px,
+          pz,
+          allRoads[link.otherRoadIdx],
+          net.roadVertexHalfWidths.get(link.otherRoadIdx),
+          0.02
+        )
+      ) {
         return true;
       }
     }
@@ -444,19 +1024,73 @@ export function collectTunnelWallSegments(
 
   const segments: TunnelWallSegment[] = [];
 
+  const pushWallPiece = (
+    chainId: number,
+    roadIdx: number,
+    side: -1 | 1,
+    sax: number,
+    saz: number,
+    sbx: number,
+    sbz: number,
+    soAx: number,
+    soAz: number,
+    soBx: number,
+    soBz: number,
+    srAx: number,
+    srAz: number,
+    srBx: number,
+    srBz: number,
+    innerHw: number
+  ) => {
+    const wdx = sbx - sax;
+    const wdz = sbz - saz;
+    const subLen = Math.hypot(wdx, wdz);
+    if (subLen < 0.15) return;
+    const wUx = wdx / subLen;
+    const wUz = wdz / subLen;
+    const inNx = wUz * side;
+    const inNz = -wUx * side;
+    segments.push({
+      chainId,
+      roadIdx,
+      side,
+      ax: sax,
+      az: saz,
+      bx: sbx,
+      bz: sbz,
+      roadAx: srAx,
+      roadAz: srAz,
+      roadBx: srBx,
+      roadBz: srBz,
+      outerAx: soAx,
+      outerAz: soAz,
+      outerBx: soBx,
+      outerBz: soBz,
+      innerHalfWidth: innerHw,
+      ux: wUx,
+      uz: wUz,
+      inNx,
+      inNz,
+      length: subLen,
+      minX: Math.min(sax, sbx),
+      maxX: Math.max(sax, sbx),
+      minZ: Math.min(saz, sbz),
+      maxZ: Math.max(saz, sbz),
+    });
+  };
+
   for (const chain of net.chains) {
     for (let rLocal = 0; rLocal < chain.roads.length; rLocal++) {
       const tr = chain.roads[rLocal];
       const roadIdx = chain.roadIndices[rLocal];
-      const hw = getTunnelInnerHalfWidth(tr);
-      const outerHw = hw + TUNNEL_WALL_THICK;
+      const vhw = net.roadVertexHalfWidths.get(roadIdx)!;
       const vCount = tr.p.length;
       const roadBranchLinks = branchLinks.get(roadIdx);
 
       const startIsExposed = exposedPortalKeys.has(`${roadIdx}:0`);
       const endIsExposed = exposedPortalKeys.has(`${roadIdx}:1`);
 
-      // Compute mitered vertex perpendiculars so curved tunnel bends have zero corner gaps
+      // Compute mitered vertex perpendiculars (including shared 2-way road-to-road miters!)
       const segDirs: Array<[number, number]> = [];
       for (let i = 0; i < vCount - 1; i++) {
         const dx = tr.p[i + 1][0] - tr.p[i][0];
@@ -465,10 +1099,24 @@ export function collectTunnelWallSegments(
         segDirs.push(len >= 0.25 ? [dx / len, dz / len] : [0, 0]);
       }
 
-      const miterUnitX = new Float64Array(vCount);
-      const miterUnitZ = new Float64Array(vCount);
-      const miterScale = new Float64Array(vCount);
+      const miterX = new Float64Array(vCount);
+      const miterZ = new Float64Array(vCount);
       for (let v = 0; v < vCount; v++) {
+        if (v === 0) {
+          const jm = net.jointMiters.get(`${roadIdx}:0`);
+          if (jm) {
+            miterX[v] = jm.mx;
+            miterZ[v] = jm.mz;
+            continue;
+          }
+        } else if (v === vCount - 1) {
+          const jm = net.jointMiters.get(`${roadIdx}:1`);
+          if (jm) {
+            miterX[v] = jm.mx;
+            miterZ[v] = jm.mz;
+            continue;
+          }
+        }
         const prevDir = v > 0 ? segDirs[v - 1] : null;
         const nextDir = v < vCount - 1 ? segDirs[v] : null;
         const hasPrev = prevDir !== null && (prevDir[0] !== 0 || prevDir[1] !== 0);
@@ -485,22 +1133,19 @@ export function collectTunnelWallSegments(
             const uxM = mx / mLen;
             const uzM = mz / mLen;
             const cosHalf = Math.max(0.74, uxM * p1x + uzM * p1z);
-            miterUnitX[v] = uxM;
-            miterUnitZ[v] = uzM;
-            miterScale[v] = Math.min(1.35, 1 / cosHalf);
+            const sc = Math.min(1.35, 1 / cosHalf);
+            miterX[v] = uxM * sc;
+            miterZ[v] = uzM * sc;
           } else {
-            miterUnitX[v] = p1x;
-            miterUnitZ[v] = p1z;
-            miterScale[v] = 1;
+            miterX[v] = p1x;
+            miterZ[v] = p1z;
           }
         } else if (hasNext) {
-          miterUnitX[v] = -nextDir![1];
-          miterUnitZ[v] = nextDir![0];
-          miterScale[v] = 1;
+          miterX[v] = -nextDir![1];
+          miterZ[v] = nextDir![0];
         } else if (hasPrev) {
-          miterUnitX[v] = -prevDir![1];
-          miterUnitZ[v] = prevDir![0];
-          miterScale[v] = 1;
+          miterX[v] = -prevDir![1];
+          miterZ[v] = prevDir![0];
         }
       }
 
@@ -510,49 +1155,52 @@ export function collectTunnelWallSegments(
         const dxRaw = rawBx - rawAx;
         const dzRaw = rawBz - rawAz;
         const rawLen = Math.hypot(dxRaw, dzRaw);
-        if (rawLen < 1.2) continue;
-        const rUx = dxRaw / rawLen;
-        const rUz = dzRaw / rawLen;
+        if (rawLen < 0.25) continue;
 
-        // Overlap interior road-to-road joints by 0.55m for airtight sealing; never extend past exposed portals
-        const extStart = i === 0 && !startIsExposed ? 0.55 : 0;
-        const extEnd = i === vCount - 2 && !endIsExposed ? 0.55 : 0;
-        const cAx = rawAx - rUx * extStart;
-        const cAz = rawAz - rUz * extStart;
-        const cBx = rawBx + rUx * extEnd;
-        const cBz = rawBz + rUz * extEnd;
+        const hwA = vhw[i];
+        const hwB = vhw[i + 1];
+        const outerHwA = hwA + TUNNEL_WALL_THICK;
+        const outerHwB = hwB + TUNNEL_WALL_THICK;
+        const avgHw = (hwA + hwB) * 0.5;
 
-        const maX = miterUnitX[i] * miterScale[i];
-        const maZ = miterUnitZ[i] * miterScale[i];
-        const mbX = miterUnitX[i + 1] * miterScale[i + 1];
-        const mbZ = miterUnitZ[i + 1] * miterScale[i + 1];
+        const maX = miterX[i];
+        const maZ = miterZ[i];
+        const mbX = miterX[i + 1];
+        const mbZ = miterZ[i + 1];
+
+        const canOverlapStart = i > 0 || !startIsExposed;
+        const canOverlapEnd = i < vCount - 2 || !endIsExposed;
 
         for (const side of [-1, 1] as const) {
-          const wAx = cAx + maX * hw * side;
-          const wAz = cAz + maZ * hw * side;
-          const wBx = cBx + mbX * hw * side;
-          const wBz = cBz + mbZ * hw * side;
+          const baseWAx = rawAx + maX * hwA * side;
+          const baseWAz = rawAz + maZ * hwA * side;
+          const baseWBx = rawBx + mbX * hwB * side;
+          const baseWBz = rawBz + mbZ * hwB * side;
 
-          const oAx = cAx + maX * outerHw * side;
-          const oAz = cAz + maZ * outerHw * side;
-          const oBx = cBx + mbX * outerHw * side;
-          const oBz = cBz + mbZ * outerHw * side;
+          const baseOAx = rawAx + maX * outerHwA * side;
+          const baseOAz = rawAz + maZ * outerHwA * side;
+          const baseOBx = rawBx + mbX * outerHwB * side;
+          const baseOBz = rawBz + mbZ * outerHwB * side;
 
-          const wdx = wBx - wAx;
-          const wdz = wBz - wAz;
-          const wLen = Math.hypot(wdx, wdz);
-          if (wLen < 0.25) continue;
-          const wUx = wdx / wLen;
-          const wUz = wdz / wLen;
-          // Unit normal pointing INWARD back toward owning tunnel centerline
-          const inNx = wUz * side;
-          const inNz = -wUx * side;
+          const wdxBase = baseWBx - baseWAx;
+          const wdzBase = baseWBz - baseWAz;
+          const wLenBase = Math.hypot(wdxBase, wdzBase);
+          if (wLenBase < 0.2) continue;
+          const wUx = wdxBase / wLenBase;
+          const wUz = wdzBase / wLenBase;
 
-          // Only subdivide segments near a genuine branching Y-fork or T-junction
+          // Check whether this wall lies near a genuine underground Y-fork or T-junction
           let nearBranch = false;
           if (roadBranchLinks) {
             for (const link of roadBranchLinks) {
-              const cp = closestPointOnSeg2D(link.jx, link.jz, wAx, wAz, wBx, wBz);
+              const cp = closestPointOnSeg2D(
+                link.jx,
+                link.jz,
+                baseWAx,
+                baseWAz,
+                baseWBx,
+                baseWBz
+              );
               if (cp.distSq <= BRANCH_CHECK_RADIUS_SQ) {
                 nearBranch = true;
                 break;
@@ -560,65 +1208,202 @@ export function collectTunnelWallSegments(
             }
           }
 
-          const steps = nearBranch ? Math.max(1, Math.ceil(wLen / 3.0)) : 1;
-          for (let s = 0; s < steps; s++) {
-            const t0 = s / steps;
-            const t1 = (s + 1) / steps;
-            const tm = (t0 + t1) * 0.5;
+          if (!nearBranch) {
+            // Extend interior turn vertices & 2-way joints by 0.42m on both ends (seals 1-frame white slits)
+            const extA = canOverlapStart ? TUNNEL_WALL_VERTEX_OVERLAP : 0;
+            const extB = canOverlapEnd ? TUNNEL_WALL_VERTEX_OVERLAP : 0;
+            const oDx = baseOBx - baseOAx;
+            const oDz = baseOBz - baseOAz;
+            const oLen = Math.hypot(oDx, oDz) || 1;
+            const oUx = oDx / oLen;
+            const oUz = oDz / oLen;
+            const rUx = dxRaw / rawLen;
+            const rUz = dzRaw / rawLen;
 
-            const sax = wAx + wdx * t0;
-            const saz = wAz + wdz * t0;
-            const sbx = wAx + wdx * t1;
-            const sbz = wAz + wdz * t1;
-            const smx = wAx + wdx * tm;
-            const smz = wAz + wdz * tm;
-
-            if (nearBranch && isInsideConnectedBranch(smx, smz, roadIdx)) {
-              continue;
-            }
-
-            const soAx = oAx + (oBx - oAx) * t0;
-            const soAz = oAz + (oBz - oAz) * t0;
-            const soBx = oAx + (oBx - oAx) * t1;
-            const soBz = oAz + (oBz - oAz) * t1;
-
-            const srAx = cAx + (cBx - cAx) * t0;
-            const srAz = cAz + (cBz - cAz) * t0;
-            const srBx = cAx + (cBx - cAx) * t1;
-            const srBz = cAz + (cBz - cAz) * t1;
-
-            const subLen = Math.hypot(sbx - sax, sbz - saz);
-            if (subLen < 0.15) continue;
-
-            segments.push({
-              chainId: chain.id,
+            pushWallPiece(
+              chain.id,
               roadIdx,
               side,
-              ax: sax,
-              az: saz,
-              bx: sbx,
-              bz: sbz,
-              roadAx: srAx,
-              roadAz: srAz,
-              roadBx: srBx,
-              roadBz: srBz,
-              outerAx: soAx,
-              outerAz: soAz,
-              outerBx: soBx,
-              outerBz: soBz,
-              innerHalfWidth: hw,
-              ux: wUx,
-              uz: wUz,
-              inNx,
-              inNz,
-              length: subLen,
-              minX: Math.min(sax, sbx),
-              maxX: Math.max(sax, sbx),
-              minZ: Math.min(saz, sbz),
-              maxZ: Math.max(saz, sbz),
-            });
+              baseWAx - wUx * extA,
+              baseWAz - wUz * extA,
+              baseWBx + wUx * extB,
+              baseWBz + wUz * extB,
+              baseOAx - oUx * extA,
+              baseOAz - oUz * extA,
+              baseOBx + oUx * extB,
+              baseOBz + oUz * extB,
+              rawAx - rUx * extA,
+              rawAz - rUz * extA,
+              rawBx + rUx * extB,
+              rawBz + rUz * extB,
+              avgHw
+            );
+            continue;
+          }
+
+          // Fine sampling + exact binary-searched cut boundaries near branch junctions,
+          // merging contiguous kept intervals so there are ZERO gaps AND ZERO protruding stubs!
+          const sampleSteps = Math.max(4, Math.ceil(wLenBase / 0.4));
+          const evalInside = (t: number) =>
+            isInsideConnectedBranch(
+              baseWAx + wdxBase * t,
+              baseWAz + wdzBase * t,
+              roadIdx
+            );
+
+          const refineCut = (tKeep: number, tCut: number): number => {
+            let lo = tKeep;
+            let hi = tCut;
+            for (let iter = 0; iter < 7; iter++) {
+              const mid = (lo + hi) * 0.5;
+              if (evalInside(mid)) {
+                hi = mid;
+              } else {
+                lo = mid;
+              }
+            }
+            return lo;
+          };
+
+          const keptIntervals: Array<[number, number, boolean, boolean]> = [];
+          let inRun = false;
+          let runStartT = 0;
+          let runStartCut = false;
+
+          let prevInside = evalInside(0);
+          if (!prevInside) {
+            inRun = true;
+            runStartT = 0;
+            runStartCut = false;
+          }
+
+          for (let s = 1; s <= sampleSteps; s++) {
+            const t = s / sampleSteps;
+            const curInside = evalInside(t);
+            if (!prevInside && curInside) {
+              // Transition from kept -> cut
+              const cutT = refineCut((s - 1) / sampleSteps, t);
+              keptIntervals.push([runStartT, cutT, runStartCut, true]);
+              inRun = false;
+            } else if (prevInside && !curInside) {
+              // Transition from cut -> kept
+              runStartT = refineCut(t, (s - 1) / sampleSteps);
+              runStartCut = true;
+              inRun = true;
+            }
+            prevInside = curInside;
+          }
+          if (inRun) {
+            keptIntervals.push([runStartT, 1, runStartCut, false]);
+          }
+
+          const oDx = baseOBx - baseOAx;
+          const oDz = baseOBz - baseOAz;
+          const oLen = Math.hypot(oDx, oDz) || 1;
+          const oUx = oDx / oLen;
+          const oUz = oDz / oLen;
+          const rUx = dxRaw / rawLen;
+          const rUz = dzRaw / rawLen;
+
+          for (const [t0, t1, startWasCut, endWasCut] of keptIntervals) {
+            const spanLen = (t1 - t0) * wLenBase;
+            if (spanLen < 0.25) continue;
+
+            // At non-cut interior vertices overlap by 0.42m; at branch cuts add tiny 0.08m corner seal
+            // so mating outer walls meet flush with zero slit and zero inward stub protrusion
+            const extA = startWasCut
+              ? 0.08
+              : t0 <= 1e-4 && canOverlapStart
+              ? TUNNEL_WALL_VERTEX_OVERLAP
+              : 0;
+            const extB = endWasCut
+              ? 0.08
+              : t1 >= 1 - 1e-4 && canOverlapEnd
+              ? TUNNEL_WALL_VERTEX_OVERLAP
+              : 0;
+
+            const sax = baseWAx + wdxBase * t0 - wUx * extA;
+            const saz = baseWAz + wdzBase * t0 - wUz * extA;
+            const sbx = baseWAx + wdxBase * t1 + wUx * extB;
+            const sbz = baseWAz + wdzBase * t1 + wUz * extB;
+
+            const soAx = baseOAx + oDx * t0 - oUx * extA;
+            const soAz = baseOAz + oDz * t0 - oUz * extA;
+            const soBx = baseOAx + oDx * t1 + oUx * extB;
+            const soBz = baseOAz + oDz * t1 + oUz * extB;
+
+            const srAx = rawAx + dxRaw * t0 - rUx * extA;
+            const srAz = rawAz + dzRaw * t0 - rUz * extA;
+            const srBx = rawAx + dxRaw * t1 + rUx * extB;
+            const srBz = rawAz + dzRaw * t1 + rUz * extB;
+
+            const segHw = hwA + (hwB - hwA) * ((t0 + t1) * 0.5);
+            pushWallPiece(
+              chain.id,
+              roadIdx,
+              side,
+              sax,
+              saz,
+              sbx,
+              sbz,
+              soAx,
+              soAz,
+              soBx,
+              soBz,
+              srAx,
+              srAz,
+              srBx,
+              srBz,
+              segHw
+            );
           }
         }
+      }
+    }
+
+    // Emit smooth continuous side walls for any <= 16m gap connectors in this chain
+    for (const conn of chain.connectors) {
+      const dx = conn.bx - conn.ax;
+      const dz = conn.bz - conn.az;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.2) continue;
+      const ux = dx / len;
+      const uz = dz / len;
+      const px = -uz;
+      const pz = ux;
+      const ext = TUNNEL_WALL_VERTEX_OVERLAP;
+      const cAx = conn.ax - ux * ext;
+      const cAz = conn.az - uz * ext;
+      const cBx = conn.bx + ux * ext;
+      const cBz = conn.bz + uz * ext;
+      const avgHw = (conn.hwA + conn.hwB) * 0.5;
+      for (const side of [-1, 1] as const) {
+        const sax = cAx + px * conn.hwA * side;
+        const saz = cAz + pz * conn.hwA * side;
+        const sbx = cBx + px * conn.hwB * side;
+        const sbz = cBz + pz * conn.hwB * side;
+        const soAx = cAx + px * (conn.hwA + TUNNEL_WALL_THICK) * side;
+        const soAz = cAz + pz * (conn.hwA + TUNNEL_WALL_THICK) * side;
+        const soBx = cBx + px * (conn.hwB + TUNNEL_WALL_THICK) * side;
+        const soBz = cBz + pz * (conn.hwB + TUNNEL_WALL_THICK) * side;
+        pushWallPiece(
+          chain.id,
+          conn.roadIdxA,
+          side,
+          sax,
+          saz,
+          sbx,
+          sbz,
+          soAx,
+          soAz,
+          soBx,
+          soBz,
+          cAx,
+          cAz,
+          cBx,
+          cBz,
+          avgHw
+        );
       }
     }
   }
@@ -626,10 +1411,267 @@ export function collectTunnelWallSegments(
   return segments;
 }
 
+/**
+ * Single Source of Truth 2D footprints for every rendered tunnel portal pillar
+ * (matches `pillarBaseGeo = BoxGeometry(1.22, ..., 1.62)` at `side * (hw + 0.58)` in chongqingV2.ts).
+ * Consumed by 3-point tunnel camera anti-occlusion checks so portal pillars never slice off the car.
+ */
+export function collectTunnelPortalPillars(
+  allRoads: NormalizedRoad[],
+  existingNetwork?: TunnelNetwork,
+  connectDist = TUNNEL_CONNECT_EPS
+): TunnelPortalPillar[] {
+  const net = existingNetwork ?? buildTunnelChains(allRoads, connectDist);
+  const pillars: TunnelPortalPillar[] = [];
+
+  const halfW = 0.61; // 1.22 / 2
+  const halfD = 0.81; // 1.62 / 2
+
+  for (const portal of net.portals) {
+    const pillarOffset = portal.halfWidth + 0.58;
+    const cos = Math.cos(portal.yaw);
+    const sin = Math.sin(portal.yaw);
+
+    // Three.js rotation.y: wx = x + lx * cos + lz * sin, wz = z - lx * sin + lz * cos
+    const toWorld = (lx: number, lz: number): Vec2Tuple => [
+      portal.x + lx * cos + lz * sin,
+      portal.z - lx * sin + lz * cos,
+    ];
+
+    for (const side of [-1, 1] as const) {
+      if (side === -1 && portal.omitLeftPillar) continue;
+      if (side === 1 && portal.omitRightPillar) continue;
+
+      const lxCenter = side * pillarOffset;
+      const [cx, cz] = toWorld(lxCenter, 0);
+      const c0 = toWorld(lxCenter - halfW, -halfD);
+      const c1 = toWorld(lxCenter + halfW, -halfD);
+      const c2 = toWorld(lxCenter + halfW, halfD);
+      const c3 = toWorld(lxCenter - halfW, halfD);
+      const corners: [Vec2Tuple, Vec2Tuple, Vec2Tuple, Vec2Tuple] = [c0, c1, c2, c3];
+
+      const edges: TunnelPortalPillarSegment[] = [];
+      for (let i = 0; i < 4; i++) {
+        const a = corners[i];
+        const b = corners[(i + 1) % 4];
+        edges.push({
+          portalRoadIdx: portal.roadIdx,
+          side,
+          ax: a[0],
+          az: a[1],
+          bx: b[0],
+          bz: b[1],
+          minX: Math.min(a[0], b[0]),
+          maxX: Math.max(a[0], b[0]),
+          minZ: Math.min(a[1], b[1]),
+          maxZ: Math.max(a[1], b[1]),
+        });
+      }
+
+      pillars.push({
+        portalRoadIdx: portal.roadIdx,
+        portalEnd: portal.end,
+        side,
+        cx,
+        cz,
+        corners,
+        edges,
+        minX: Math.min(c0[0], c1[0], c2[0], c3[0]),
+        maxX: Math.max(c0[0], c1[0], c2[0], c3[0]),
+        minZ: Math.min(c0[1], c1[1], c2[1], c3[1]),
+        maxZ: Math.max(c0[1], c1[1], c2[1], c3[1]),
+      });
+    }
+  }
+
+  return pillars;
+}
+
+/**
+ * Building-avoidance clearance pass for `tu === 1` tunnels and open portal exit corridors:
+ * 1. Buildings blocking any open external portal's 22m outward clearance corridor ->
+ *    tagged `tunnelClearance = 'portal_removed'` (skipped from both 3D rendering and collision).
+ * 2. Buildings straddling a `tu === 1` tunnel body (2D polygon distance < max(roadHalfWidth + 2.5m,
+ *    innerHalfWidth + 1.2m)) -> tagged `tunnelClearance = 'elevated'`, `baseY = 7.6m`
+ *    (3D model lifted above tunnel roof preserving Chongqing's "tunnel-through-building" look,
+ *    and ground-level collision disabled whenever vehicle y < 7.2m).
+ */
+export function applyBuildingTunnelClearance(
+  buildings: NormalizedBuilding[],
+  roads: NormalizedRoad[],
+  existingNetwork?: TunnelNetwork
+): BuildingTunnelClearanceStats {
+  const net = existingNetwork ?? buildTunnelChains(roads, TUNNEL_CONNECT_EPS);
+  const elevatedIndices: number[] = [];
+  const portalRemovedIndices: number[] = [];
+
+  if (net.roads.length === 0) {
+    for (const b of buildings) {
+      b.tunnelClearance = 'none';
+      b.baseY = undefined;
+    }
+    return {
+      elevatedCount: 0,
+      portalRemovedCount: 0,
+      totalAffected: 0,
+      elevatedIndices,
+      portalRemovedIndices,
+    };
+  }
+
+  // Build flat segment list for fast portal-corridor and tunnel-body 2D checks
+  interface CheckSeg {
+    ax: number;
+    az: number;
+    bx: number;
+    bz: number;
+    thresh: number;
+    threshSq: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }
+
+  const portalCorridors: CheckSeg[] = net.portals.map((p) => {
+    const ax = p.x;
+    const az = p.z;
+    const bx = p.x + p.outX * TUNNEL_PORTAL_CLEAR_LEN;
+    const bz = p.z + p.outZ * TUNNEL_PORTAL_CLEAR_LEN;
+    const thresh = p.halfWidth + 2.0;
+    return {
+      ax,
+      az,
+      bx,
+      bz,
+      thresh,
+      threshSq: thresh * thresh,
+      minX: Math.min(ax, bx) - thresh,
+      maxX: Math.max(ax, bx) + thresh,
+      minZ: Math.min(az, bz) - thresh,
+      maxZ: Math.max(az, bz) + thresh,
+    };
+  });
+
+  const tunnelBodySegs: CheckSeg[] = [];
+  for (const chain of net.chains) {
+    for (let rLocal = 0; rLocal < chain.roads.length; rLocal++) {
+      const road = chain.roads[rLocal];
+      const rIdx = chain.roadIndices[rLocal];
+      const vhw = net.roadVertexHalfWidths.get(rIdx);
+      for (let i = 0; i < road.p.length - 1; i++) {
+        const [ax, az] = road.p[i];
+        const [bx, bz] = road.p[i + 1];
+        const segInnerHw = vhw
+          ? Math.max(vhw[i], vhw[i + 1])
+          : getTunnelInnerHalfWidth(road);
+        // Satisfies both roadHalfWidth + 2.5m AND keeps walls clear of CAR_RADIUS + wall thickness
+        const thresh = Math.max(road.width * 0.5 + 2.5, segInnerHw + 1.2);
+        tunnelBodySegs.push({
+          ax,
+          az,
+          bx,
+          bz,
+          thresh,
+          threshSq: thresh * thresh,
+          minX: Math.min(ax, bx) - thresh,
+          maxX: Math.max(ax, bx) + thresh,
+          minZ: Math.min(az, bz) - thresh,
+          maxZ: Math.max(az, bz) + thresh,
+        });
+      }
+    }
+    for (const conn of chain.connectors) {
+      const thresh = Math.max(conn.hwA, conn.hwB) + 2.5;
+      tunnelBodySegs.push({
+        ax: conn.ax,
+        az: conn.az,
+        bx: conn.bx,
+        bz: conn.bz,
+        thresh,
+        threshSq: thresh * thresh,
+        minX: Math.min(conn.ax, conn.bx) - thresh,
+        maxX: Math.max(conn.ax, conn.bx) + thresh,
+        minZ: Math.min(conn.az, conn.bz) - thresh,
+        maxZ: Math.max(conn.az, conn.bz) + thresh,
+      });
+    }
+  }
+
+  for (let bi = 0; bi < buildings.length; bi++) {
+    const b = buildings[bi];
+    if (b.isFloatingSkybridge) {
+      b.tunnelClearance = 'none';
+      b.baseY = undefined;
+      continue;
+    }
+
+    let blocksPortal = false;
+    for (const corr of portalCorridors) {
+      if (
+        b.maxX < corr.minX ||
+        b.minX > corr.maxX ||
+        b.maxZ < corr.minZ ||
+        b.minZ > corr.maxZ
+      ) {
+        continue;
+      }
+      if (polygonSegmentDistSq2D(b.p, corr.ax, corr.az, corr.bx, corr.bz) < corr.threshSq) {
+        blocksPortal = true;
+        break;
+      }
+    }
+
+    if (blocksPortal) {
+      b.tunnelClearance = 'portal_removed';
+      b.baseY = undefined;
+      portalRemovedIndices.push(bi);
+      continue;
+    }
+
+    let overBody = false;
+    for (const seg of tunnelBodySegs) {
+      if (
+        b.maxX < seg.minX ||
+        b.minX > seg.maxX ||
+        b.maxZ < seg.minZ ||
+        b.minZ > seg.maxZ
+      ) {
+        continue;
+      }
+      if (polygonSegmentDistSq2D(b.p, seg.ax, seg.az, seg.bx, seg.bz) < seg.threshSq) {
+        overBody = true;
+        break;
+      }
+    }
+
+    if (overBody) {
+      b.tunnelClearance = 'elevated';
+      b.baseY = TUNNEL_BUILDING_BASE_Y;
+      elevatedIndices.push(bi);
+    } else {
+      b.tunnelClearance = 'none';
+      b.baseY = undefined;
+    }
+  }
+
+  return {
+    elevatedCount: elevatedIndices.length,
+    portalRemovedCount: portalRemovedIndices.length,
+    totalAffected: elevatedIndices.length + portalRemovedIndices.length,
+    elevatedIndices,
+    portalRemovedIndices,
+  };
+}
+
 const tunnelNetworkCache = new WeakMap<Pick<CityMapData, 'roads'>, TunnelNetwork>();
 const tunnelWallSegmentsCache = new WeakMap<
   Pick<CityMapData, 'roads'>,
   TunnelWallSegment[]
+>();
+const tunnelPortalPillarsCache = new WeakMap<
+  Pick<CityMapData, 'roads'>,
+  TunnelPortalPillar[]
 >();
 
 export function getMapTunnelNetwork(
@@ -650,6 +1692,17 @@ export function getMapTunnelWallSegments(
   if (!cached) {
     cached = collectTunnelWallSegments(map.roads, getMapTunnelNetwork(map));
     tunnelWallSegmentsCache.set(map, cached);
+  }
+  return cached;
+}
+
+export function getMapTunnelPortalPillars(
+  map: Pick<CityMapData, 'roads'>
+): TunnelPortalPillar[] {
+  let cached = tunnelPortalPillarsCache.get(map);
+  if (!cached) {
+    cached = collectTunnelPortalPillars(map.roads, getMapTunnelNetwork(map));
+    tunnelPortalPillarsCache.set(map, cached);
   }
   return cached;
 }

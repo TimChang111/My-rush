@@ -8,6 +8,7 @@ import {
   createInitialCarState,
   findNearestRoad,
   findSpawnTransform,
+  getVehicleHalfWidth,
   resetCarToNearestRoad,
   speedToKmh,
   stepCarPhysics,
@@ -18,10 +19,14 @@ import { findIconicBridgeTowerAnchor } from '../elevatedGeometry';
 import {
   clampCameraInsideTunnel,
   isPointInsideTunnel,
+  TUNNEL_CAMERA_LOS_CLEARANCE,
+  TUNNEL_CAMERA_MIN_DIST,
   TUNNEL_CAMERA_WALL_MARGIN,
 } from '../geoHelpers';
 import { querySurfaceHeight } from '../surfaceHeight';
 import {
+  getMapTunnelNetwork,
+  getMapTunnelPortalPillars,
   getMapTunnelWallSegments,
   TUNNEL_INNER_HEIGHT,
 } from '../tunnelChains';
@@ -240,8 +245,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     scene.add(world.root);
     world.applyLighting(lightingRef.current, scene, renderer);
 
-    // Precompute shared single-source tunnel wall segments & Qiansimen river-inspect anchor
+    // Precompute shared single-source tunnel network, walls, portal pillars & Qiansimen river-inspect anchor
+    const tunnelNetwork = getMapTunnelNetwork(mapData);
     const tunnelWallSegments = getMapTunnelWallSegments(mapData);
+    const tunnelPortalPillars = getMapTunnelPortalPillars(mapData);
     const qiansimenAnchor = findIconicBridgeTowerAnchor(
       mapData.roads,
       mapData.water,
@@ -782,7 +789,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const mode = cameraModeRef.current;
         const speedRatio = Math.min(1.25, carState.speed / 52);
         const boostFovBonus = carState.isBoosting ? 4.5 : 0;
-        const inTunnel = isPointInsideTunnel(mapData.roads, carState.x, carState.z, carState.y);
+        const inTunnel = isPointInsideTunnel(
+          mapData.roads,
+          carState.x,
+          carState.z,
+          carState.y,
+          tunnelNetwork
+        );
 
         // Subtle automatic headlight/lamp boost inside tunnels even during bright daytime
         const activeRig = isScooter ? scooterRig : carRig;
@@ -795,15 +808,44 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         activeRig.headlightLampMat.emissiveIntensity += (targetLampEmissive - activeRig.headlightLampMat.emissiveIntensity) * (1 - Math.exp(-6.0 * dt));
 
         if (mode === 'chase') {
-          const dist = inTunnel
+          const camInTunnelPrev =
+            carState.y <= 1.8 &&
+            isPointInsideTunnel(
+              mapData.roads,
+              camera.position.x,
+              camera.position.z,
+              carState.y,
+              tunnelNetwork
+            );
+          const tunnelCamActive = inTunnel || camInTunnelPrev;
+          const dist = tunnelCamActive
             ? (isScooter ? 4.8 : 5.5)
             : (isScooter ? 7.8 : 10.6) + speedRatio * 2.1 + (carState.isBoosting ? 1.1 : 0);
-          const height = inTunnel
+          const height = tunnelCamActive
             ? (isScooter ? 2.15 : 2.35)
             : (isScooter ? 3.8 : 4.6) + speedRatio * 0.5;
           let desiredX = carState.x - fx * dist;
           let desiredZ = carState.z - fz * dist;
-          if (inTunnel) {
+          const desiredInTunnel =
+            carState.y <= 1.8 &&
+            isPointInsideTunnel(
+              mapData.roads,
+              desiredX,
+              desiredZ,
+              carState.y,
+              tunnelNetwork
+            );
+          const protectTunnelCam = tunnelCamActive || desiredInTunnel;
+          const tunnelCamOpts = {
+            carYaw: carState.yaw,
+            carHalfWidth: getVehicleHalfWidth(carState.vehicleType),
+            carRearLength: isScooter ? 1.15 : 2.2,
+            portalPillars: tunnelPortalPillars,
+            tunnelNetwork,
+            clearance: TUNNEL_CAMERA_LOS_CLEARANCE,
+            minDist: TUNNEL_CAMERA_MIN_DIST,
+          };
+          if (protectTunnelCam) {
             const clampedTarget = clampCameraInsideTunnel(
               mapData.roads,
               desiredX,
@@ -811,7 +853,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               carState.x,
               carState.z,
               TUNNEL_CAMERA_WALL_MARGIN,
-              tunnelWallSegments
+              tunnelWallSegments,
+              tunnelCamOpts
             );
             desiredX = clampedTarget.x;
             desiredZ = clampedTarget.z;
@@ -819,7 +862,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const isCarElevated = carState.y >= 0.75 || carState.onBridge;
           const tunnelFloorY = carState.y + 1.6;
           const tunnelCeilY = Math.max(tunnelFloorY, TUNNEL_INNER_HEIGHT - 1.1);
-          const desiredMinY = inTunnel
+          const desiredMinY = protectTunnelCam
             ? tunnelFloorY
             : isCarElevated
             ? Math.max(
@@ -827,16 +870,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 querySurfaceHeight(mapData, desiredX, desiredZ, carState.y, 3.0).y + 1.8
               )
             : Math.max(0.8, carState.y + 1.4);
-          const desiredMaxY = inTunnel ? tunnelCeilY : Infinity;
+          const desiredMaxY = protectTunnelCam ? tunnelCeilY : Infinity;
           _camTargetPos.set(
             desiredX,
             Math.min(desiredMaxY, Math.max(carState.y + height, desiredMinY)),
             desiredZ
           );
           _camLookTarget.set(
-            carState.x + fx * (inTunnel ? 8.5 : 9.5),
-            carState.y + (inTunnel ? 1.55 : 1.5),
-            carState.z + fz * (inTunnel ? 8.5 : 9.5)
+            carState.x + fx * (protectTunnelCam ? 8.5 : 9.5),
+            carState.y + (protectTunnelCam ? 1.55 : 1.5),
+            carState.z + fz * (protectTunnelCam ? 8.5 : 9.5)
           );
           if (pendingCamSnap) {
             pendingCamSnap = false;
@@ -848,9 +891,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             const yDamp = 1 - Math.exp(-12.0 * dt);
             camera.position.y += (_camTargetPos.y - camera.position.y) * yDamp;
           }
-          // Anti-clip protection: enforce ±Math.max(0.4, innerHalfWidth - 1.9), [player.y + 1.6, ceilingY - 1.1],
-          // and unobstructed player -> camera line-of-sight against shared `tunnelWallSegments` every frame
-          if (inTunnel) {
+          // 3-point anti-occlusion (center, rearLeft, rearRight) against ALL tunnelWallSegments & portalPillars
+          // Active both inside tunnels and while the chase camera glides out past exit portal pillars
+          if (protectTunnelCam) {
             if (camera.position.y > tunnelCeilY) camera.position.y = tunnelCeilY;
             if (camera.position.y < tunnelFloorY) camera.position.y = tunnelFloorY;
             const clampedCam = clampCameraInsideTunnel(
@@ -860,7 +903,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               carState.x,
               carState.z,
               TUNNEL_CAMERA_WALL_MARGIN,
-              tunnelWallSegments
+              tunnelWallSegments,
+              tunnelCamOpts
             );
             camera.position.x = clampedCam.x;
             camera.position.z = clampedCam.z;

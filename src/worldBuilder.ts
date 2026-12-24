@@ -20,6 +20,12 @@ import {
 import { createFacadeTextureLibrary } from './envTextures';
 import { sampleRoadSegmentY } from './surfaceHeight';
 import {
+  applyBuildingTunnelClearance,
+  getMapTunnelNetwork,
+  TUNNEL_BUILDING_BASE_Y,
+  TUNNEL_INNER_HEIGHT,
+} from './tunnelChains';
+import {
   BuildingCategory,
   CityMapData,
   getSignalLightState,
@@ -986,6 +992,8 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
   for (let idx = 0; idx < buildings.length; idx++) {
     const b = buildings[idx];
     if (b.p.length < 3) continue;
+    // Skip buildings obstructing an open tunnel portal's 22m outward clearance corridor
+    if (b.tunnelClearance === 'portal_removed') continue;
 
     const shape = new THREE.Shape();
     shape.moveTo(b.p[0][0], -b.p[0][1]);
@@ -1010,14 +1018,26 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
       continue;
     }
 
+    // Tunnel-through-building ("隧道穿樓"): lift building bottom cleanly atop tunnel roof slab
+    const isElevatedOverTunnel = b.tunnelClearance === 'elevated';
+    const renderBaseY = isElevatedOverTunnel
+      ? Math.max(b.baseY ?? TUNNEL_BUILDING_BASE_Y, TUNNEL_INNER_HEIGHT + 0.75)
+      : 0;
+    const extrudeDepth = b.height - renderBaseY;
+    // Low single-story sheds entirely submerged beneath tunnel roof height are omitted
+    if (isElevatedOverTunnel && extrudeDepth < 1.5) continue;
+
     const extruded = new THREE.ExtrudeGeometry(shape, {
-      depth: b.height,
+      depth: Math.max(1.5, extrudeDepth),
       bevelEnabled: false,
       steps: 1,
     });
 
     // Align ExtrudeGeometry: (x, -z, extrudeY) -> rotateX(-PI/2) -> (x, extrudeY, z)
     extruded.rotateX(-Math.PI / 2);
+    if (renderBaseY > 0) {
+      extruded.translate(0, renderBaseY, 0);
+    }
 
     const nonIdx = extruded.index ? extruded.toNonIndexed() : extruded;
     const pos = nonIdx.attributes.position as THREE.BufferAttribute;
@@ -1047,12 +1067,13 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
 
     const tileW = bucketKey === 'ret' ? 32 : bucketKey === 'res' ? 42 : 48;
     const tileH = bucketKey === 'ret' ? 36 : bucketKey === 'res' ? 58 : 64;
+    const midY = renderBaseY + extrudeDepth * 0.5;
 
     for (let i = 0; i < pos.count; i += 3) {
       const ny = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
       const py = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
 
-      if (ny > 0.72 && py > b.height * 0.5) {
+      if (ny > 0.72 && py > midY) {
         for (let k = 0; k < 3; k++) {
           const vi = i + k;
           rPos.push(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
@@ -1061,6 +1082,16 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
           rCol.push(roofColor.r, roofColor.g, roofColor.b);
         }
       } else if (ny < -0.72) {
+        if (renderBaseY > 0.1) {
+          // Solid concrete underside soffit for lifted "tunnel-through-building" structures
+          for (let k = 0; k < 3; k++) {
+            const vi = i + k;
+            rPos.push(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
+            rNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
+            rUv.push(uv.getX(vi) * 0.05, uv.getY(vi) * 0.05);
+            rCol.push(roofColor.r, roofColor.g, roofColor.b);
+          }
+        }
         continue;
       } else {
         const nx = Math.abs(norm.getX(i));
@@ -1072,10 +1103,11 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
           wPos.push(vx, vy, vz);
           wNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
           const uCoord = (nx > 0.5 ? vz : vx) / tileW;
-          // Anchor ground-floor retail shopfront & awnings cleanly at y=0
+          const relY = vy - renderBaseY;
+          // Anchor ground-floor retail shopfront & awnings cleanly at base
           const vCoord =
             bucketKey === 'ret'
-              ? Math.min(0.99, vy / Math.max(24, b.height > 36 ? 36 : b.height))
+              ? Math.min(0.99, relY / Math.max(24, extrudeDepth > 36 ? 36 : extrudeDepth))
               : vy / tileH;
           wUv.push(uCoord, vCoord);
           wCol.push(tint.r, tint.g, tint.b);
@@ -1656,6 +1688,8 @@ export function buildCityWorld(
   });
   disposables.push(...Object.values(facadeMaterials), buildingRoofMat, skybridgeMat);
 
+  // Ensure tunnel-avoidance classification (elevated tunnel-through buildings & 22m clear portal exits)
+  applyBuildingTunnelClearance(map.buildings, map.roads, getMapTunnelNetwork(map));
   const bGeos = buildCategorizedBuildingGeometries(map.buildings);
   for (const key of Object.keys(bGeos.wallBuckets) as FacadeBucketKey[]) {
     const geo = bGeos.wallBuckets[key];

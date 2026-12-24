@@ -156,6 +156,10 @@ export interface NormalizedBuilding {
   isFloatingSkybridge?: boolean;
   isRafflesTower?: boolean;
   isGrandTheatre?: boolean;
+  /** Tunnel-avoidance classification against tu===1 segments & 22m open-portal clearance corridors */
+  tunnelClearance?: 'none' | 'elevated' | 'portal_removed';
+  /** Raised base height (m) for buildings straddling a tunnel body ("tunnel-through-building") */
+  baseY?: number;
   minX: number;
   maxX: number;
   minZ: number;
