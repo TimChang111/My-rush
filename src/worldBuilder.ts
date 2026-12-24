@@ -17,7 +17,26 @@ import {
   placeVertical,
   VisualGuardrailSegment,
 } from './elevatedGeometry';
-import { createFacadeTextureLibrary } from './envTextures';
+import {
+  createDestinationSignTexture,
+  createFacadeTextureLibrary,
+  createGraniteCurbAndSidewalkTextures,
+  createLaneArrowTextures,
+  createSpeedLimitSignTexture,
+  createStreetNameSignTexture,
+  createWornAsphaltTextures,
+} from './envTextures';
+import {
+  buildRoadDetailsPlan,
+  CurbSidewalkSegment,
+  DestinationGantrySpec,
+  LaneArrowKind,
+  LaneArrowSpec,
+  RoadDetailsPlan,
+  RoadMarkingStrip,
+  SpeedLimitSignSpec,
+  StreetNameSignSpec,
+} from './roadDetails';
 import { sampleRoadSegmentY } from './surfaceHeight';
 import {
   applyBuildingTunnelClearance,
@@ -86,13 +105,13 @@ export const LIGHTING_PRESETS: Record<LightingMode, LightingPresetConfig> = {
     rimIntensity: 0.75,
     exposure: 1.08,
     groundColor: 0x3a3742,
-    roadColor: 0x242730,
+    roadColor: 0x868c9b,
     buildingTint: 0xdbe2ee,
     windowEmissiveIntensity: 0.68,
     headlightOpacity: 0.28,
     headlightIntensity: 1.8,
     mountainColor: 0x3d3548,
-    markingColor: 0xf5cb76,
+    markingColor: 0xf1eee6,
   },
   day: {
     skyTop: 0x3a82d6,
@@ -110,13 +129,13 @@ export const LIGHTING_PRESETS: Record<LightingMode, LightingPresetConfig> = {
     rimIntensity: 0.45,
     exposure: 1.02,
     groundColor: 0x848b92,
-    roadColor: 0x353a44,
+    roadColor: 0x9ca4b0,
     buildingTint: 0xf4f7fb,
     windowEmissiveIntensity: 0.05,
     headlightOpacity: 0.0,
     headlightIntensity: 0.0,
     mountainColor: 0x7f9ab0,
-    markingColor: 0xfaf5e6,
+    markingColor: 0xf7f8fa,
   },
   night: {
     skyTop: 0x050711,
@@ -134,13 +153,13 @@ export const LIGHTING_PRESETS: Record<LightingMode, LightingPresetConfig> = {
     rimIntensity: 0.65,
     exposure: 1.18,
     groundColor: 0x181c28,
-    roadColor: 0x161922,
+    roadColor: 0x5e6678,
     buildingTint: 0x9fb0d4,
     windowEmissiveIntensity: 1.32,
     headlightOpacity: 0.42,
     headlightIntensity: 3.4,
     mountainColor: 0x101426,
-    markingColor: 0xffbf59,
+    markingColor: 0xeef3fb,
   },
 };
 
@@ -257,61 +276,8 @@ function safeMerge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
   return merged;
 }
 
-/**
- * Procedural asphalt grain bump/color texture so roads feel tactile instead of flat plastic.
- */
-function createAsphaltTexture(maxAniso: number): {
-  map: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
-} {
-  const size = 256;
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
-
-  const b = document.createElement('canvas');
-  b.width = size;
-  b.height = size;
-  const bCtx = b.getContext('2d')!;
-
-  ctx.fillStyle = '#333742';
-  ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, size, size);
-
-  let s = 42019;
-  const rnd = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-
-  for (let i = 0; i < 4200; i++) {
-    const x = Math.floor(rnd() * size);
-    const y = Math.floor(rnd() * size);
-    const v = 42 + Math.floor(rnd() * 24);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 7})`;
-    ctx.fillRect(x, y, 2, 2);
-
-    const bv = 95 + Math.floor(rnd() * 70);
-    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bCtx.fillRect(x, y, 2, 2);
-  }
-
-  const map = new THREE.CanvasTexture(c);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(1, 1);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = maxAniso;
-
-  const bumpMap = new THREE.CanvasTexture(b);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.anisotropy = maxAniso;
-
-  return { map, bumpMap };
-}
+/** Real-world meters per 1x1 asphalt texture tile (ensures zero stretching across narrow/wide roads) */
+const ASPHALT_TILE_M = 8.0;
 
 function createGroundGridTexture(maxAniso: number): THREE.CanvasTexture {
   const size = 256;
@@ -455,7 +421,7 @@ function pushQuad(
   uv.push(u0, v0, u1, v1, u0, v1);
 }
 
-function pushDisc(
+function pushWorldUvDisc(
   pos: number[],
   norm: number[],
   uv: number[],
@@ -463,8 +429,11 @@ function pushDisc(
   cy: number,
   cz: number,
   radius: number,
-  segments = 8
+  segments = 12,
+  tileM = ASPHALT_TILE_M
 ) {
+  const cu = cx / tileM;
+  const cv = cz / tileM;
   for (let i = 0; i < segments; i++) {
     const a0 = (i / segments) * Math.PI * 2;
     const a1 = ((i + 1) / segments) * Math.PI * 2;
@@ -474,11 +443,65 @@ function pushDisc(
     const z1 = cz + Math.sin(a1) * radius;
     pos.push(cx, cy, cz, x1, cy, z1, x0, cy, z0);
     norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-    uv.push(
-      0.5, 0.5,
-      0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5,
-      0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5
-    );
+    uv.push(cu, cv, x1 / tileM, z1 / tileM, x0 / tileM, z0 / tileM);
+  }
+}
+
+/**
+ * Fills ONLY the tight outer-corner convex V-notch where two road segments bend
+ * (radius strictly = road halfWidth, placed 2mm below deck quads with exact real-meter UVs),
+ * eliminating protruding oversized circular bend discs.
+ */
+function pushBendCornerWedge(
+  pos: number[],
+  norm: number[],
+  uv: number[],
+  cx: number,
+  cy: number,
+  cz: number,
+  pux: number,
+  puz: number,
+  ux: number,
+  uz: number,
+  halfWidth: number,
+  tileM = ASPHALT_TILE_M
+) {
+  const cross = pux * uz - puz * ux;
+  if (Math.abs(cross) < 1e-4) return;
+  // Side of the outer convex notch: -1 when turning right (cross > 0), +1 when turning left (cross < 0)
+  const outerSide = cross > 0 ? -1 : 1;
+  const startNx = -puz * outerSide;
+  const startNz = pux * outerSide;
+  const endNx = -uz * outerSide;
+  const endNz = ux * outerSide;
+
+  const aStart = Math.atan2(startNz, startNx);
+  let aDiff = Math.atan2(
+    startNx * endNz - startNz * endNx,
+    startNx * endNx + startNz * endNz
+  );
+  if (Math.abs(aDiff) < 0.05) return;
+  const steps = Math.max(2, Math.min(6, Math.ceil(Math.abs(aDiff) / 0.35)));
+  const cu = cx / tileM;
+  const cv = cz / tileM;
+
+  for (let s = 0; s < steps; s++) {
+    const a0 = aStart + (aDiff * s) / steps;
+    const a1 = aStart + (aDiff * (s + 1)) / steps;
+    const x0 = cx + Math.cos(a0) * halfWidth;
+    const z0 = cz + Math.sin(a0) * halfWidth;
+    const x1 = cx + Math.cos(a1) * halfWidth;
+    const z1 = cz + Math.sin(a1) * halfWidth;
+    // Guarantee +Y upward normal regardless of turn sign
+    const areaSign = (x0 - cx) * (z1 - cz) - (z0 - cz) * (x1 - cx);
+    if (areaSign < 0) {
+      pos.push(cx, cy, cz, x0, cy, z0, x1, cy, z1);
+      uv.push(cu, cv, x0 / tileM, z0 / tileM, x1 / tileM, z1 / tileM);
+    } else {
+      pos.push(cx, cy, cz, x1, cy, z1, x0, cy, z0);
+      uv.push(cu, cv, x1 / tileM, z1 / tileM, x0 / tileM, z0 / tileM);
+    }
+    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
   }
 }
 
@@ -679,10 +702,15 @@ function buildRoadGeometries(
   roads: NormalizedRoad[],
   visualGuardrails: VisualGuardrailSegment[],
   jointCaps: DeckJointCap[],
-  pierSpecs: BridgePierSpec[]
+  pierSpecs: BridgePierSpec[],
+  markings: RoadMarkingStrip[],
+  curbSegments: CurbSidewalkSegment[]
 ): {
   roadGeo: THREE.BufferGeometry | null;
-  markingGeo: THREE.BufferGeometry | null;
+  whiteMarkingGeo: THREE.BufferGeometry | null;
+  yellowMarkingGeo: THREE.BufferGeometry | null;
+  curbGeo: THREE.BufferGeometry | null;
+  sidewalkGeo: THREE.BufferGeometry | null;
   guardrailGeo: THREE.BufferGeometry | null;
   boxGirderGeo: THREE.BufferGeometry | null;
   chamferBeamGeo: THREE.BufferGeometry | null;
@@ -692,9 +720,21 @@ function buildRoadGeometries(
   const rNorm: number[] = [];
   const rUv: number[] = [];
 
-  const mPos: number[] = [];
-  const mNorm: number[] = [];
-  const mUv: number[] = [];
+  const wmPos: number[] = [];
+  const wmNorm: number[] = [];
+  const wmUv: number[] = [];
+
+  const ymPos: number[] = [];
+  const ymNorm: number[] = [];
+  const ymUv: number[] = [];
+
+  const curbPos: number[] = [];
+  const curbNorm: number[] = [];
+  const curbUv: number[] = [];
+
+  const swPos: number[] = [];
+  const swNorm: number[] = [];
+  const swUv: number[] = [];
 
   const gPos: number[] = [];
   const gNorm: number[] = [];
@@ -715,7 +755,7 @@ function buildRoadGeometries(
   for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
     const road = roads[roadIdx];
     const hw = road.width * 0.5;
-    const hasDash = road.priority >= 3 && !road.isRamp; // motorway, trunk, primary, secondary
+    let distAlong = 0;
 
     for (let i = 0; i < road.p.length - 1; i++) {
       const [ax, az] = road.p[i];
@@ -729,11 +769,16 @@ function buildRoadGeometries(
 
       const ux = dx / len;
       const uz = dz / len;
-      // Left perpendicular vector in XZ (+Y up): (-uz, ux)
+      // Right perpendicular vector in XZ (+Y up): (-uz, ux)
       const px = -uz * hw;
       const pz = ux * hw;
 
-      const vScale = len / 18;
+      // True real-meter UV scaling (ASPHALT_TILE_M = 8m) so aggregate grain never stretches or blurs
+      const uHalf = hw / ASPHALT_TILE_M;
+      const v0 = distAlong / ASPHALT_TILE_M;
+      const v1 = (distAlong + len) / ASPHALT_TILE_M;
+      distAlong += len;
+
       // Top asphalt quad facing +Y (supports smooth slope when yA !== yB)
       pushQuad(
         rPos, rNorm, rUv,
@@ -741,50 +786,29 @@ function buildRoadGeometries(
         ax + px, yA, az + pz,
         bx + px, yB, bz + pz,
         bx - px, yB, bz - pz,
-        0, 0, 1, vScale
+        -uHalf, v0, uHalf, v1
       );
 
-      // Only add small vertex bend-fill caps on genuine corners (> ~12 deg) so straight roads
-      // and ground intersections never display oversized dark circular blobs.
+      // Fill ONLY the tight outer-corner V-notch on genuine bends (radius strictly = hw, 2mm below deck)
+      // so zero oversized black circular discs ever protrude out of corners or intersections.
       if (i > 0) {
         const [prevX, prevZ] = road.p[i - 1];
         const pdx = ax - prevX;
         const pdz = az - prevZ;
         const plen = Math.hypot(pdx, pdz);
         if (plen > 0.25) {
-          const dot = (pdx / plen) * ux + (pdz / plen) * uz;
-          if (dot < 0.978) {
-            pushDisc(rPos, rNorm, rUv, ax, yA, az, hw * 0.98, 10);
+          const pux = pdx / plen;
+          const puz = pdz / plen;
+          const dot = pux * ux + puz * uz;
+          if (dot < 0.995) {
+            pushBendCornerWedge(
+              rPos, rNorm, rUv,
+              ax, yA - 0.002, az,
+              pux, puz, ux, uz,
+              hw,
+              ASPHALT_TILE_M
+            );
           }
-        }
-      }
-
-      // Dashed center markings on main roads
-      if (hasDash && len >= 6) {
-        const dashLen = 4.6;
-        const gapLen = 5.4;
-        const step = dashLen + gapLen;
-        const mh = 0.16;
-        const mpx = -uz * mh;
-        const mpz = ux * mh;
-        for (let d = 2.0; d + dashLen * 0.4 < len - 1.5; d += step) {
-          const dEnd = Math.min(len - 1.0, d + dashLen);
-          const t0 = d / len;
-          const t1 = dEnd / len;
-          const sx = ax + dx * t0;
-          const sz = az + dz * t0;
-          const sy = yA + (yB - yA) * t0 + 0.06;
-          const ex = ax + dx * t1;
-          const ez = az + dz * t1;
-          const ey = yA + (yB - yA) * t1 + 0.06;
-          pushQuad(
-            mPos, mNorm, mUv,
-            sx - mpx, sy, sz - mpz,
-            sx + mpx, sy, sz + mpz,
-            ex + mpx, ey, ez + mpz,
-            ex - mpx, ey, ez - mpz,
-            0, 0, 1, 1
-          );
         }
       }
 
@@ -849,6 +873,112 @@ function buildRoadGeometries(
     }
   }
 
+  // Chinese standard road markings (y + 0.04m, already truncated 7m-10m before intersections)
+  for (const m of markings) {
+    const mpx = -m.uz * m.halfWidth;
+    const mpz = m.ux * m.halfWidth;
+    if (m.kind === 'yellow_solid') {
+      pushQuad(
+        ymPos, ymNorm, ymUv,
+        m.ax - mpx, m.ay, m.az - mpz,
+        m.ax + mpx, m.ay, m.az + mpz,
+        m.bx + mpx, m.by, m.bz + mpz,
+        m.bx - mpx, m.by, m.bz - mpz,
+        0, 0, 1, 1
+      );
+    } else {
+      pushQuad(
+        wmPos, wmNorm, wmUv,
+        m.ax - mpx, m.ay, m.az - mpz,
+        m.ax + mpx, m.ay, m.az + mpz,
+        m.bx + mpx, m.by, m.bz + mpz,
+        m.bx - mpx, m.by, m.bz - mpz,
+        0, 0, 1, 1
+      );
+    }
+  }
+
+  // Open-air surface road granite curbstones (h = 0.16m, w = 0.35m) + narrow sidewalk strips (1.65m)
+  const CURB_HALF_W = 0.175;
+  const CURB_HEIGHT = 0.16;
+  const SW_WIDTH = 1.65;
+  const SW_HEIGHT = 0.14;
+  for (const cs of curbSegments) {
+    const segLen = Math.hypot(cs.bx - cs.ax, cs.bz - cs.az);
+    if (segLen < 0.5) continue;
+    const topA = cs.ay + CURB_HEIGHT;
+    const topB = cs.by + CURB_HEIGHT;
+    const uScale = segLen / 4.0;
+    const inX = -cs.outNx * CURB_HALF_W;
+    const inZ = -cs.outNz * CURB_HALF_W;
+    const outX = cs.outNx * CURB_HALF_W;
+    const outZ = cs.outNz * CURB_HALF_W;
+
+    // Top face of curbstone (+Y)
+    const cAL: [number, number, number] = [cs.ax + inX, topA, cs.az + inZ];
+    const cAR: [number, number, number] = [cs.ax + outX, topA, cs.az + outZ];
+    const cBR: [number, number, number] = [cs.bx + outX, topB, cs.bz + outZ];
+    const cBL: [number, number, number] = [cs.bx + inX, topB, cs.bz + inZ];
+    if (cs.side === 1) {
+      pushQuad(curbPos, curbNorm, curbUv, ...cAL, ...cAR, ...cBR, ...cBL, 0, 0, uScale, 1);
+    } else {
+      pushQuad(curbPos, curbNorm, curbUv, ...cAR, ...cAL, ...cBL, ...cBR, 0, 0, uScale, 1);
+    }
+
+    // Road-facing vertical riser (visible curb step from road edge up 0.16m)
+    const cAB: [number, number, number] = [cs.ax + inX, Math.max(0, cs.ay - 0.04), cs.az + inZ];
+    const cBB: [number, number, number] = [cs.bx + inX, Math.max(0, cs.by - 0.04), cs.bz + inZ];
+    if (cs.side === 1) {
+      pushQuad(curbPos, curbNorm, curbUv, ...cBB, ...cAB, ...cAL, ...cBL, 0, 0, uScale, 0.5);
+    } else {
+      pushQuad(curbPos, curbNorm, curbUv, ...cAB, ...cBB, ...cBL, ...cAL, 0, 0, uScale, 0.5);
+    }
+
+    // Outer vertical back face (down to ground y = 0)
+    const cAOB: [number, number, number] = [cs.ax + outX, 0, cs.az + outZ];
+    const cBOB: [number, number, number] = [cs.bx + outX, 0, cs.bz + outZ];
+    if (cs.side === 1) {
+      pushQuad(curbPos, curbNorm, curbUv, ...cAOB, ...cBOB, ...cBR, ...cAR, 0, 0, uScale, 0.5);
+    } else {
+      pushQuad(curbPos, curbNorm, curbUv, ...cBOB, ...cAOB, ...cAR, ...cBR, 0, 0, uScale, 0.5);
+    }
+
+    // Narrow sidewalk paving strip flush behind the curbstone
+    if (cs.includeSidewalk) {
+      const swTopA = cs.ay + SW_HEIGHT;
+      const swTopB = cs.by + SW_HEIGHT;
+      const swInX = cs.outNx * CURB_HALF_W;
+      const swInZ = cs.outNz * CURB_HALF_W;
+      const swOutX = cs.outNx * (CURB_HALF_W + SW_WIDTH);
+      const swOutZ = cs.outNz * (CURB_HALF_W + SW_WIDTH);
+      const sAL: [number, number, number] = [cs.ax + swInX, swTopA, cs.az + swInZ];
+      const sAR: [number, number, number] = [cs.ax + swOutX, swTopA, cs.az + swOutZ];
+      const sBR: [number, number, number] = [cs.bx + swOutX, swTopB, cs.bz + swOutZ];
+      const sBL: [number, number, number] = [cs.bx + swInX, swTopB, cs.bz + swInZ];
+      const swU = SW_WIDTH / 4.0;
+      const swV = segLen / 4.0;
+      if (cs.side === 1) {
+        pushQuad(swPos, swNorm, swUv, ...sAL, ...sAR, ...sBR, ...sBL, 0, 0, swU, swV);
+        pushQuad(
+          swPos, swNorm, swUv,
+          cs.ax + swOutX, 0, cs.az + swOutZ,
+          cs.bx + swOutX, 0, cs.bz + swOutZ,
+          ...sBR, ...sAR,
+          0, 0, swV, 0.12
+        );
+      } else {
+        pushQuad(swPos, swNorm, swUv, ...sAR, ...sAL, ...sBL, ...sBR, 0, 0, swU, swV);
+        pushQuad(
+          swPos, swNorm, swUv,
+          cs.bx + swOutX, 0, cs.bz + swOutZ,
+          cs.ax + swOutX, 0, cs.az + swOutZ,
+          ...sAR, ...sBR,
+          0, 0, swV, 0.12
+        );
+      }
+    }
+  }
+
   // Single-Source-of-Truth visual guardrail mesh built 1-to-1 from `visualGuardrails`
   for (const seg of visualGuardrails) {
     pushSlopedPrism(
@@ -897,11 +1027,28 @@ function buildRoadGeometries(
     }
   }
 
-  // High elevated deck joint caps (y >= 2.2m) with matching closed 1.75m concrete box-girder depth
+  // High elevated deck joint caps (y >= 2.2m): tightened visual radius & placed 6mm below deck quads
+  // with identical real-meter asphalt UVs so ONLY the actual V-notch is filled (zero dark discs!)
   for (const cap of jointCaps) {
     if (cap.y < 2.2) continue;
-    pushDisc(rPos, rNorm, rUv, cap.x, cap.y + 0.01, cap.z, cap.radius, 16);
-    const girderR = Math.max(1.5, cap.radius * BRIDGE_BOX_GIRDER_WIDTH_RATIO);
+    let maxRoadHw = 0;
+    if (cap.roadIndices && cap.roadIndices.length > 0) {
+      for (const rIdx of cap.roadIndices) {
+        const rr = roads[rIdx];
+        if (rr && rr.width * 0.5 > maxRoadHw) maxRoadHw = rr.width * 0.5;
+      }
+    }
+    const visualR =
+      maxRoadHw > 0
+        ? Math.min(cap.radius, maxRoadHw * 1.04 + 0.45)
+        : Math.min(cap.radius, 6.2);
+
+    pushWorldUvDisc(
+      rPos, rNorm, rUv,
+      cap.x, cap.y - 0.006, cap.z,
+      visualR, 16, ASPHALT_TILE_M
+    );
+    const girderR = Math.max(1.5, visualR * BRIDGE_BOX_GIRDER_WIDTH_RATIO);
     const capGirderSpan = placeVertical(
       cap.y - BRIDGE_BOX_GIRDER_TOP_OFFSET,
       Math.max(0.02, cap.y - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET)
@@ -933,11 +1080,404 @@ function buildRoadGeometries(
 
   return {
     roadGeo: makeGeo(rPos, rNorm, rUv),
-    markingGeo: makeGeo(mPos, mNorm, mUv),
+    whiteMarkingGeo: makeGeo(wmPos, wmNorm, wmUv),
+    yellowMarkingGeo: makeGeo(ymPos, ymNorm, ymUv),
+    curbGeo: makeGeo(curbPos, curbNorm, curbUv),
+    sidewalkGeo: makeGeo(swPos, swNorm, swUv),
     guardrailGeo: makeGeo(gPos, gNorm, gUv),
     boxGirderGeo: makeGeo(boxPos, boxNorm, boxUv),
     chamferBeamGeo: makeGeo(chPos, chNorm, chUv),
     pierGeo: makeGeo(pPos, pNorm, pUv),
+  };
+}
+
+/**
+ * InstancedMesh zebra crosswalk stripes + 1.8m-offset thick white stop lines.
+ */
+function buildCrosswalksAndStopLines(
+  plan: RoadDetailsPlan,
+  whiteMat: THREE.MeshBasicMaterial
+): { group: THREE.Group; disposables: Array<{ dispose: () => void }> } {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+
+  const allStripes = plan.crosswalkGroups.flatMap((g) => g.stripes);
+  const allStops = plan.crosswalkGroups.flatMap((g) => g.stopLines);
+
+  const unitPlane = new THREE.PlaneGeometry(1, 1);
+  unitPlane.rotateX(-Math.PI / 2);
+  disposables.push(unitPlane);
+
+  const dummy = new THREE.Object3D();
+
+  if (allStripes.length > 0) {
+    const stripeMesh = new THREE.InstancedMesh(unitPlane, whiteMat, allStripes.length);
+    for (let i = 0; i < allStripes.length; i++) {
+      const s = allStripes[i];
+      dummy.position.set(s.x, s.y, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(s.width, 1, s.length);
+      dummy.updateMatrix();
+      stripeMesh.setMatrixAt(i, dummy.matrix);
+    }
+    stripeMesh.instanceMatrix.needsUpdate = true;
+    stripeMesh.computeBoundingSphere();
+    group.add(stripeMesh);
+  }
+
+  if (allStops.length > 0) {
+    const stopMesh = new THREE.InstancedMesh(unitPlane, whiteMat, allStops.length);
+    for (let i = 0; i < allStops.length; i++) {
+      const sl = allStops[i];
+      dummy.position.set(sl.x, sl.y, sl.z);
+      dummy.rotation.set(0, sl.yaw, 0);
+      dummy.scale.set(sl.width, 1, sl.depth);
+      dummy.updateMatrix();
+      stopMesh.setMatrixAt(i, dummy.matrix);
+    }
+    stopMesh.instanceMatrix.needsUpdate = true;
+    stopMesh.computeBoundingSphere();
+    group.add(stopMesh);
+  }
+
+  return { group, disposables };
+}
+
+/**
+ * InstancedMesh transparent Canvas-textured directional lane arrows on asphalt (~6m behind stop lines).
+ */
+function buildLaneArrowMeshes(
+  arrows: LaneArrowSpec[],
+  maxAniso: number
+): {
+  group: THREE.Group;
+  materials: THREE.MeshBasicMaterial[];
+  disposables: Array<{ dispose: () => void }>;
+} {
+  const group = new THREE.Group();
+  const materials: THREE.MeshBasicMaterial[] = [];
+  const disposables: Array<{ dispose: () => void }> = [];
+  if (arrows.length === 0) return { group, materials, disposables };
+
+  const texSet = createLaneArrowTextures(maxAniso);
+  disposables.push(texSet);
+
+  const arrowGeo = new THREE.PlaneGeometry(1.75, 4.65);
+  arrowGeo.rotateX(-Math.PI / 2);
+  disposables.push(arrowGeo);
+
+  const buckets: Record<LaneArrowKind, LaneArrowSpec[]> = {
+    straight: [],
+    left: [],
+    right: [],
+    straight_left: [],
+    straight_right: [],
+  };
+  for (const a of arrows) buckets[a.kind].push(a);
+
+  const dummy = new THREE.Object3D();
+  for (const kind of Object.keys(buckets) as LaneArrowKind[]) {
+    const list = buckets[kind];
+    if (list.length === 0) continue;
+    const mat = new THREE.MeshBasicMaterial({
+      map: texSet.byKind[kind],
+      color: 0xf4f6f9,
+      transparent: true,
+      alphaTest: 0.06,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    materials.push(mat);
+    disposables.push(mat);
+
+    const mesh = new THREE.InstancedMesh(arrowGeo, mat, list.length);
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      dummy.position.set(a.x, a.y, a.z);
+      dummy.rotation.set(0, a.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+  }
+
+  return { group, materials, disposables };
+}
+
+/**
+ * Builds overhead Chinese destination gantries/cantilevers (clearHeight >= 6.75m,
+ * every pillar strictly >= 1.25m outside all road edges), red-ring speed limit signs,
+ * and blue-white intersection street name blades.
+ */
+function buildRoadSignageGroup(
+  gantries: DestinationGantrySpec[],
+  speedSigns: SpeedLimitSignSpec[],
+  streetNameSigns: StreetNameSignSpec[],
+  maxAniso: number,
+  initialMode: LightingMode
+): {
+  group: THREE.Group;
+  applyLighting: (mode: LightingMode) => void;
+  disposables: Array<{ dispose: () => void }>;
+} {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const signBoardMats: THREE.MeshStandardMaterial[] = [];
+
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0xb6bec9,
+    roughness: 0.44,
+    metalness: 0.58,
+  });
+  const baseFootingMat = new THREE.MeshStandardMaterial({
+    color: 0x525a66,
+    roughness: 0.85,
+    metalness: 0.14,
+  });
+  const signBackMat = new THREE.MeshStandardMaterial({
+    color: 0x7a838f,
+    roughness: 0.58,
+    metalness: 0.45,
+  });
+  disposables.push(steelMat, baseFootingMat, signBackMat);
+
+  const getSignEmissive = (mode: LightingMode) =>
+    mode === 'night' ? 0.68 : mode === 'dusk' ? 0.34 : 0.08;
+  const initEmissive = getSignEmissive(initialMode);
+
+  // 1. Overhead Destination Gantries / Cantilevers
+  const pillarUnitGeo = new THREE.CylinderGeometry(0.22, 0.26, 1, 10);
+  const footingGeo = new THREE.BoxGeometry(0.95, 0.72, 0.95);
+  const beamUnitGeo = new THREE.BoxGeometry(1, 0.24, 0.24);
+  const strutUnitGeo = new THREE.BoxGeometry(0.12, 1, 0.12);
+  disposables.push(pillarUnitGeo, footingGeo, beamUnitGeo, strutUnitGeo);
+
+  for (const g of gantries) {
+    const gGroup = new THREE.Group();
+    const rightX = -g.fwdZ;
+    const rightZ = g.fwdX;
+
+    const boardW = Math.min(8.4, Math.max(5.8, g.roadWidth * 0.76));
+    const boardH = boardW * (384 / 1024);
+    const boardBottomY = g.y + g.clearHeight; // Strictly >= 6.75m above road surface
+    const boardCenterY = boardBottomY + boardH * 0.5;
+    const beamLowY = boardBottomY + 0.48;
+    const beamHighY = boardBottomY + boardH - 0.36;
+    const pillarTopY = beamHighY + 0.38;
+
+    // Grounded roadside steel pillars strictly at verified world coordinates
+    const pillarLocalXs: number[] = [];
+    for (const p of g.pillars) {
+      const span = placeVertical(pillarTopY, p.baseY);
+      const col = new THREE.Mesh(pillarUnitGeo, steelMat);
+      col.scale.set(1, span.height, 1);
+      col.position.set(p.x, span.centerY, p.z);
+      gGroup.add(col);
+
+      const foot = new THREE.Mesh(footingGeo, baseFootingMat);
+      foot.position.set(p.x, p.baseY + 0.36, p.z);
+      foot.rotation.y = g.yaw;
+      gGroup.add(foot);
+
+      const lx = (p.x - g.x) * rightX + (p.z - g.z) * rightZ;
+      pillarLocalXs.push(lx);
+    }
+
+    // Overhead horizontal truss assembly aligned with gantry heading (local +Z faces oncoming drivers)
+    const truss = new THREE.Group();
+    truss.position.set(g.x, 0, g.z);
+    truss.rotation.y = g.yaw;
+
+    let armStartX: number;
+    let armEndX: number;
+    if (g.structure === 'gantry' && pillarLocalXs.length >= 2) {
+      armStartX = Math.min(pillarLocalXs[0], pillarLocalXs[1]);
+      armEndX = Math.max(pillarLocalXs[0], pillarLocalXs[1]);
+    } else {
+      const px = pillarLocalXs[0] ?? g.cantileverSide * (g.roadWidth * 0.5 + 1.8);
+      const tipX = -Math.sign(px || 1) * (boardW * 0.5 + 0.35);
+      armStartX = Math.min(px, tipX);
+      armEndX = Math.max(px, tipX);
+    }
+    const armSpan = Math.max(2.0, armEndX - armStartX);
+    const armMidX = (armStartX + armEndX) * 0.5;
+
+    for (const by of [beamLowY, beamHighY]) {
+      const beam = new THREE.Mesh(beamUnitGeo, steelMat);
+      beam.scale.set(armSpan, 1, 1);
+      beam.position.set(armMidX, by, 0);
+      truss.add(beam);
+    }
+
+    // Vertical truss web struts between upper & lower crossbeams
+    const strutH = Math.max(0.6, beamHighY - beamLowY);
+    const strutCount = Math.max(3, Math.floor(armSpan / 2.2));
+    for (let si = 0; si <= strutCount; si++) {
+      const sx = armStartX + (armSpan * si) / strutCount;
+      const strut = new THREE.Mesh(strutUnitGeo, steelMat);
+      strut.scale.set(1, strutH, 1);
+      strut.position.set(sx, (beamLowY + beamHighY) * 0.5, 0);
+      truss.add(strut);
+    }
+
+    // High-contrast Chinese destination signboard (front face toward oncoming drivers + solid aluminum back)
+    const signTex = createDestinationSignTexture(g.theme, g.lines, g.subtitle, maxAniso);
+    const signMat = new THREE.MeshStandardMaterial({
+      map: signTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: signTex,
+      emissiveIntensity: initEmissive,
+      roughness: 0.42,
+      metalness: 0.08,
+    });
+    signBoardMats.push(signMat);
+
+    const boardGeo = new THREE.PlaneGeometry(boardW, boardH);
+    const boardMesh = new THREE.Mesh(boardGeo, signMat);
+    boardMesh.position.set(0, boardCenterY, 0.16);
+    truss.add(boardMesh);
+
+    const backGeo = new THREE.BoxGeometry(boardW + 0.08, boardH + 0.08, 0.08);
+    const backMesh = new THREE.Mesh(backGeo, signBackMat);
+    backMesh.position.set(0, boardCenterY, 0.11);
+    truss.add(backMesh);
+
+    disposables.push(signTex, signMat, boardGeo, backGeo);
+    gGroup.add(truss);
+    group.add(gGroup);
+  }
+
+  // 2. Red-Ring Speed Limit Signs (60 / 50 / 40) via InstancedMesh
+  if (speedSigns.length > 0) {
+    const poleGeo = new THREE.CylinderGeometry(0.055, 0.07, 3.45, 8);
+    poleGeo.translate(0, 1.725, 0);
+    const poleInst = new THREE.InstancedMesh(poleGeo, steelMat, speedSigns.length);
+    const backDiscGeo = new THREE.CylinderGeometry(0.51, 0.51, 0.04, 18);
+    backDiscGeo.rotateX(Math.PI / 2);
+    backDiscGeo.translate(0, 3.05, 0.05);
+    const backInst = new THREE.InstancedMesh(backDiscGeo, signBackMat, speedSigns.length);
+
+    const dummy = new THREE.Object3D();
+    const byLimit: Record<60 | 50 | 40, SpeedLimitSignSpec[]> = { 60: [], 50: [], 40: [] };
+    for (let i = 0; i < speedSigns.length; i++) {
+      const s = speedSigns[i];
+      byLimit[s.limit].push(s);
+      dummy.position.set(s.x, s.y, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poleInst.setMatrixAt(i, dummy.matrix);
+      backInst.setMatrixAt(i, dummy.matrix);
+    }
+    poleInst.instanceMatrix.needsUpdate = true;
+    backInst.instanceMatrix.needsUpdate = true;
+    group.add(poleInst, backInst);
+    disposables.push(poleGeo, backDiscGeo);
+
+    const faceGeo = new THREE.PlaneGeometry(1.02, 1.02);
+    faceGeo.translate(0, 3.05, 0.08);
+    disposables.push(faceGeo);
+
+    for (const lim of [60, 50, 40] as const) {
+      const list = byLimit[lim];
+      if (list.length === 0) continue;
+      const tex = createSpeedLimitSignTexture(lim, maxAniso);
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: tex,
+        emissiveIntensity: initEmissive * 0.9,
+        transparent: true,
+        alphaTest: 0.35,
+        roughness: 0.4,
+        metalness: 0.06,
+      });
+      signBoardMats.push(mat);
+      disposables.push(tex, mat);
+
+      const inst = new THREE.InstancedMesh(faceGeo, mat, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        dummy.position.set(s.x, s.y, s.z);
+        dummy.rotation.set(0, s.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      group.add(inst);
+    }
+  }
+
+  // 3. Small Blue-White Intersection Street Name Signs
+  if (streetNameSigns.length > 0) {
+    const sPoleGeo = new THREE.CylinderGeometry(0.048, 0.06, 3.1, 8);
+    sPoleGeo.translate(0, 1.55, 0);
+    const sPoleInst = new THREE.InstancedMesh(sPoleGeo, steelMat, streetNameSigns.length);
+    const bladeGeo = new THREE.PlaneGeometry(1.68, 0.52);
+    const bladeBackGeo = new THREE.BoxGeometry(1.72, 0.55, 0.05);
+    disposables.push(sPoleGeo, bladeGeo, bladeBackGeo);
+
+    const texCache = new Map<string, { tex: THREE.CanvasTexture; mat: THREE.MeshStandardMaterial }>();
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < streetNameSigns.length; i++) {
+      const n = streetNameSigns[i];
+      dummy.position.set(n.x, n.y, n.z);
+      dummy.rotation.set(0, n.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      sPoleInst.setMatrixAt(i, dummy.matrix);
+
+      const cacheKey = `${n.streetName}|${n.arrow}|${n.district}`;
+      let entry = texCache.get(cacheKey);
+      if (!entry) {
+        const tex = createStreetNameSignTexture(n.streetName, n.arrow, n.district, maxAniso);
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex,
+          emissive: new THREE.Color(0xffffff),
+          emissiveMap: tex,
+          emissiveIntensity: initEmissive * 0.85,
+          roughness: 0.42,
+          metalness: 0.05,
+        });
+        entry = { tex, mat };
+        texCache.set(cacheKey, entry);
+        signBoardMats.push(mat);
+        disposables.push(tex, mat);
+      }
+
+      const bladeGroup = new THREE.Group();
+      bladeGroup.position.set(n.x, n.y + 2.82, n.z);
+      bladeGroup.rotation.y = n.yaw;
+
+      const back = new THREE.Mesh(bladeBackGeo, signBackMat);
+      const front = new THREE.Mesh(bladeGeo, entry.mat);
+      front.position.z = 0.032;
+      const rear = new THREE.Mesh(bladeGeo, entry.mat);
+      rear.position.z = -0.032;
+      rear.rotation.y = Math.PI;
+      bladeGroup.add(back, front, rear);
+      group.add(bladeGroup);
+    }
+    sPoleInst.instanceMatrix.needsUpdate = true;
+    group.add(sPoleInst);
+  }
+
+  return {
+    group,
+    applyLighting: (mode: LightingMode) => {
+      const em = getSignEmissive(mode);
+      for (const m of signBoardMats) {
+        m.emissiveIntensity = em;
+      }
+    },
+    disposables,
   };
 }
 
@@ -1479,17 +2019,19 @@ export function buildCityWorld(
   root.add(mountains);
   disposables.push(mountains.geometry, mountainMat);
 
-  // Roads, dashed lane markings, and bridge guardrails/piers (piers extend into rivers!)
-  const asphaltTex = createAsphaltTexture(maxAniso);
-  disposables.push(asphaltTex.map, asphaltTex.bumpMap);
+  // Roads, Chinese standard lane markings, curbs/sidewalks, crosswalks, arrows, signage & bridge girders/piers
+  const asphaltTex = createWornAsphaltTextures(maxAniso);
+  const curbSwTex = createGraniteCurbAndSidewalkTextures(maxAniso);
+  disposables.push(asphaltTex, curbSwTex);
 
   const roadMat = new THREE.MeshStandardMaterial({
     color: LIGHTING_PRESETS[initialMode].roadColor,
     map: asphaltTex.map,
     bumpMap: asphaltTex.bumpMap,
-    bumpScale: 0.12,
-    roughness: 0.88,
-    metalness: 0.05,
+    bumpScale: 0.08,
+    roughnessMap: asphaltTex.roughnessMap,
+    roughness: 0.9,
+    metalness: 0.04,
     envMapIntensity: 0.16,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -1503,7 +2045,29 @@ export function buildCityWorld(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  disposables.push(markingMat);
+  const yellowMarkingMat = new THREE.MeshBasicMaterial({
+    color: initialMode === 'night' ? 0xffcb45 : 0xf4b928,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const curbMat = new THREE.MeshStandardMaterial({
+    color: initialMode === 'day' ? 0xe0e4ea : initialMode === 'dusk' ? 0x8e909e : 0x525b6d,
+    map: curbSwTex.curb,
+    roughness: 0.84,
+    metalness: 0.05,
+    envMapIntensity: 0.14,
+  });
+  const sidewalkMat = new THREE.MeshStandardMaterial({
+    color: initialMode === 'day' ? 0xdadce0 : initialMode === 'dusk' ? 0x84828d : 0x454d5e,
+    map: curbSwTex.sidewalk,
+    roughness: 0.9,
+    metalness: 0.03,
+    envMapIntensity: 0.1,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  disposables.push(markingMat, yellowMarkingMat, curbMat, sidewalkMat);
 
   const guardrailMat = new THREE.MeshStandardMaterial({
     color: 0xa8b1be, // Distinct light-gray concrete safety barrier above deck
@@ -1543,21 +2107,39 @@ export function buildCityWorld(
   const jointCaps = collectElevatedJointCaps(map.roads, elevatedSegs);
   const visualGuardrails = getMapVisualGuardrailSegments(map);
   const pierSpecs = collectBridgePierSpecs(map.roads, map.water);
+  const roadDetails = buildRoadDetailsPlan(map);
   const roadGeos = buildRoadGeometries(
     map.roads,
     visualGuardrails,
     jointCaps,
-    pierSpecs
+    pierSpecs,
+    roadDetails.markings,
+    roadDetails.curbSegments
   );
   if (roadGeos.roadGeo) {
     const roadMesh = new THREE.Mesh(roadGeos.roadGeo, roadMat);
     root.add(roadMesh);
     disposables.push(roadGeos.roadGeo);
   }
-  if (roadGeos.markingGeo) {
-    const markingMesh = new THREE.Mesh(roadGeos.markingGeo, markingMat);
-    root.add(markingMesh);
-    disposables.push(roadGeos.markingGeo);
+  if (roadGeos.whiteMarkingGeo) {
+    const whiteMarkingMesh = new THREE.Mesh(roadGeos.whiteMarkingGeo, markingMat);
+    root.add(whiteMarkingMesh);
+    disposables.push(roadGeos.whiteMarkingGeo);
+  }
+  if (roadGeos.yellowMarkingGeo) {
+    const yellowMarkingMesh = new THREE.Mesh(roadGeos.yellowMarkingGeo, yellowMarkingMat);
+    root.add(yellowMarkingMesh);
+    disposables.push(roadGeos.yellowMarkingGeo);
+  }
+  if (roadGeos.curbGeo) {
+    const curbMesh = new THREE.Mesh(roadGeos.curbGeo, curbMat);
+    root.add(curbMesh);
+    disposables.push(roadGeos.curbGeo);
+  }
+  if (roadGeos.sidewalkGeo) {
+    const sidewalkMesh = new THREE.Mesh(roadGeos.sidewalkGeo, sidewalkMat);
+    root.add(sidewalkMesh);
+    disposables.push(roadGeos.sidewalkGeo);
   }
   if (roadGeos.guardrailGeo) {
     const guardrailMesh = new THREE.Mesh(roadGeos.guardrailGeo, guardrailMat);
@@ -1579,6 +2161,27 @@ export function buildCityWorld(
     root.add(pierMesh);
     disposables.push(roadGeos.pierGeo);
   }
+
+  // InstancedMesh Zebra Crossings + Stop Lines (54 OSM crossings + 16 signals + major junctions)
+  const crosswalkRig = buildCrosswalksAndStopLines(roadDetails, markingMat);
+  root.add(crosswalkRig.group);
+  disposables.push(...crosswalkRig.disposables);
+
+  // InstancedMesh Directional Road-Surface Lane Arrows (~6m behind stop lines)
+  const laneArrowRig = buildLaneArrowMeshes(roadDetails.laneArrows, maxAniso);
+  root.add(laneArrowRig.group);
+  disposables.push(...laneArrowRig.disposables);
+
+  // Overhead Destination Gantries/Cantilevers + Speed Limit Signs + Street Name Signs
+  const signageRig = buildRoadSignageGroup(
+    roadDetails.gantries,
+    roadDetails.speedSigns,
+    roadDetails.streetNameSigns,
+    maxAniso,
+    initialMode
+  );
+  root.add(signageRig.group);
+  disposables.push(...signageRig.disposables);
 
   // Categorized Buildings (5 facade sets + Raffles City + Grand Theatre) + rooftop boxes & aviation beacons
   const facadeLib = createFacadeTextureLibrary(maxAniso);
@@ -1796,6 +2399,19 @@ export function buildCityWorld(
     roadMat.color.setHex(cfg.roadColor);
     mountainMat.color.setHex(cfg.mountainColor);
     markingMat.color.setHex(cfg.markingColor);
+    yellowMarkingMat.color.setHex(
+      mode === 'night' ? 0xffcb45 : mode === 'dusk' ? 0xf5bc32 : 0xf2b724
+    );
+    curbMat.color.setHex(
+      mode === 'day' ? 0xe0e4ea : mode === 'dusk' ? 0x8e909e : 0x525b6d
+    );
+    sidewalkMat.color.setHex(
+      mode === 'day' ? 0xdadce0 : mode === 'dusk' ? 0x84828d : 0x454d5e
+    );
+    for (const arrowMat of laneArrowRig.materials) {
+      arrowMat.color.setHex(cfg.markingColor);
+    }
+    signageRig.applyLighting(mode);
 
     const concreteEmissive = mode === 'day' ? 0.0 : mode === 'dusk' ? 0.2 : 0.34;
     guardrailMat.emissiveIntensity = concreteEmissive * 0.65;

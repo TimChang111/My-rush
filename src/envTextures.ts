@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { DestinationSignLine, LaneArrowKind } from './roadDetails';
 import { BuildingCategory } from './types';
 
 export interface FacadeTextureSet {
@@ -827,3 +828,622 @@ export function createPoiSignTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   return { tex, aspect: w / h, isVertical: true };
 }
+
+/**
+ * High-detail 512x512 seamless worn dark-gray asphalt texture set (represents 8m x 8m):
+ * fine mineral aggregate speckle, soft weathered tonal patches, and subtle wheel-track sheen.
+ */
+export function createWornAsphaltTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  dispose: () => void;
+} {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+
+  const b = document.createElement('canvas');
+  b.width = size;
+  b.height = size;
+  const bCtx = b.getContext('2d')!;
+
+  const r = document.createElement('canvas');
+  r.width = size;
+  r.height = size;
+  const rCtx = r.getContext('2d')!;
+
+  // Base worn dark-gray Chongqing asphalt (deep weathered charcoal, balanced for day/dusk/night tints)
+  ctx.fillStyle = '#484d55';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#dcdcdc';
+  rCtx.fillRect(0, 0, size, size);
+
+  const rnd = makeRng(904217);
+
+  // 1. Seamless low-frequency weathering patches (wrapped across all 9 tile neighbors)
+  for (let i = 0; i < 64; i++) {
+    const x = rnd() * size;
+    const y = rnd() * size;
+    const rx = 22 + rnd() * 58;
+    const ry = 26 + rnd() * 72;
+    const darker = rnd() < 0.55;
+    const alpha = 0.04 + rnd() * 0.055;
+    ctx.fillStyle = darker
+      ? `rgba(34, 38, 44, ${alpha.toFixed(3)})`
+      : `rgba(104, 110, 120, ${alpha.toFixed(3)})`;
+    rCtx.fillStyle = darker ? 'rgba(186, 186, 186, 0.14)' : 'rgba(235, 235, 235, 0.12)';
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        ctx.beginPath();
+        ctx.ellipse(x + ox, y + oy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        rCtx.beginPath();
+        rCtx.ellipse(x + ox, y + oy, rx, ry, 0, 0, Math.PI * 2);
+        rCtx.fill();
+      }
+    }
+  }
+
+  // 2. Subtle longitudinal tire wear bands (very faint dark polished wheel-track streaks along V)
+  const trackPositions = [0.16, 0.34, 0.66, 0.84];
+  for (const frac of trackPositions) {
+    const cx = frac * size;
+    const halfBand = size * 0.068;
+    const grad = ctx.createLinearGradient(cx - halfBand, 0, cx + halfBand, 0);
+    grad.addColorStop(0.0, 'rgba(26, 29, 36, 0.0)');
+    grad.addColorStop(0.5, 'rgba(26, 29, 36, 0.13)');
+    grad.addColorStop(1.0, 'rgba(26, 29, 36, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - halfBand, 0, halfBand * 2, size);
+
+    const rGrad = rCtx.createLinearGradient(cx - halfBand, 0, cx + halfBand, 0);
+    rGrad.addColorStop(0.0, 'rgba(165, 165, 165, 0.0)');
+    rGrad.addColorStop(0.5, 'rgba(165, 165, 165, 0.24)');
+    rGrad.addColorStop(1.0, 'rgba(165, 165, 165, 0.0)');
+    rCtx.fillStyle = rGrad;
+    rCtx.fillRect(cx - halfBand, 0, halfBand * 2, size);
+  }
+
+  // 3. Multi-scale crushed basalt & quartz mineral aggregate grain (tactile real asphalt look)
+  for (let i = 0; i < 24000; i++) {
+    const x = Math.floor(rnd() * size);
+    const y = Math.floor(rnd() * size);
+    const sz = rnd() < 0.78 ? 1 : rnd() < 0.95 ? 2 : 3;
+    const pick = rnd();
+    let v: number;
+    let bv: number;
+    if (pick < 0.45) {
+      v = 50 + Math.floor(rnd() * 16); // dark basalt grain
+      bv = 82 + Math.floor(rnd() * 34);
+    } else if (pick < 0.86) {
+      v = 72 + Math.floor(rnd() * 16); // mid aggregate
+      bv = 122 + Math.floor(rnd() * 32);
+    } else {
+      v = 94 + Math.floor(rnd() * 20); // fine pale mineral grit (subtle, realistic)
+      bv = 158 + Math.floor(rnd() * 40);
+    }
+    ctx.fillStyle = `rgb(${v},${v + 2},${v + 4})`;
+    ctx.fillRect(x, y, sz, sz);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(x, y, sz, sz);
+  }
+
+  // 4. Delicate weathered bitumen hairline tar seams (very subtle, seamless)
+  ctx.strokeStyle = 'rgba(34, 37, 44, 0.22)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 6; i++) {
+    let px = rnd() * size;
+    let py = rnd() * size;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    for (let st = 0; st < 7; st++) {
+      px += (rnd() - 0.5) * 28;
+      py += 10 + rnd() * 22;
+      ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+
+  const map = setupRepeatTex(c, maxAniso, true, 1, 1);
+  const bumpMap = setupRepeatTex(b, maxAniso, false, 1, 1);
+  const roughnessMap = setupRepeatTex(r, maxAniso, false, 1, 1);
+  return {
+    map,
+    bumpMap,
+    roughnessMap,
+    dispose: () => {
+      map.dispose();
+      bumpMap.dispose();
+      roughnessMap.dispose();
+    },
+  };
+}
+
+/**
+ * Light-gray Chongqing granite curbstone block texture + urban sidewalk slab paving texture.
+ */
+export function createGraniteCurbAndSidewalkTextures(maxAniso: number): {
+  curb: THREE.CanvasTexture;
+  sidewalk: THREE.CanvasTexture;
+  dispose: () => void;
+} {
+  // 1. Granite curbstone blocks (4m repeat along length)
+  const cc = document.createElement('canvas');
+  cc.width = 256;
+  cc.height = 128;
+  const cCtx = cc.getContext('2d')!;
+  cCtx.fillStyle = '#bcc3cc';
+  cCtx.fillRect(0, 0, 256, 128);
+
+  const rnd1 = makeRng(441188);
+  // 4 granite curb block modules per tile
+  for (let blk = 0; blk < 4; blk++) {
+    const x0 = blk * 64;
+    const tone = 180 + Math.floor((rnd1() - 0.5) * 18);
+    cCtx.fillStyle = `rgb(${tone}, ${tone + 3}, ${tone + 7})`;
+    cCtx.fillRect(x0 + 2, 0, 60, 128);
+    // Crisp dark joint mortar between granite blocks
+    cCtx.fillStyle = 'rgba(68, 74, 84, 0.55)';
+    cCtx.fillRect(x0, 0, 2, 128);
+    cCtx.fillRect(x0 + 62, 0, 2, 128);
+  }
+  // Fine granite mica speckle
+  for (let i = 0; i < 2400; i++) {
+    const x = Math.floor(rnd1() * 256);
+    const y = Math.floor(rnd1() * 128);
+    const v = rnd1() < 0.5 ? 145 + Math.floor(rnd1() * 25) : 210 + Math.floor(rnd1() * 32);
+    cCtx.fillStyle = `rgba(${v},${v},${v + 4},0.48)`;
+    cCtx.fillRect(x, y, 2, 2);
+  }
+
+  // 2. Narrow sidewalk paving slabs (4m x 4m tile)
+  const sc = document.createElement('canvas');
+  sc.width = 256;
+  sc.height = 256;
+  const sCtx = sc.getContext('2d')!;
+  sCtx.fillStyle = '#c4c7cc';
+  sCtx.fillRect(0, 0, 256, 256);
+
+  const rnd2 = makeRng(552299);
+  const step = 32;
+  for (let row = 0; row < 8; row++) {
+    const off = (row % 2) * 16;
+    for (let col = -1; col < 9; col++) {
+      const v = 186 + Math.floor((rnd2() - 0.5) * 20);
+      sCtx.fillStyle = `rgb(${v}, ${v + 1}, ${v + 4})`;
+      sCtx.fillRect(col * step + off + 1, row * step + 1, step - 2, step - 2);
+    }
+  }
+  sCtx.strokeStyle = 'rgba(92, 96, 106, 0.34)';
+  sCtx.lineWidth = 1.5;
+  for (let y = 0; y <= 256; y += step) {
+    sCtx.beginPath();
+    sCtx.moveTo(0, y);
+    sCtx.lineTo(256, y);
+    sCtx.stroke();
+  }
+  for (let i = 0; i < 2800; i++) {
+    const x = Math.floor(rnd2() * 256);
+    const y = Math.floor(rnd2() * 256);
+    const v = rnd2() < 0.5 ? 148 : 224;
+    sCtx.fillStyle = `rgba(${v},${v},${v},0.28)`;
+    sCtx.fillRect(x, y, 2, 2);
+  }
+
+  const curb = setupRepeatTex(cc, maxAniso, true, 1, 1);
+  const sidewalk = setupRepeatTex(sc, maxAniso, true, 1, 1);
+  return {
+    curb,
+    sidewalk,
+    dispose: () => {
+      curb.dispose();
+      sidewalk.dispose();
+    },
+  };
+}
+
+/**
+ * Chongqing Binjiang dark-gray layered ashlar stone / concrete retaining floodwall
+ * texture + light-gray riverside granite promenade coping texture.
+ */
+export function createRiverbankFloodwallTextures(maxAniso: number): {
+  wall: THREE.CanvasTexture;
+  coping: THREE.CanvasTexture;
+  dispose: () => void;
+} {
+  // 1. Stratified Chongqing stone masonry / concrete floodwall (12m wide x ~2.6m tall)
+  const w = 512;
+  const h = 256;
+  const wc = document.createElement('canvas');
+  wc.width = w;
+  wc.height = h;
+  const ctx = wc.getContext('2d')!;
+
+  // Base vertical dampness gradient: clean slate gray near top -> wet dark river stone at waterline
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0.0, '#78808c');
+  bg.addColorStop(0.18, '#666e79');
+  bg.addColorStop(0.68, '#535b66');
+  bg.addColorStop(0.84, '#3a424c');
+  bg.addColorStop(1.0, '#262e36');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const rnd = makeRng(663311);
+
+  // Upper concrete coping fascia lip band
+  ctx.fillStyle = '#9aa3b0';
+  ctx.fillRect(0, 0, w, 24);
+  ctx.fillStyle = 'rgba(28, 34, 42, 0.55)';
+  ctx.fillRect(0, 24, w, 5);
+
+  // Horizontal layered Chongqing ashlar stone block courses (y = 29..220)
+  const courseH = 26;
+  const blockW = 64;
+  for (let row = 0; row < 7; row++) {
+    const y0 = 29 + row * courseH;
+    const off = (row % 2) * (blockW * 0.5);
+    const wetFactor = row >= 5 ? 0.72 : row >= 4 ? 0.86 : 1.0;
+    for (let x = -blockW; x < w + blockW; x += blockW) {
+      const base = Math.floor((88 + (rnd() - 0.5) * 26) * wetFactor);
+      ctx.fillStyle = `rgb(${base}, ${base + 4}, ${base + 10})`;
+      ctx.fillRect(x + off + 2, y0 + 2, blockW - 4, courseH - 4);
+      // Subtle top highlight & bottom bevel shadow per masonry course
+      ctx.fillStyle = 'rgba(215, 224, 236, 0.10)';
+      ctx.fillRect(x + off + 2, y0 + 2, blockW - 4, 3);
+      ctx.fillStyle = 'rgba(20, 24, 30, 0.32)';
+      ctx.fillRect(x + off + 2, y0 + courseH - 4, blockW - 4, 2);
+    }
+    // Deep recessed horizontal tier joint
+    ctx.fillStyle = 'rgba(22, 26, 34, 0.52)';
+    ctx.fillRect(0, y0, w, 2);
+  }
+
+  // Prominent vertical concrete expansion joints + drainage weep-holes
+  for (let x = 0; x < w; x += 128) {
+    ctx.fillStyle = 'rgba(20, 24, 30, 0.56)';
+    ctx.fillRect(x, 24, 4, h - 24);
+    // Recessed square storm-drainage weep hole
+    ctx.fillStyle = '#1b2028';
+    ctx.fillRect(x + 56, 134, 14, 14);
+    ctx.fillStyle = 'rgba(22, 28, 34, 0.28)';
+    ctx.fillRect(x + 58, 148, 10, 56); // vertical runoff stain
+  }
+
+  // Coarse concrete/stone surface speckle
+  for (let i = 0; i < 4800; i++) {
+    const x = Math.floor(rnd() * w);
+    const y = Math.floor(rnd() * h);
+    const v = rnd() < 0.5 ? 45 + Math.floor(rnd() * 30) : 130 + Math.floor(rnd() * 45);
+    ctx.fillStyle = `rgba(${v},${v + 2},${v + 6},0.22)`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // 2. Light-gray granite promenade coping slab texture
+  const cc = document.createElement('canvas');
+  cc.width = 256;
+  cc.height = 128;
+  const cCtx = cc.getContext('2d')!;
+  cCtx.fillStyle = '#c4cbd4';
+  cCtx.fillRect(0, 0, 256, 128);
+  const rnd2 = makeRng(774422);
+  for (let col = 0; col < 4; col++) {
+    const v = 192 + Math.floor((rnd2() - 0.5) * 16);
+    cCtx.fillStyle = `rgb(${v}, ${v + 3}, ${v + 7})`;
+    cCtx.fillRect(col * 64 + 2, 2, 60, 124);
+    cCtx.fillStyle = 'rgba(78, 86, 98, 0.45)';
+    cCtx.fillRect(col * 64, 0, 2, 128);
+  }
+  cCtx.fillStyle = 'rgba(240, 244, 248, 0.35)';
+  cCtx.fillRect(0, 0, 256, 8);
+  cCtx.fillStyle = 'rgba(65, 72, 82, 0.32)';
+  cCtx.fillRect(0, 120, 256, 8);
+
+  const wall = setupRepeatTex(wc, maxAniso, true, 1, 1);
+  const coping = setupRepeatTex(cc, maxAniso, true, 1, 1);
+  return {
+    wall,
+    coping,
+    dispose: () => {
+      wall.dispose();
+      coping.dispose();
+    },
+  };
+}
+
+/**
+ * Crisp transparent Chinese GB 5768 road-surface directional lane arrow textures.
+ * Canvas UP (y -> 0) maps to local -Z (driving forward direction).
+ */
+export function createLaneArrowTextures(maxAniso: number): {
+  byKind: Record<LaneArrowKind, THREE.CanvasTexture>;
+  dispose: () => void;
+} {
+  const makeArrow = (kind: LaneArrowKind): THREE.CanvasTexture => {
+    const w = 256;
+    const h = 512;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.fillStyle = '#f3f5f8';
+    ctx.strokeStyle = '#f3f5f8';
+    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'butt';
+
+    const drawStraight = (cx: number) => {
+      // Main vertical shaft
+      ctx.fillRect(cx - 18, 132, 36, 356);
+      // Elongated triangular tip pointing UP (y = 22)
+      ctx.beginPath();
+      ctx.moveTo(cx, 22);
+      ctx.lineTo(cx - 58, 152);
+      ctx.lineTo(cx + 58, 152);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    const drawTurnBranch = (cx: number, side: -1 | 1, withStem: boolean) => {
+      if (withStem) {
+        ctx.fillRect(cx - 18, 228, 36, 260);
+      }
+      // Smooth bent horizontal branch + crisp arrowhead pointing left (-1) or right (+1)
+      ctx.beginPath();
+      ctx.moveTo(cx, 276);
+      ctx.quadraticCurveTo(cx, 198, cx + side * 66, 198);
+      ctx.lineWidth = 34;
+      ctx.stroke();
+
+      const tipX = cx + side * 116;
+      const baseX = cx + side * 52;
+      ctx.beginPath();
+      ctx.moveTo(tipX, 198);
+      ctx.lineTo(baseX, 136);
+      ctx.lineTo(baseX, 260);
+      ctx.closePath();
+      ctx.fill();
+    };
+
+    if (kind === 'straight') {
+      drawStraight(128);
+    } else if (kind === 'left') {
+      drawTurnBranch(152, -1, true);
+    } else if (kind === 'right') {
+      drawTurnBranch(104, 1, true);
+    } else if (kind === 'straight_left') {
+      drawStraight(156);
+      drawTurnBranch(156, -1, false);
+    } else {
+      drawStraight(100);
+      drawTurnBranch(100, 1, false);
+    }
+
+    // Subtle weathered asphalt micro-speckle cutout so arrows feel genuinely painted on asphalt
+    const rnd = makeRng(kind.length * 1337 + 991);
+    ctx.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 420; i++) {
+      const px = Math.floor(rnd() * w);
+      const py = Math.floor(rnd() * h);
+      ctx.fillStyle = `rgba(0,0,0,${(0.15 + rnd() * 0.25).toFixed(2)})`;
+      ctx.fillRect(px, py, 3, 3);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAniso;
+    return tex;
+  };
+
+  const byKind: Record<LaneArrowKind, THREE.CanvasTexture> = {
+    straight: makeArrow('straight'),
+    left: makeArrow('left'),
+    right: makeArrow('right'),
+    straight_left: makeArrow('straight_left'),
+    straight_right: makeArrow('straight_right'),
+  };
+
+  return {
+    byKind,
+    dispose: () => {
+      for (const tex of Object.values(byKind)) tex.dispose();
+    },
+  };
+}
+
+/**
+ * High-contrast 1024x384 Chinese overhead gantry / cantilever destination signboard.
+ * Blue (#0f4d9e) for urban arterials, Green (#0b6e42) for expressways / cross-river bridges.
+ */
+export function createDestinationSignTexture(
+  theme: 'blue' | 'green',
+  lines: DestinationSignLine[],
+  subtitle: string | undefined,
+  maxAniso: number
+): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 384;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  if (theme === 'green') {
+    grad.addColorStop(0, '#0d7e4b');
+    grad.addColorStop(1, '#095c37');
+  } else {
+    grad.addColorStop(0, '#1359b5');
+    grad.addColorStop(1, '#0d428a');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Crisp double white reflective border (Chinese GB 5768 overhead gantry style)
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 12;
+  ctx.strokeRect(16, 16, w - 32, h - 32);
+
+  const fontFamily = '"Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
+  const rowCount = Math.min(2, lines.length);
+  const contentTop = 34;
+  const contentBot = subtitle ? h - 78 : h - 34;
+  const contentH = contentBot - contentTop;
+
+  for (let i = 0; i < rowCount; i++) {
+    const line = lines[i];
+    const cy =
+      rowCount === 1
+        ? contentTop + contentH * 0.5
+        : contentTop + (i === 0 ? contentH * 0.27 : contentH * 0.74);
+
+    if (i === 1) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(46, contentTop + contentH * 0.5);
+      ctx.lineTo(w - 46, contentTop + contentH * 0.5);
+      ctx.stroke();
+    }
+
+    // Large crisp white directional arrow
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 84px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(line.arrow, 102, cy + 2);
+
+    // Bold readable Chinese destination text (auto-fitted cleanly within board width)
+    const maxTextW = w - 210;
+    let fontSize = rowCount === 1 ? 82 : 68;
+    ctx.font = `900 ${fontSize}px ${fontFamily}`;
+    while (fontSize > 44 && ctx.measureText(line.label).width > maxTextW) {
+      fontSize -= 4;
+      ctx.font = `900 ${fontSize}px ${fontFamily}`;
+    }
+    ctx.textAlign = 'left';
+    ctx.fillText(line.label, 162, cy + 3);
+  }
+
+  if (subtitle) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(28, h - 72, w - 56, 44);
+    ctx.fillStyle = '#ffe27a';
+    ctx.font = `bold 30px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(subtitle, w / 2, h - 50);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Standard Chinese GB 5768 circular speed limit sign (red border, white disc, bold black number).
+ */
+export function createSpeedLimitSignTexture(
+  limit: 60 | 50 | 40,
+  maxAniso: number
+): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, s, s);
+
+  const cx = s / 2;
+  const cy = s / 2;
+
+  // Crisp outer thin white rim
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 122, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Vivid GB 5768 red ring
+  ctx.fillStyle = '#d92222';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 116, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Inner white face
+  ctx.fillStyle = '#fcfcfd';
+  ctx.beginPath();
+  ctx.arc(cx, cy, 88, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bold high-contrast black numerals
+  ctx.fillStyle = '#14171c';
+  ctx.font = '900 106px "Chakra Petch", "Arial Narrow", "Noto Sans TC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(limit), cx, cy + 5);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Standard Chinese urban intersection blue-and-white street-name blade sign.
+ */
+export function createStreetNameSignTexture(
+  streetName: string,
+  arrow: '←' | '→' | '↔',
+  district: '渝中區' | '江北區' | '南岸區',
+  maxAniso: number
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 160;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  // Upper classic Chinese blue street-name band
+  ctx.fillStyle = '#1054ad';
+  ctx.fillRect(0, 0, w, 108);
+  // Lower crisp white district band
+  ctx.fillStyle = '#f3f6fa';
+  ctx.fillRect(0, 108, w, 52);
+
+  // Outer clean frame border
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  const fontFamily = '"Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
+  const label = `${arrow === '←' ? '← ' : ''}${streetName}${arrow === '→' ? ' →' : arrow === '↔' ? ' ↔' : ''}`;
+  let fontSize = 54;
+  ctx.font = `900 ${fontSize}px ${fontFamily}`;
+  while (fontSize > 34 && ctx.measureText(label).width > w - 44) {
+    fontSize -= 3;
+    ctx.font = `900 ${fontSize}px ${fontFamily}`;
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, w / 2, 56);
+
+  ctx.fillStyle = '#123e7a';
+  ctx.font = `bold 26px ${fontFamily}`;
+  ctx.fillText(`重慶 · ${district}`, w / 2, 134);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
