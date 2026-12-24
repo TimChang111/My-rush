@@ -248,6 +248,12 @@ export interface DestinationGantrySpec {
   theme: 'blue' | 'green';
   lines: DestinationSignLine[];
   subtitle?: string;
+  /** Optional opposite-direction blue/green Chinese destination sign on the rear (-Z) face of the 0.14m solid box */
+  rearSign?: {
+    theme: 'blue' | 'green';
+    lines: DestinationSignLine[];
+    subtitle?: string;
+  };
 }
 
 export interface SpeedLimitSignSpec {
@@ -1091,15 +1097,16 @@ export function detectSameLevelIntersections(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Crosswalks + Stop Lines (open-air straight surface segments, 16m dedup)
+// 2. Crosswalks + Stop Lines (open-air straight surface segments, 16m same-road dedup)
 // ---------------------------------------------------------------------------
 export const CROSSWALK_STRIPE_WIDTH = 0.45;
 export const CROSSWALK_STRIPE_LENGTH = 3.6;
-export const STOP_LINE_OFFSET_BEHIND_CROSSWALK = 2.6; // m clear gap behind zebra outer edge
-export const STOP_LINE_DEPTH = 0.55; // m bold solid pure-white bar along driving axis
-export const STOP_LINE_Y_OFFSET = 0.055; // m strictly above roadY so asphalt never buries/Z-fights stop lines
-export const DASH_STOP_CLEARANCE_BEFORE_STOP_LINE = 1.0; // m minimum gap before stop line (>= 3.6m+ from zebra edge)
-export const CROSSWALK_MIN_SPACING = 16.0; // m spatial deduplication
+export const STOP_LINE_OFFSET_BEHIND_CROSSWALK = 2.5; // m clear asphalt gap behind zebra outer edge
+export const STOP_LINE_DEPTH = 0.65; // m bold solid pure-white bar along driving axis
+export const STOP_LINE_Y_OFFSET = 0.08; // m strictly above roadY so asphalt never eats/Z-fights stop lines
+export const DASH_STOP_CLEARANCE_BEFORE_STOP_LINE = 1.6; // m clean asphalt gap between last dash & stop line
+export const CROSSWALK_STOP_EXCLUSION_RADIUS = CROSSWALK_STRIPE_LENGTH * 0.5 + 3.8; // 5.6m shared exclusion radius around crosswalk center
+export const CROSSWALK_MIN_SPACING = 16.0; // m spatial deduplication along same carriageway
 
 function getApproachingLaneOffsets(road: NormalizedRoad): number[] {
   const hw = road.width * 0.5;
@@ -1144,7 +1151,7 @@ function buildCrosswalkGroup(
   const stripePitch = 0.9; // clean 1:1 white/asphalt rhythm
   const stripeCount = Math.max(3, Math.min(14, Math.floor(usableSpan / stripePitch) + 1));
   const baseRoadY = resolveRoadY ? resolveRoadY(cx, cz, cy) : cy;
-  const markY = baseRoadY + 0.044;
+  const markY = baseRoadY + 0.055;
 
   const stripes: CrosswalkStripeSpec[] = [];
   for (let s = 0; s < stripeCount; s++) {
@@ -1159,8 +1166,8 @@ function buildCrosswalkGroup(
     });
   }
 
-  // Bold 0.55m pure-white stop line strictly 2.6m behind zebra crossing outer edge
-  // (center at 1.8 + 2.6 + 0.275 = 4.675m from crosswalk center), y = roadY + 0.055m!
+  // Bold 0.65m pure-white (#ffffff) stop line strictly 2.5m behind zebra crossing outer edge
+  // (center at 1.8 + 2.5 + 0.325 = 4.625m from crosswalk center), y = roadY + 0.08m!
   const stopDepth = STOP_LINE_DEPTH;
   const stopDist = stripeLen * 0.5 + STOP_LINE_OFFSET_BEHIND_CROSSWALK + stopDepth * 0.5;
   const stopLines: StopLineSpec[] = [];
@@ -1178,7 +1185,7 @@ function buildCrosswalkGroup(
       const sx = cx - oneWayDirX * stopDist;
       const sz = cz - oneWayDirZ * stopDist;
       const stopRoadY = resolveRoadY ? resolveRoadY(sx, sz, baseRoadY) : baseRoadY;
-      const lineSpan = Math.max(2.6, road.width - 0.48);
+      const lineSpan = Math.max(2.8, road.width - 0.24);
       stopLines.push({
         x: sx,
         y: stopRoadY + STOP_LINE_Y_OFFSET,
@@ -1202,8 +1209,8 @@ function buildCrosswalkGroup(
           [ux, uz],
           [-ux, -uz],
         ];
-    const halfSpan = Math.max(2.0, hw - 0.36);
-    const halfCenterOff = 0.22 + halfSpan * 0.5;
+    const halfSpan = Math.max(2.2, hw - 0.16);
+    const halfCenterOff = 0.12 + halfSpan * 0.5;
     for (const [dx, dz] of dirs) {
       const rX = -dz;
       const rZ = dx;
@@ -1289,12 +1296,38 @@ export function collectCrosswalkAndStopLines(
     return bestY;
   };
 
-  const tooCloseToExisting = (x: number, z: number, minDist = CROSSWALK_MIN_SPACING): boolean => {
+  const tooCloseToExisting = (
+    x: number,
+    z: number,
+    candRoadIdx: number,
+    candUx: number,
+    candUz: number,
+    minDist = CROSSWALK_MIN_SPACING
+  ): boolean => {
     const minSq = minDist * minDist;
+    const candRoad = roads[candRoadIdx];
+    const candFwdX = candRoad.o === -1 ? -candUx : candUx;
+    const candFwdZ = candRoad.o === -1 ? -candUz : candUz;
     for (const g of groups) {
       const dx = g.x - x;
       const dz = g.z - z;
-      if (dx * dx + dz * dz < minSq) return true;
+      const dSq = dx * dx + dz * dz;
+      if (dSq >= minSq) continue;
+      // Allow paired crosswalks across a divided boulevard median on opposite-direction carriageways
+      // (e.g. Nanbin Rd, Beiqu Rd, Qiansimen north end) if laterally separated >= 7.0m on distinct roads
+      if (g.roadIdx !== candRoadIdx && dSq >= 7.0 * 7.0) {
+        const gRoad = roads[g.roadIdx];
+        if (candRoad.o && gRoad.o) {
+          const gFwdX = gRoad.o === -1 ? -g.ux : g.ux;
+          const gFwdZ = gRoad.o === -1 ? -g.uz : g.uz;
+          const headingDot = candFwdX * gFwdX + candFwdZ * gFwdZ;
+          const lateralDist = Math.abs(-dx * candUz + dz * candUx);
+          if (headingDot < -0.65 && lateralDist >= 6.2) {
+            continue;
+          }
+        }
+      }
+      return true;
     }
     return false;
   };
@@ -1483,7 +1516,7 @@ export function collectCrosswalkAndStopLines(
       }
     }
     if (isInsideIntersectionCore(px, pz, py)) continue;
-    if (tooCloseToExisting(px, pz, CROSSWALK_MIN_SPACING)) continue;
+    if (tooCloseToExisting(px, pz, snap.roadIdx, useSeg.ux, useSeg.uz, CROSSWALK_MIN_SPACING)) continue;
 
     const grp = buildCrosswalkGroup(
       snap.roadIdx,
@@ -1567,7 +1600,7 @@ export function collectCrosswalkAndStopLines(
         const distToSegEnd = dirSign === 1 ? (1 - check.t) * seg.len : check.t * seg.len;
         if (distToSegEnd < 5.0 && r.p.length <= 2) continue;
         if (isInsideIntersectionCore(check.x, check.z, segY)) continue;
-        if (tooCloseToExisting(check.x, check.z, CROSSWALK_MIN_SPACING)) continue;
+        if (tooCloseToExisting(check.x, check.z, seg.roadIdx, seg.ux, seg.uz, CROSSWALK_MIN_SPACING)) continue;
 
         const grp = buildCrosswalkGroup(
           seg.roadIdx,
@@ -2004,42 +2037,66 @@ export function collectRoadMarkings(
           }
         }
 
-        // 2. Crosswalk & stop-line clearance:
+        // 2. Shared Crosswalk & Stop-Line Exclusion List:
+        //    - Every crosswalk & its stop line defines an exclusion zone of radius >= halfDepth + 3.8m (5.6m)
+        //      plus oriented upstream pre-stop clearance (>= 1.6m before the 0.65m thick stop line).
         //    - yellow_solid: truncate 9.0m before crosswalks
-        //    - white_dash: stop >= 1.0m BEFORE every stop line (>= 3.6m+ from crosswalk outer edge)
-        //    - white_solid: do not cross through zebra stripes
+        //    - white_dash: strictly clip any dash falling within 5.6m radius of crosswalk center OR
+        //      within the stop line + 1.6m pre-stop buffer!
+        //    - white_solid: do not cross through zebra stripes or stop lines
         const cws = cwBuckets.get(k);
         if (cws) {
+          const exclRadSq = CROSSWALK_STOP_EXCLUSION_RADIUS * CROSSWALK_STOP_EXCLUSION_RADIUS;
           for (let ci = 0; ci < cws.length; ci++) {
             const cw = cws[ci];
             if (Math.abs(cw.y - markY) > 0.9) continue;
             const ddx = px - cw.x;
             const ddz = pz - cw.z;
+            const distSq = ddx * ddx + ddz * ddz;
             const along = Math.abs(ddx * cw.ux + ddz * cw.uz);
             const across = Math.abs(-ddx * cw.uz + ddz * cw.ux);
             const halfSpan = cw.roadWidth * 0.5 + 0.9;
 
             if (tr.kind === 'yellow_solid') {
               if (along < 9.0 && across < halfSpan + 1.2) return true;
-              if (ddx * ddx + ddz * ddz < 9.0 * 9.0) return true;
+              if (distSq < 9.0 * 9.0) return true;
             } else if (tr.kind === 'white_dash') {
-              if (along < CROSSWALK_STRIPE_LENGTH * 0.5 + 1.2 && across < halfSpan + 0.6) {
+              // Shared circular exclusion around crosswalk center (radius = halfDepth + 3.8m = 5.6m)
+              if (across < halfSpan + 1.0 && distSq < exclRadSq) {
                 return true;
+              }
+              if (along < CROSSWALK_STOP_EXCLUSION_RADIUS && across < halfSpan + 0.8) {
+                return true;
+              }
+              // Explicit stop-line upstream/downstream exclusion buffer around every StopLineSpec
+              for (let si = 0; si < cw.stopLines.length; si++) {
+                const sl = cw.stopLines[si];
+                const sdx = px - sl.x;
+                const sdz = pz - sl.z;
+                const sFwdX = Math.sin(sl.yaw);
+                const sFwdZ = Math.cos(sl.yaw);
+                const sAlong = Math.abs(sdx * sFwdX + sdz * sFwdZ);
+                const sAcross = Math.abs(-sdx * sFwdZ + sdz * sFwdX);
+                if (
+                  sAcross < sl.width * 0.5 + 0.95 &&
+                  sAlong < STOP_LINE_DEPTH * 0.5 + DASH_STOP_CLEARANCE_BEFORE_STOP_LINE + 0.25
+                ) {
+                  return true;
+                }
               }
               for (let ai = 0; ai < cw.approaches.length; ai++) {
                 const app = cw.approaches[ai];
-                // proj < 0 means upstream (approaching the crosswalk from behind)
                 const proj = ddx * app.dirX + ddz * app.dirZ;
                 const lat = Math.abs(-ddx * app.dirZ + ddz * app.dirX);
                 const stopCutDist =
                   app.stopDistFromCross +
                   STOP_LINE_DEPTH * 0.5 +
                   DASH_STOP_CLEARANCE_BEFORE_STOP_LINE +
-                  0.15;
+                  0.25;
                 if (
-                  lat < halfSpan + 0.6 &&
+                  lat < halfSpan + 0.9 &&
                   proj > -stopCutDist &&
-                  proj < CROSSWALK_STRIPE_LENGTH * 0.5 + 1.2
+                  proj < CROSSWALK_STOP_EXCLUSION_RADIUS
                 ) {
                   return true;
                 }
@@ -2181,8 +2238,8 @@ export function collectRoadMarkings(
             const t0 = d0 / segLen;
             const t1 = d1 / segLen;
             let dashBlocked = false;
-            // Sample 5 points along each dash so NO dash edge can intrude within 1.0m of a stop line
-            for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+            // Dense 9-point sampling along each dash so NO dash edge can intrude into any stop-line/crosswalk exclusion zone
+            for (const frac of [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]) {
               const ts = t0 + (t1 - t0) * frac;
               if (
                 isClippedLocal(
@@ -2801,15 +2858,15 @@ export function collectRiverbankSegments(
       const inNx = -waterNx;
       const inNz = -waterNz;
 
-      const gx = mx + inNx * 0.85;
-      const gz = mz + inNz * 0.85;
+      const gx = mx + inNx * 0.35;
+      const gz = mz + inNz * 0.35;
       let blocked = bldgIdx.isInsideOrNear(gx, gz, 0.35);
       if (!blocked) {
-        const nearRoads = roadIdx.query(gx, gz, 1.5);
+        const nearRoads = roadIdx.query(gx, gz, 1.4);
         for (const s of nearRoads) {
           const cp = closestPointOnSeg2D(gx, gz, s.ax, s.az, s.bx, s.bz);
           const sY = s.ya + (s.yb - s.ya) * cp.t;
-          if (sY < 1.3 && cp.distSq < (s.halfWidth + 0.5) ** 2) {
+          if (sY < 1.3 && cp.distSq < (s.halfWidth + 0.45) ** 2) {
             blocked = true;
             break;
           }
@@ -3052,11 +3109,25 @@ export function collectRoadSignage(
       minSpacing?: number;
       allowLeftFallback?: boolean;
       allowNearXinyiRamp?: boolean;
+      rearSign?: {
+        theme: 'blue' | 'green';
+        lines: DestinationSignLine[];
+        subtitle?: string;
+      };
     }
   ): boolean => {
     // Strictly forbid blank signboards: require >= 1 line with real non-empty Chinese text!
     const validLines = lines.filter((l) => hasValidChineseSignText(l.label));
     if (validLines.length === 0) return false;
+    const validRearLines = opts?.rearSign?.lines.filter((l) => hasValidChineseSignText(l.label)) ?? [];
+    const rearSign =
+      opts?.rearSign && validRearLines.length > 0
+        ? {
+            theme: opts.rearSign.theme,
+            lines: validRearLines,
+            subtitle: opts.rearSign.subtitle,
+          }
+        : undefined;
 
     const road = roads[rIdx];
     if (!road || road.isTunnel || road.p.length < 2) return false;
@@ -3140,6 +3211,7 @@ export function collectRoadSignage(
           theme,
           lines: validLines,
           subtitle,
+          rearSign,
         });
         return true;
       }
@@ -3164,6 +3236,7 @@ export function collectRoadSignage(
             theme,
             lines: validLines,
             subtitle,
+            rearSign,
           });
           return true;
         }
@@ -3338,7 +3411,18 @@ export function collectRoadSignage(
         ],
         '跨江大橋 · 渝中方向',
         false,
-        { minSpacing: 24, allowLeftFallback: false }
+        {
+          minSpacing: 24,
+          allowLeftFallback: false,
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '江北嘴 / 重慶大劇院' },
+              { arrow: '↗', label: '北濱一路 / 金沙門路' },
+            ],
+            subtitle: '江北嘴方向',
+          },
+        }
       )
     ) {
       bridgeheadGantryCount++;
@@ -3371,7 +3455,18 @@ export function collectRoadSignage(
         ],
         '跨江大橋 · 限速60',
         false,
-        { minSpacing: 34, allowLeftFallback: false }
+        {
+          minSpacing: 34,
+          allowLeftFallback: false,
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '北區路 / 大溪溝' },
+              { arrow: '↗', label: '臨江門 / 解放碑' },
+            ],
+            subtitle: '渝中方向',
+          },
+        }
       )
     ) {
       bridgeheadGantryCount++;
@@ -3401,7 +3496,17 @@ export function collectRoadSignage(
         ],
         '黃花園大橋北端',
         false,
-        { minSpacing: 36 }
+        {
+          minSpacing: 36,
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '黃花園大橋 / 大溪溝' },
+              { arrow: '↗', label: '渝中 / 解放碑' },
+            ],
+            subtitle: '跨江大橋 · 渝中方向',
+          },
+        }
       )
     ) {
       bridgeheadGantryCount++;
@@ -3431,7 +3536,17 @@ export function collectRoadSignage(
         ],
         '跨江大橋 · 渝中方向',
         false,
-        { minSpacing: 36 }
+        {
+          minSpacing: 36,
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '江北 / 五里店' },
+              { arrow: '↗', label: '北濱一路 / 江北嘴' },
+            ],
+            subtitle: '黃花園大橋北端',
+          },
+        }
       )
     ) {
       bridgeheadGantryCount++;
@@ -3475,7 +3590,18 @@ export function collectRoadSignage(
           { arrow: '↑', label: '朝天門 / 嘉陵江濱江路' },
           { arrow: '↗', label: '千廝門大橋 / 江北嘴' },
         ],
-        '前方 45m 分流'
+        '前方 45m 分流',
+        false,
+        {
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '嘉陵江濱江路 / 黃花園大橋' },
+              { arrow: '↖', label: '洪崖洞 / 臨江門' },
+            ],
+            subtitle: '渝中濱江幹道',
+          },
+        }
       );
     } else {
       tryPlaceGantryOnRoad(
@@ -3487,7 +3613,18 @@ export function collectRoadSignage(
           { arrow: '↑', label: '嘉陵江濱江路 / 洪崖洞' },
           { arrow: '↖', label: '黃花園大橋 / 江北嘴' },
         ],
-        '渝中濱江幹道'
+        '渝中濱江幹道',
+        false,
+        {
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '黃花園大橋 / 大溪溝' },
+              { arrow: '↗', label: '北濱一路 / 江北' },
+            ],
+            subtitle: '嘉陵江濱江路',
+          },
+        }
       );
       tryPlaceGantryOnRoad(
         `gantry-jl-mid-${m.idx}`,
@@ -3498,7 +3635,18 @@ export function collectRoadSignage(
           { arrow: '↑', label: '洪崖洞 / 千廝門大橋' },
           { arrow: '↗', label: '解放碑 / 臨江門' },
         ],
-        '前方 45m'
+        '前方 45m',
+        false,
+        {
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '嘉陵江濱江路 / 黃花園大橋' },
+              { arrow: '↖', label: '北區路 / 大溪溝' },
+            ],
+            subtitle: '渝中濱江幹道',
+          },
+        }
       );
     }
   }
@@ -3519,7 +3667,18 @@ export function collectRoadSignage(
         { arrow: '↑', label: '嘉陵江濱江路 / 黃花園大橋' },
         { arrow: '↗', label: '江北嘴 / 北濱一路' },
       ],
-      '跨江橋引道'
+      '跨江橋引道',
+      false,
+      {
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '洪崖洞 / 朝天門' },
+            { arrow: '↗', label: '千廝門大橋 / 江北嘴' },
+          ],
+          subtitle: '嘉陵江濱江路',
+        },
+      }
     );
   }
 
@@ -3544,7 +3703,18 @@ export function collectRoadSignage(
           { arrow: '↑', label: '千廝門大橋 / 江北嘴' },
           { arrow: '↗', label: '朝天門 / 嘉陵江濱江路' },
         ],
-        '前方 45m 上橋'
+        '前方 45m 上橋',
+        false,
+        {
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '滄白路 / 解放碑' },
+              { arrow: '↖', label: '洪崖洞 / 臨江門' },
+            ],
+            subtitle: '渝中核心區',
+          },
+        }
       )
     ) {
       break;
@@ -3567,7 +3737,18 @@ export function collectRoadSignage(
         { arrow: '↑', label: '黃花園大橋 / 江北' },
         { arrow: '↗', label: '嘉陵江濱江路 / 洪崖洞' },
       ],
-      '前方 40m 上橋'
+      '前方 40m 上橋',
+      false,
+      {
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '五縱線 / 臨江門' },
+            { arrow: '↖', label: '北區路 / 解放碑' },
+          ],
+          subtitle: '渝中方向',
+        },
+      }
     );
   }
   const beiquNearHhy = findRoadMatches('北区路', {
@@ -3585,11 +3766,22 @@ export function collectRoadSignage(
         { arrow: '↑', label: '黃花園大橋 / 江北' },
         { arrow: '↗', label: '臨江門 / 解放碑' },
       ],
-      '黃花園立交'
+      '黃花園立交',
+      false,
+      {
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '北區路 / 臨江門地下道' },
+            { arrow: '↖', label: '大溪溝 / 解放碑' },
+          ],
+          subtitle: '北區路主幹道',
+        },
+      }
     );
   }
 
-  // 5. 臨江門地下道 portal approach (exact projection upstream from portal near [5]!)
+  // 5. 臨江門地下道 portal approach on 北區路 (dual-sided blue Chinese signboard: NEVER hollow slatted frame!)
   const ljmPortal = tunnelNet.portals.find((p) => p.name.includes('临江门地下道'));
   if (ljmPortal) {
     const approachX = ljmPortal.x + ljmPortal.outX * 36;
@@ -3619,7 +3811,18 @@ export function collectRoadSignage(
           { arrow: '↑', label: '臨江門地下道 / 解放碑環道' },
           { arrow: '↖', label: '臨江路 / 解放碑' },
         ],
-        '隧道前方 40m'
+        '隧道前方 40m',
+        false,
+        {
+          rearSign: {
+            theme: 'blue',
+            lines: [
+              { arrow: '↑', label: '北區路 / 黃花園大橋' },
+              { arrow: '↗', label: '嘉陵江濱江路 / 洪崖洞' },
+            ],
+            subtitle: '北區路主幹道',
+          },
+        }
       );
     }
   }
@@ -3630,6 +3833,8 @@ export function collectRoadSignage(
     id: string;
     lines: DestinationSignLine[];
     sub: string;
+    rearLines: DestinationSignLine[];
+    rearSub: string;
     dirFilter?: (ux: number, uz: number) => boolean;
   }> = [
     {
@@ -3640,6 +3845,11 @@ export function collectRoadSignage(
         { arrow: '↗', label: '千廝門大橋 / 江北嘴' },
       ],
       sub: '渝中核心區',
+      rearLines: [
+        { arrow: '↑', label: '臨江門 / 臨江路' },
+        { arrow: '↖', label: '北區路 / 黃花園大橋' },
+      ],
+      rearSub: '臨江路主幹道',
       dirFilter: (ux) => ux > 0.2,
     },
     {
@@ -3650,6 +3860,11 @@ export function collectRoadSignage(
         { arrow: '↖', label: '解放碑 / 民族路' },
       ],
       sub: '前方 45m 路口',
+      rearLines: [
+        { arrow: '↑', label: '新華路 / 解放碑' },
+        { arrow: '↗', label: '較場口 / 長江濱江路' },
+      ],
+      rearSub: '新華路方向',
       dirFilter: (ux) => ux > 0.2,
     },
     {
@@ -3660,6 +3875,11 @@ export function collectRoadSignage(
         { arrow: '↖', label: '長江濱江路' },
       ],
       sub: '解放碑方向',
+      rearLines: [
+        { arrow: '↑', label: '新華路 / 朝天門' },
+        { arrow: '↗', label: '東水門大橋 / 南濱路' },
+      ],
+      rearSub: '朝天門方向',
       dirFilter: (ux) => ux < -0.2,
     },
     {
@@ -3670,6 +3890,11 @@ export function collectRoadSignage(
         { arrow: '↗', label: '臨江門地下道' },
       ],
       sub: '市中心環道',
+      rearLines: [
+        { arrow: '↑', label: '中華路 / 較場口' },
+        { arrow: '↖', label: '民生路 / 解放碑' },
+      ],
+      rearSub: '中華路主幹道',
     },
     {
       kw: '民生路',
@@ -3679,6 +3904,11 @@ export function collectRoadSignage(
         { arrow: '↗', label: '臨江門地下道' },
       ],
       sub: '前方 40m',
+      rearLines: [
+        { arrow: '↑', label: '民生路 / 北區路' },
+        { arrow: '↖', label: '七星崗 / 黃花園大橋' },
+      ],
+      rearSub: '民生路方向',
       dirFilter: (ux) => ux > 0.2,
     },
     {
@@ -3689,6 +3919,11 @@ export function collectRoadSignage(
         { arrow: '↗', label: '東水門大橋 / 南濱路' },
       ],
       sub: '前方 45m',
+      rearLines: [
+        { arrow: '↑', label: '民族路 / 解放碑' },
+        { arrow: '↖', label: '洪崖洞 / 千廝門大橋' },
+      ],
+      rearSub: '解放碑核心區',
       dirFilter: (ux) => ux > 0.2,
     },
     {
@@ -3699,6 +3934,11 @@ export function collectRoadSignage(
         { arrow: '↗', label: '嘉陵江濱江路' },
       ],
       sub: '朝天門核心區',
+      rearLines: [
+        { arrow: '↑', label: '陝西路 / 新華路' },
+        { arrow: '↖', label: '解放碑 / 長江濱江路' },
+      ],
+      rearSub: '陝西路方向',
       dirFilter: (_ux, uz) => uz < -0.2,
     },
   ];
@@ -3716,12 +3956,20 @@ export function collectRoadSignage(
         Math.max(40, ms[0].len - 46),
         'blue',
         cfg.lines,
-        cfg.sub
+        cfg.sub,
+        false,
+        {
+          rearSign: {
+            theme: 'blue',
+            lines: cfg.rearLines,
+            subtitle: cfg.rearSub,
+          },
+        }
       );
     }
   }
 
-  // 7. 長江濱江路 (both directions, outer-sidewalk right L-cantilever only)
+  // 7. 長江濱江路 (both directions, outer-sidewalk right L-cantilever + dual-sided blue rear faces)
   const cjEast = findRoadMatches('长江滨江路', {
     preferSurface: true,
     minLen: 300,
@@ -3737,7 +3985,18 @@ export function collectRoadSignage(
         { arrow: '↑', label: '長江濱江路 / 朝天門' },
         { arrow: '↖', label: '解放碑 / 較場口' },
       ],
-      '長江濱江幹道'
+      '長江濱江幹道',
+      false,
+      {
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '長江濱江路 / 儲奇門' },
+            { arrow: '↗', label: '長江大橋 / 菜園壩' },
+          ],
+          subtitle: '長江濱江幹道',
+        },
+      }
     );
     tryPlaceGantryOnRoad(
       'gantry-changjiang-east-2',
@@ -3748,7 +4007,18 @@ export function collectRoadSignage(
         { arrow: '↑', label: '朝天門隧道 / 來福士' },
         { arrow: '↗', label: '東水門大橋 / 南濱路' },
       ],
-      '前方 50m 分流'
+      '前方 50m 分流',
+      false,
+      {
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '長江濱江路 / 儲奇門' },
+            { arrow: '↗', label: '解放碑 / 新華路' },
+          ],
+          subtitle: '長江濱江幹道',
+        },
+      }
     );
   }
   const cjWest = findRoadMatches('长江滨江路', {
@@ -3766,11 +4036,22 @@ export function collectRoadSignage(
         { arrow: '↑', label: '長江濱江路 / 儲奇門' },
         { arrow: '↗', label: '解放碑 / 新華路' },
       ],
-      '沿江主幹道'
+      '沿江主幹道',
+      false,
+      {
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '朝天門 / 東水門大橋' },
+            { arrow: '↖', label: '來福士廣場 / 陝西路' },
+          ],
+          subtitle: '長江濱江幹道',
+        },
+      }
     );
   }
 
-  // 8. 南濱路 & 北濱一路: strictly outer right-side L-cantilever (allowLeftFallback: false so ZERO median poles!)
+  // 8. 南濱路 & 北濱一路: strictly outer right-side L-cantilever + dual-sided Chinese destination boards
   const nanbinNorth = findRoadMatches('南滨路', {
     preferSurface: true,
     minLen: 200,
@@ -3788,7 +4069,17 @@ export function collectRoadSignage(
       ],
       '長江南岸濱江路',
       false,
-      { allowLeftFallback: false }
+      {
+        allowLeftFallback: false,
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '南濱路 / 長江大橋' },
+            { arrow: '↖', label: '南坪 / 煙雨路' },
+          ],
+          subtitle: '南濱路主幹道',
+        },
+      }
     );
   }
   const nanbinSouth = findRoadMatches('南滨路', {
@@ -3808,7 +4099,17 @@ export function collectRoadSignage(
       ],
       '南岸濱江幹道',
       false,
-      { allowLeftFallback: false }
+      {
+        allowLeftFallback: false,
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '東水門大橋 / 朝天門' },
+            { arrow: '↗', label: '彈子石 / 南濱路' },
+          ],
+          subtitle: '長江南岸濱江路',
+        },
+      }
     );
   }
   const beibinEast = findRoadMatches('北滨一路', {
@@ -3828,7 +4129,17 @@ export function collectRoadSignage(
       ],
       '江北嘴中央商務區',
       false,
-      { allowLeftFallback: false }
+      {
+        allowLeftFallback: false,
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '北濱一路 / 黃花園大橋' },
+            { arrow: '↖', label: '江北 / 五簡路' },
+          ],
+          subtitle: '嘉陵江北岸幹道',
+        },
+      }
     );
   }
   const beibinWest = findRoadMatches('北滨一路', {
@@ -3848,7 +4159,17 @@ export function collectRoadSignage(
       ],
       '嘉陵江北岸',
       false,
-      { allowLeftFallback: false }
+      {
+        allowLeftFallback: false,
+        rearSign: {
+          theme: 'blue',
+          lines: [
+            { arrow: '↑', label: '江北嘴 / 重慶大劇院' },
+            { arrow: '↗', label: '千廝門大橋 / 解放碑' },
+          ],
+          subtitle: '北濱一路主幹道',
+        },
+      }
     );
   }
 

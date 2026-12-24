@@ -14,18 +14,24 @@ export const GUARDRAIL_CENTER_OFFSET_DELTA =
   GUARDRAIL_HALF_THICK - GUARDRAIL_INNER_INSET; // +0.04m from halfWidth
 
 // Explicit vertical bounds for thick bridge box girders, grounded/submerged piers, and A-frame pylons
-export const WATER_SURFACE_Y = -4.2;
+export const WATER_Y = -4.2;
+export const WATER_SURFACE_Y = WATER_Y;
 export const BRIDGE_BOX_GIRDER_TOP_OFFSET = 0.05; // topY = deckY - 0.05
 export const BRIDGE_BOX_GIRDER_BOTTOM_OFFSET = 1.8; // bottomY = deckY - 1.8 (1.75m solid thickness)
 export const BRIDGE_BOX_GIRDER_WIDTH_RATIO = 0.96; // width = roadWidth * 0.96
 
 export const BRIDGE_PIER_SPACING = 36.0; // m along b:1 bridge polylines
 export const BRIDGE_PIER_TOP_OFFSET = 1.4; // topY = deckY - 1.4 (overlaps 0.4m inside box girder)
-export const BRIDGE_PIER_BOTTOM_Y = -8.5; // m: buried 4.3m below water (-4.2) & 8.5m below land (0)
+export const BRIDGE_PIER_BOTTOM_Y = WATER_Y - 6.0; // -10.2m: buried 6.0m below water (-4.2m) & 10.2m below land (0)
+export const BRIDGE_SIDE_CAP_TOP_Y = -1.6; // Monolithic solid concrete side pier pedestal (-1.6m .. -10.2m)
 
 export const BRIDGE_TOWER_LEG_BOTTOM_Y = 0.2; // Red A-frame legs insert into concrete pile cap (topY=0.8)
-export const BRIDGE_TOWER_CAP_TOP_Y = 0.8; // Gray concrete pile cap rises 5.0m above water (-4.2)
-export const BRIDGE_TOWER_CAP_BOTTOM_Y = -8.5; // Total height 9.3m, centerY = -3.85m (4.3m below -4.2m water)
+export const BRIDGE_TOWER_CAP_TOP_Y = 0.8; // Solid concrete pile cap rises 5.0m above water (-4.2m)
+export const BRIDGE_TOWER_CAP_BOTTOM_Y = WATER_Y - 6.0; // -10.2m: total height 11.0m, centerY = -4.7m (6.0m below water)
+
+// River-wetted dark immersion waterline collar spanning WATER_Y - 0.3m (-4.5m) .. WATER_Y + 0.55m (-3.65m)
+export const BRIDGE_WATERLINE_BAND_BOTTOM_Y = WATER_Y - 0.3; // -4.5m
+export const BRIDGE_WATERLINE_BAND_TOP_Y = WATER_Y + 0.55; // -3.65m
 
 export interface VerticalSpan {
   topY: number;

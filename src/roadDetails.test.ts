@@ -7,8 +7,12 @@ import { parseAndNormalizeMapData } from './mapLoader';
 import {
   auditSignagePillarClearance,
   buildRoadDetailsPlan,
+  CROSSWALK_STOP_EXCLUSION_RADIUS,
   hasValidChineseSignText,
   isPointInTunnelExclusionZone,
+  STOP_LINE_DEPTH,
+  STOP_LINE_OFFSET_BEHIND_CROSSWALK,
+  STOP_LINE_Y_OFFSET,
   toTraditionalName,
 } from './roadDetails';
 import { CityMapData } from './types';
@@ -225,9 +229,14 @@ test('v1.0.2 tunnel exclusion strictly clears signal poles, curbs, crosswalks, y
     );
   }
 
-  // 3. ZERO crosswalks inside tu===1 tunnels, ZERO crosswalk pairs closer than 16m, realistic 0.45x3.6m stripes,
-  //    EVERY crosswalk has >=1 bold 0.55m stop line placed 2.6m behind crosswalk outer edge at y >= roadY + 0.055m,
-  //    and ZERO white_dash strips intrude within 1.0m before any stop line!
+  // 3. ZERO crosswalks inside tu===1 tunnels, 16m same-road dedup (paired opposite carriageways >= 7.0m allowed),
+  //    realistic 0.45x3.6m stripes, EVERY crosswalk has >=1 bold 0.65m stop line placed 2.5m behind crosswalk outer edge
+  //    at y >= roadY + 0.08m, and ZERO white_dash strips intrude into the shared exclusion zone or before any stop line!
+  assert.equal(STOP_LINE_DEPTH, 0.65);
+  assert.equal(STOP_LINE_OFFSET_BEHIND_CROSSWALK, 2.5);
+  assert.equal(STOP_LINE_Y_OFFSET, 0.08);
+  assert.ok(Math.abs(CROSSWALK_STOP_EXCLUSION_RADIUS - 5.6) < 1e-6);
+
   for (let i = 0; i < plan.crosswalkGroups.length; i++) {
     const cg = plan.crosswalkGroups[i];
     assert.equal(
@@ -242,27 +251,39 @@ test('v1.0.2 tunnel exclusion strictly clears signal poles, curbs, crosswalks, y
     }
     assert.ok(cg.stopLines.length >= 1, `crosswalk at (${cg.x.toFixed(1)}, ${cg.z.toFixed(1)}) missing bold stop line`);
     for (const sl of cg.stopLines) {
-      assert.ok(Math.abs(sl.depth - 0.55) < 1e-4, `expected 0.55m stop line depth, got ${sl.depth}`);
-      assert.ok(sl.y >= 0.054, `expected stop line y >= 0.055m above asphalt, got ${sl.y}`);
-      // Distance from crosswalk outer edge (1.8m) to stop line front edge (slDist - 0.275m) must be 2.6m
+      assert.ok(Math.abs(sl.depth - 0.65) < 1e-4, `expected 0.65m stop line depth, got ${sl.depth}`);
+      assert.ok(sl.y >= 0.079, `expected stop line y >= 0.08m above asphalt, got ${sl.y}`);
+      // Distance from crosswalk outer edge (1.8m) to stop line front edge (slDist - 0.325m) must be 2.5m
       const along = Math.abs((sl.x - cg.x) * cg.ux + (sl.z - cg.z) * cg.uz);
       const gapFromCrosswalkOuterEdge = along - 1.8 - sl.depth * 0.5;
       assert.ok(
-        Math.abs(gapFromCrosswalkOuterEdge - 2.6) < 0.05,
-        `expected stop line 2.6m behind crosswalk outer edge, got ${gapFromCrosswalkOuterEdge.toFixed(3)}m`
+        Math.abs(gapFromCrosswalkOuterEdge - 2.5) < 0.05,
+        `expected stop line 2.5m behind crosswalk outer edge, got ${gapFromCrosswalkOuterEdge.toFixed(3)}m`
       );
     }
     for (let j = i + 1; j < plan.crosswalkGroups.length; j++) {
       const other = plan.crosswalkGroups[j];
       const dist = Math.hypot(cg.x - other.x, cg.z - other.z);
+      const sameRoad = cg.roadIdx === other.roadIdx;
+      const minAllowed = sameRoad ? 15.9 : 6.9;
       assert.ok(
-        dist >= 15.9,
-        `crosswalks at (${cg.x.toFixed(1)},${cg.z.toFixed(1)}) and (${other.x.toFixed(1)},${other.z.toFixed(1)}) closer than 16m (${dist.toFixed(2)}m)`
+        dist >= minAllowed,
+        `crosswalks at (${cg.x.toFixed(1)},${cg.z.toFixed(1)}) and (${other.x.toFixed(1)},${other.z.toFixed(1)}) closer than ${minAllowed}m (${dist.toFixed(2)}m)`
       );
     }
   }
 
-  // Verify every white_dash strip on an approaching lane stops at least 1.0m BEFORE the stop line
+  // Verify Nanbin Rd, Beiqu Rd, and Qiansimen North End ALL have crosswalks with bold stop lines
+  const nanbinCws = plan.crosswalkGroups.filter((g) => map.roads[g.roadIdx].n.includes('南滨路'));
+  const beiquCws = plan.crosswalkGroups.filter((g) => map.roads[g.roadIdx].n.includes('北区路'));
+  const qsmNorthCws = plan.crosswalkGroups.filter(
+    (g) => Math.hypot(g.x - -28, g.z - -1389) < 180
+  );
+  assert.ok(nanbinCws.length >= 2, `expected >= 2 Nanbin Rd crosswalks with stop lines, got ${nanbinCws.length}`);
+  assert.ok(beiquCws.length >= 2, `expected >= 2 Beiqu Rd crosswalks with stop lines, got ${beiquCws.length}`);
+  assert.ok(qsmNorthCws.length >= 1, `expected >= 1 Qiansimen north-end crosswalk with stop line, got ${qsmNorthCws.length}`);
+
+  // Verify every white_dash strip stays strictly outside every stop line & crosswalk exclusion zone
   const whiteDashes = plan.markings.filter((m) => m.kind === 'white_dash');
   for (const wd of whiteDashes) {
     const mx = (wd.ax + wd.bx) * 0.5;
@@ -273,18 +294,17 @@ test('v1.0.2 tunnel exclusion strictly clears signal poles, curbs, crosswalks, y
     const dux = (wd.bx - wd.ax) / dLen;
     const duz = (wd.bz - wd.az) / dLen;
     for (const cg of plan.crosswalkGroups) {
-      if (Math.abs(mx - cg.x) > 10 || Math.abs(mz - cg.z) > 10) continue;
-      if (Math.abs(dux * cg.ux + duz * cg.uz) < 0.85) continue;
+      if (Math.abs(mx - cg.x) > 12 || Math.abs(mz - cg.z) > 12) continue;
+      if (Math.abs(dux * cg.ux + duz * cg.uz) < 0.82) continue;
       for (const app of cg.approaches) {
         const lat = Math.abs(-(mx - cg.x) * app.dirZ + (mz - cg.z) * app.dirX);
         if (lat > cg.roadWidth * 0.55) continue;
-        const requiredUpstream = app.stopDistFromCross + 0.55 * 0.5 + 0.95; // >= 1.0m before stop line
+        const requiredUpstream = app.stopDistFromCross + STOP_LINE_DEPTH * 0.5 + 1.5; // >= 1.5m before stop line
         for (const [px, pz] of [[wd.ax, wd.az], [mx, mz], [wd.bx, wd.bz]] as Array<[number, number]>) {
           const proj = (px - cg.x) * app.dirX + (pz - cg.z) * app.dirZ;
-          // proj < 0 is upstream approaching the stop line; proj > 0 is exiting past the crosswalk
           assert.ok(
             !(proj > -requiredUpstream && proj < 1.8 + 1.1),
-            `white_dash intruded within 1.0m before stop line at (${px.toFixed(1)}, ${pz.toFixed(1)}), proj=${proj.toFixed(2)}m`
+            `white_dash intruded before stop line / into crosswalk at (${px.toFixed(1)}, ${pz.toFixed(1)}), proj=${proj.toFixed(2)}m`
           );
         }
       }
@@ -328,21 +348,40 @@ test('v1.0.2 tunnel exclusion strictly clears signal poles, curbs, crosswalks, y
   }
 });
 
-test('v1.0.2 signage forbids blank boards, enforces outer L-cantilevers, and covers Qiansimen (incl. northbound) & Huanghuayuan bridgeheads with 60 speed signs', () => {
+test('v1.0.3 signage forbids blank boards, mounts dual-sided Chinese faces on Beiqu/Nanbin arterials, and covers Qiansimen & Huanghuayuan bridgeheads', () => {
   const map = loadChongqingV2Map();
   const plan = buildRoadDetailsPlan(map);
 
-  // 1. ZERO blank signboards on gantries or street name signs
+  // 1. ZERO blank signboards on gantries (both front and optional rear faces) or street name signs
   for (const g of plan.gantries) {
     assert.ok(g.lines.length >= 1, `gantry ${g.id} has empty lines`);
     for (const l of g.lines) {
       assert.ok(hasValidChineseSignText(l.label), `gantry ${g.id} has blank/non-Chinese label "${l.label}"`);
+    }
+    if (g.rearSign) {
+      assert.ok(g.rearSign.lines.length >= 1, `gantry ${g.id} has empty rearSign lines`);
+      for (const l of g.rearSign.lines) {
+        assert.ok(hasValidChineseSignText(l.label), `gantry ${g.id} has blank/non-Chinese rear label "${l.label}"`);
+      }
     }
     assert.equal(g.structure, 'cantilever', `gantry ${g.id} should use outer single-pillar L-cantilever`);
     assert.equal(g.pillars.length, 1, `gantry ${g.id} should have single outer pillar (no narrow-median twin pole)`);
   }
   for (const sn of plan.streetNameSigns) {
     assert.ok(hasValidChineseSignText(sn.streetName), `street sign has blank/non-Chinese name "${sn.streetName}"`);
+  }
+
+  // Verify Beiqu Rd tunnel-exit gantry & Nanbin Rd gantries have valid dual-sided Chinese destination rear faces
+  const beiquGantry = plan.gantries.find((g) => g.id === 'gantry-linjiangmen-tunnel');
+  assert.ok(beiquGantry, 'expected Beiqu Rd tunnel-exit gantry-linjiangmen-tunnel');
+  assert.ok(beiquGantry!.rearSign, 'Beiqu Rd tunnel-exit gantry MUST have a solid blue Chinese rearSign');
+  assert.equal(beiquGantry!.rearSign!.theme, 'blue');
+  assert.ok(beiquGantry!.rearSign!.lines.some((l) => l.label.includes('北區路')));
+
+  const nanbinGantries = plan.gantries.filter((g) => g.id.startsWith('gantry-nanbin-'));
+  assert.ok(nanbinGantries.length >= 2, 'expected both northbound & southbound Nanbin Rd gantries');
+  for (const ng of nanbinGantries) {
+    assert.ok(ng.rearSign && ng.rearSign.lines.length >= 1, `${ng.id} must have solid dual-sided Chinese rearSign`);
   }
 
   // 2. Explicit Qiansimen (south, north, & northbound exit) & Huanghuayuan south & north bridgehead destination + 60 speed signs

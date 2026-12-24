@@ -1053,12 +1053,13 @@ export function createGraniteCurbAndSidewalkTextures(maxAniso: number): {
 }
 
 /**
- * Chongqing Binjiang two-tier stone-masonry floodwall textures (v1.0.2):
+ * Chongqing Binjiang two-tier stone-masonry floodwall textures (v1.0.3):
  * - wall + wallBump: Tier-1 bold dark-gray Chongqing ashlar stone blocks, deep mortar seams,
  *   horizontal tier joint, recessed drainage weep-holes & vertical rainwater runoff stains.
  * - lowerWall + lowerWallBump: Tier-2 heavy dark stone-masonry foundation blocks with
- *   pronounced river high-water tide mark, moss/silt stain & darkened submerged footing (-5.5m).
- * - coping: Weathered medium-dark architectural granite promenade & mid-terrace slabs.
+ *   pronounced river high-water tide mark, moss/silt stain & darkened submerged footing (-6.0m).
+ * - coping: Crisp light-granite wall-top coping cap & balustrade pillar stone.
+ * - midTerrace: Bright light-gray square tiled paving for the 3.0m wide mid-level waterfront promenade.
  */
 export function createRiverbankFloodwallTextures(maxAniso: number): {
   wall: THREE.CanvasTexture;
@@ -1066,6 +1067,7 @@ export function createRiverbankFloodwallTextures(maxAniso: number): {
   lowerWall: THREE.CanvasTexture;
   lowerWallBump: THREE.CanvasTexture;
   coping: THREE.CanvasTexture;
+  midTerrace: THREE.CanvasTexture;
   dispose: () => void;
 } {
   const w = 512;
@@ -1215,7 +1217,7 @@ export function createRiverbankFloodwallTextures(maxAniso: number): {
   }
 
   // -------------------------------------------------------------------------
-  // 2. Tier-2 Heavy Wet Stone-Masonry Foundation (y = -2.2m .. -5.5m, water @ -4.2m)
+  // 2. Tier-2 Heavy Wet Stone-Masonry Foundation (y = -2.2m .. -6.0m, water @ -4.2m)
   // -------------------------------------------------------------------------
   const lwc = document.createElement('canvas');
   lwc.width = w;
@@ -1233,15 +1235,15 @@ export function createRiverbankFloodwallTextures(maxAniso: number): {
   lbCtx.fillRect(0, 0, w, h);
 
   const rndL = makeRng(884411);
-  const lowCourses = 7;
+  const lowCourses = 8;
   const lowCourseH = Math.floor(h / lowCourses);
   const lowBlockW = 128;
 
   for (let row = 0; row < lowCourses; row++) {
     const y0 = row * lowCourseH;
     const stagger = (row % 2) * (lowBlockW * 0.5);
-    // Waterline sits at (-4.2 - -2.2) / (-5.5 - -2.2) = 60.6% height -> dramatically darker wet zone below 50%!
-    const wetFactor = row >= 4 ? 0.52 : row === 3 ? 0.72 : 0.96;
+    // Waterline sits at (-4.2 - -2.2) / (-6.0 - -2.2) = 52.6% height (row ~4.2) -> dark wet stone band right at water entry!
+    const wetFactor = row >= 4 ? 0.5 : row === 3 ? 0.7 : 0.96;
 
     for (let x = -lowBlockW; x < w + lowBlockW; x += lowBlockW) {
       const bx = x + stagger;
@@ -1268,28 +1270,28 @@ export function createRiverbankFloodwallTextures(maxAniso: number): {
     lbCtx.fillRect(0, y0, w, 5);
   }
 
-  // Prominent Chongqing river high-water flood mark & damp greenish-slate algae tide band around y = -4.2m
-  const tideGrad = lCtx.createLinearGradient(0, 215, 0, 365);
+  // Prominent Chongqing river wet splash / moss tide band aligned with WATER_Y = -4.2m (y ≈ 269px on 512px canvas)
+  const tideGrad = lCtx.createLinearGradient(0, 185, 0, 345);
   tideGrad.addColorStop(0.0, 'rgba(26, 38, 36, 0.0)');
-  tideGrad.addColorStop(0.28, 'rgba(32, 52, 46, 0.52)');
-  tideGrad.addColorStop(0.58, 'rgba(18, 34, 32, 0.66)');
-  tideGrad.addColorStop(0.85, 'rgba(12, 22, 26, 0.55)');
-  tideGrad.addColorStop(1.0, 'rgba(10, 16, 22, 0.42)');
+  tideGrad.addColorStop(0.28, 'rgba(28, 48, 44, 0.52)');
+  tideGrad.addColorStop(0.54, 'rgba(16, 32, 30, 0.72)');
+  tideGrad.addColorStop(0.84, 'rgba(10, 20, 24, 0.60)');
+  tideGrad.addColorStop(1.0, 'rgba(10, 16, 22, 0.45)');
   lCtx.fillStyle = tideGrad;
-  lCtx.fillRect(0, 215, w, 150);
+  lCtx.fillRect(0, 185, w, 160);
 
-  // Horizontal white mineral high-water silt line right above waterline
-  lCtx.fillStyle = 'rgba(176, 184, 188, 0.16)';
-  lCtx.fillRect(0, 242, w, 7);
+  // Subtle horizontal mineral high-water silt mark right above -4.2m waterline
+  lCtx.fillStyle = 'rgba(176, 186, 192, 0.18)';
+  lCtx.fillRect(0, 212, w, 6);
 
   for (let x = 0; x < w; x += 256) {
     lCtx.fillStyle = 'rgba(10, 14, 18, 0.78)';
     lCtx.fillRect(x, 0, 6, h);
-    // Lower flood discharge sluice port
+    // Lower flood discharge sluice port above waterline
     lCtx.fillStyle = '#090d12';
-    lCtx.fillRect(x + 108, 128, 34, 34);
+    lCtx.fillRect(x + 108, 108, 34, 34);
     lCtx.fillStyle = 'rgba(10, 16, 22, 0.56)';
-    lCtx.fillRect(x + 114, 162, 22, 240);
+    lCtx.fillRect(x + 114, 142, 22, 220);
   }
 
   for (let i = 0; i < 8000; i++) {
@@ -1304,32 +1306,70 @@ export function createRiverbankFloodwallTextures(maxAniso: number): {
   }
 
   // -------------------------------------------------------------------------
-  // 3. Weathered Medium-Dark Granite Coping Cap & Mid-Terrace Paving Slabs
+  // 3. Crisp Light-Granite Floodwall Coping Cap & Balustrade Pillars
   // -------------------------------------------------------------------------
   const cc = document.createElement('canvas');
   cc.width = 256;
   cc.height = 128;
   const cCtx = cc.getContext('2d')!;
-  cCtx.fillStyle = '#7e8794';
+  cCtx.fillStyle = '#b4beca';
   cCtx.fillRect(0, 0, 256, 128);
   const rnd2 = makeRng(774422);
   for (let col = 0; col < 4; col++) {
-    const v = 132 + Math.floor((rnd2() - 0.5) * 20);
-    cCtx.fillStyle = `rgb(${v}, ${v + 4}, ${v + 9})`;
+    const v = 180 + Math.floor((rnd2() - 0.5) * 18);
+    cCtx.fillStyle = `rgb(${v}, ${v + 4}, ${v + 8})`;
     cCtx.fillRect(col * 64 + 2, 2, 60, 124);
-    cCtx.fillStyle = 'rgba(34, 40, 48, 0.68)';
+    cCtx.fillStyle = 'rgba(42, 50, 60, 0.62)';
     cCtx.fillRect(col * 64, 0, 3, 128);
   }
-  cCtx.fillStyle = 'rgba(218, 226, 238, 0.28)';
-  cCtx.fillRect(0, 0, 256, 7);
-  cCtx.fillStyle = 'rgba(26, 32, 40, 0.52)';
+  cCtx.fillStyle = 'rgba(242, 248, 255, 0.34)';
+  cCtx.fillRect(0, 0, 256, 8);
+  cCtx.fillStyle = 'rgba(32, 38, 48, 0.44)';
   cCtx.fillRect(0, 120, 256, 8);
   for (let i = 0; i < 1400; i++) {
     const x = Math.floor(rnd2() * 256);
     const y = Math.floor(rnd2() * 128);
-    const v = rnd2() < 0.5 ? 64 : 172;
-    cCtx.fillStyle = `rgba(${v},${v + 2},${v + 5},0.16)`;
+    const v = rnd2() < 0.5 ? 110 : 216;
+    cCtx.fillStyle = `rgba(${v},${v + 2},${v + 4},0.16)`;
     cCtx.fillRect(x, y, 2, 2);
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Bright Light-Gray Tiled Mid-Level Waterfront Promenade Paving (3.0m wide)
+  // -------------------------------------------------------------------------
+  const mtc = document.createElement('canvas');
+  mtc.width = 256;
+  mtc.height = 256;
+  const mCtx = mtc.getContext('2d')!;
+  mCtx.fillStyle = '#cfd7e2';
+  mCtx.fillRect(0, 0, 256, 256);
+  const rnd3 = makeRng(552288);
+  const tileN = 4;
+  const tileS = 256 / tileN;
+  for (let row = 0; row < tileN; row++) {
+    for (let col = 0; col < tileN; col++) {
+      const v = 208 + Math.floor((rnd3() - 0.5) * 16);
+      mCtx.fillStyle = `rgb(${v}, ${v + 3}, ${v + 7})`;
+      mCtx.fillRect(col * tileS + 2, row * tileS + 2, tileS - 4, tileS - 4);
+      // Crisp grout lines & subtle bevel so tiled promenade reads clearly from bridges & banks
+      mCtx.strokeStyle = 'rgba(72, 82, 96, 0.55)';
+      mCtx.lineWidth = 3;
+      mCtx.strokeRect(col * tileS + 1.5, row * tileS + 1.5, tileS - 3, tileS - 3);
+      mCtx.fillStyle = 'rgba(255, 255, 255, 0.20)';
+      mCtx.fillRect(col * tileS + 3, row * tileS + 3, tileS - 6, 3);
+    }
+  }
+  // Distinct lighter stone safety edge curb strip along outer waterside rim (v -> 1)
+  mCtx.fillStyle = '#e5ebf2';
+  mCtx.fillRect(0, 0, 256, 24);
+  mCtx.fillStyle = 'rgba(54, 64, 78, 0.58)';
+  mCtx.fillRect(0, 24, 256, 4);
+  for (let i = 0; i < 2200; i++) {
+    const x = Math.floor(rnd3() * 256);
+    const y = Math.floor(rnd3() * 256);
+    const v = rnd3() < 0.5 ? 148 : 234;
+    mCtx.fillStyle = `rgba(${v},${v + 2},${v + 4},0.14)`;
+    mCtx.fillRect(x, y, 2, 2);
   }
 
   const wall = setupRepeatTex(wc, maxAniso, true, 1, 1);
@@ -1337,18 +1377,21 @@ export function createRiverbankFloodwallTextures(maxAniso: number): {
   const lowerWall = setupRepeatTex(lwc, maxAniso, true, 1, 1);
   const lowerWallBump = setupRepeatTex(lwbc, maxAniso, false, 1, 1);
   const coping = setupRepeatTex(cc, maxAniso, true, 1, 1);
+  const midTerrace = setupRepeatTex(mtc, maxAniso, true, 1, 1);
   return {
     wall,
     wallBump,
     lowerWall,
     lowerWallBump,
     coping,
+    midTerrace,
     dispose: () => {
       wall.dispose();
       wallBump.dispose();
       lowerWall.dispose();
       lowerWallBump.dispose();
       coping.dispose();
+      midTerrace.dispose();
     },
   };
 }
@@ -1645,9 +1688,7 @@ export function createStreetNameSignTexture(
 }
 
 /**
- * Dark galvanized aluminum-gray rear sign backplate texture with horizontal steel
- * mounting C-channels, clamp brackets, and edge flanges so rear faces of highway signs
- * look like authentic metal engineering panels (never blank white boards).
+ * Solid matte dark galvanized aluminum-gray rear sign panel texture (zero horizontal slats or gaps).
  */
 export function createSignBackplateTexture(maxAniso: number): THREE.CanvasTexture {
   const w = 512;
@@ -1657,59 +1698,32 @@ export function createSignBackplateTexture(maxAniso: number): THREE.CanvasTextur
   c.height = h;
   const ctx = c.getContext('2d')!;
 
-  // Matte brushed deep aluminum-gray base
+  // Solid matte brushed dark aluminum-gray plate
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0.0, '#49515c');
-  grad.addColorStop(0.5, '#3d4550');
-  grad.addColorStop(1.0, '#323943');
+  grad.addColorStop(0.0, '#444d58');
+  grad.addColorStop(0.5, '#3a424d');
+  grad.addColorStop(1.0, '#313842');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Brushed horizontal aluminum grain & vertical panel seams
+  // Fine brushed aluminum grain & subtle panel seam
   const rnd = makeRng(992244);
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 200; i++) {
     const y = Math.floor(rnd() * h);
     const bright = rnd() < 0.5;
-    ctx.fillStyle = bright ? 'rgba(210, 220, 232, 0.04)' : 'rgba(18, 22, 28, 0.06)';
+    ctx.fillStyle = bright ? 'rgba(210, 220, 232, 0.035)' : 'rgba(18, 22, 28, 0.05)';
     ctx.fillRect(0, y, w, 1 + Math.floor(rnd() * 2));
   }
-  ctx.fillStyle = 'rgba(18, 22, 28, 0.38)';
-  for (const sx of [128, 256, 384]) {
-    ctx.fillRect(sx, 10, 2, h - 20);
-    ctx.fillStyle = 'rgba(200, 212, 226, 0.08)';
-    ctx.fillRect(sx + 2, 10, 1, h - 20);
-    ctx.fillStyle = 'rgba(18, 22, 28, 0.38)';
-  }
+  ctx.fillStyle = 'rgba(20, 24, 30, 0.28)';
+  ctx.fillRect(255, 12, 2, h - 24);
 
-  // Folded aluminum outer perimeter flange frame
-  ctx.strokeStyle = '#262c35';
+  // Clean folded aluminum perimeter rim flange
+  ctx.strokeStyle = '#252b34';
   ctx.lineWidth = 10;
   ctx.strokeRect(5, 5, w - 10, h - 10);
-  ctx.strokeStyle = 'rgba(195, 205, 218, 0.22)';
+  ctx.strokeStyle = 'rgba(195, 205, 218, 0.20)';
   ctx.lineWidth = 2;
   ctx.strokeRect(11, 11, w - 22, h - 22);
-
-  // Two heavy horizontal steel C-channel mounting rails with bolt heads & vertical bracket clamps
-  for (const railY of [66, 174]) {
-    // Cast shadow below channel rail
-    ctx.fillStyle = 'rgba(12, 16, 22, 0.45)';
-    ctx.fillRect(14, railY + 18, w - 28, 8);
-    // Main galvanized steel channel bar
-    ctx.fillStyle = '#5a6370';
-    ctx.fillRect(14, railY, w - 28, 18);
-    ctx.fillStyle = 'rgba(225, 232, 242, 0.26)';
-    ctx.fillRect(14, railY, w - 28, 3);
-    ctx.fillStyle = '#282f38';
-    ctx.fillRect(14, railY + 15, w - 28, 3);
-
-    // Periodic mounting U-clamps & bolts along horizontal rail
-    for (let bx = 52; bx < w - 36; bx += 82) {
-      ctx.fillStyle = '#2d343e';
-      ctx.fillRect(bx - 7, railY - 5, 14, 28);
-      ctx.fillStyle = '#8b95a4';
-      ctx.fillRect(bx - 3, railY + 5, 6, 6);
-    }
-  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;

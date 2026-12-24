@@ -254,20 +254,42 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       mapData.water,
       '千厮门'
     );
-    const riverInspectCamPos = qiansimenAnchor
+    const huanghuayuanAnchor = findIconicBridgeTowerAnchor(
+      mapData.roads,
+      mapData.water,
+      '黄花园'
+    );
+    const qiansimenInspectCamPos = qiansimenAnchor
       ? new THREE.Vector3(
           qiansimenAnchor.centerX + qiansimenAnchor.perpX * 62 - qiansimenAnchor.ux * 36,
           1.6,
           qiansimenAnchor.centerZ + qiansimenAnchor.perpZ * 62 - qiansimenAnchor.uz * 36
         )
       : new THREE.Vector3(257, 1.6, -847);
-    const riverInspectLookTarget = qiansimenAnchor
+    const qiansimenInspectLookTarget = qiansimenAnchor
       ? new THREE.Vector3(
           qiansimenAnchor.centerX + qiansimenAnchor.ux * 8,
-          1.8,
+          0.6,
           qiansimenAnchor.centerZ + qiansimenAnchor.uz * 8
         )
-      : new THREE.Vector3(184, 1.8, -863);
+      : new THREE.Vector3(184, 0.6, -863);
+    const huanghuayuanInspectCamPos = huanghuayuanAnchor
+      ? new THREE.Vector3(
+          huanghuayuanAnchor.centerX - huanghuayuanAnchor.perpX * 58 - huanghuayuanAnchor.ux * 26,
+          1.6,
+          huanghuayuanAnchor.centerZ - huanghuayuanAnchor.perpZ * 58 - huanghuayuanAnchor.uz * 26
+        )
+      : new THREE.Vector3(-960, 1.6, -920);
+    const huanghuayuanInspectLookTarget = huanghuayuanAnchor
+      ? new THREE.Vector3(
+          huanghuayuanAnchor.centerX + huanghuayuanAnchor.ux * 10,
+          0.4,
+          huanghuayuanAnchor.centerZ + huanghuayuanAnchor.uz * 10
+        )
+      : new THREE.Vector3(-1025, 0.4, -900);
+    // Low-angle Yangtze river 3/4 view looking back at Nanbin Rd's 2-tier stone floodwall, 3m light-gray promenade & railings
+    const nanbinInspectCamPos = new THREE.Vector3(1246, 3.2, 792);
+    const nanbinInspectLookTarget = new THREE.Vector3(1295, -1.2, 855);
     let wasBridgeInspect = false;
 
     // Build spatial collision grid & spawn vehicle safely on main road
@@ -788,11 +810,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         camera.fov += (56 - camera.fov) * (1 - Math.exp(-4 * dt));
         camera.updateProjectionMatrix();
       } else if (bridgeInspectRef.current) {
-        // [6] Low-angle riverside inspection view aimed directly at Qiansimen Bridge box girder, piers & tower cap
+        // [6] Low-angle riverside inspection view: Qiansimen ([1]+[6]), Huanghuayuan ([2]+[6]), or Nanbin Rd ([3]+[6])
         wasBridgeInspect = true;
         pendingCamSnap = false;
-        camera.position.copy(riverInspectCamPos);
-        camera.lookAt(riverInspectLookTarget);
+        if (carState.x < -550 && carState.z < -400) {
+          camera.position.copy(huanghuayuanInspectCamPos);
+          camera.lookAt(huanghuayuanInspectLookTarget);
+        } else if (carState.x > 750 && carState.z > 0) {
+          camera.position.copy(nanbinInspectCamPos);
+          camera.lookAt(nanbinInspectLookTarget);
+        } else {
+          camera.position.copy(qiansimenInspectCamPos);
+          camera.lookAt(qiansimenInspectLookTarget);
+        }
         camera.fov = 52;
         camera.updateProjectionMatrix();
       } else {

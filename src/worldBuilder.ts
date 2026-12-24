@@ -6,6 +6,9 @@ import {
   BRIDGE_BOX_GIRDER_TOP_OFFSET,
   BRIDGE_BOX_GIRDER_WIDTH_RATIO,
   BRIDGE_PIER_BOTTOM_Y,
+  BRIDGE_SIDE_CAP_TOP_Y,
+  BRIDGE_WATERLINE_BAND_BOTTOM_Y,
+  BRIDGE_WATERLINE_BAND_TOP_Y,
   BridgePierSpec,
   collectBridgePierSpecs,
   collectElevatedJointCaps,
@@ -635,6 +638,7 @@ function buildRoadGeometries(
   boxGirderGeo: THREE.BufferGeometry | null;
   chamferBeamGeo: THREE.BufferGeometry | null;
   pierGeo: THREE.BufferGeometry | null;
+  pierWaterlineGeo: THREE.BufferGeometry | null;
 } {
   const rPos: number[] = [];
   const rNorm: number[] = [];
@@ -671,6 +675,10 @@ function buildRoadGeometries(
   const pPos: number[] = [];
   const pNorm: number[] = [];
   const pUv: number[] = [];
+
+  const wlPos: number[] = [];
+  const wlNorm: number[] = [];
+  const wlUv: number[] = [];
 
   for (let roadIdx = 0; roadIdx < roads.length; roadIdx++) {
     const road = roads[roadIdx];
@@ -911,10 +919,10 @@ function buildRoadGeometries(
   }
 
   // Grounded & deeply submerged twin-column concrete piers every ~36m along b:1 bridges
-  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -8.5m (4.3m beneath -4.2m river!)
+  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -10.2m (6.0m beneath -4.2m river!)
   for (const pier of pierSpecs) {
     const hw = pier.width * 0.5;
-    const forcedBottomY = Math.min(pier.bottomY, BRIDGE_PIER_BOTTOM_Y); // Strictly <= -8.5m
+    const forcedBottomY = Math.min(pier.bottomY, BRIDGE_PIER_BOTTOM_Y); // Strictly <= -10.2m
     const colSpan = placeVertical(pier.topY, forcedBottomY);
     if (colSpan.height <= 0.5) continue;
 
@@ -926,7 +934,7 @@ function buildRoadGeometries(
       pier.width * 0.96, bentCapSpan.height, 2.9, pier.yaw
     );
 
-    // Wide sturdy twin concrete pier shafts plunging straight into river (-4.2m) / ground (0) down to y = -8.5m
+    // Wide sturdy twin concrete pier shafts plunging straight into river (-4.2m) / ground (0) down to y = -10.2m
     const colOff = Math.max(1.85, hw * 0.56);
     const lx = -pier.uz * colOff;
     const lz = pier.ux * colOff;
@@ -938,22 +946,24 @@ function buildRoadGeometries(
       );
     }
 
-    // Over-water dark-gray concrete side pier pile cap + submerged caisson skirt
-    // Strictly anchored to bottomY = -8.5m (height = topY - (-8.5), centerY = (topY - 8.5) * 0.5)
-    // plunging 4.3m deep beneath y = -4.2m river surface with zero air gap!
+    // Over-water monolithic concrete side pier pedestal extending continuously from topY = -1.6m
+    // straight down to bottomY = -10.2m (WATER_Y - 6.0), with ZERO thin floating pancake slabs!
+    // Wrapped flush (+0.07m proud) with a dark river-wetted waterline band at y = -4.5m .. -3.65m.
     if (pier.overWater) {
-      const baseSpan = placeVertical(-2.2, BRIDGE_PIER_BOTTOM_Y);
+      const capW = pier.width * 0.96;
+      const capD = 4.6;
+      const baseSpan = placeVertical(BRIDGE_SIDE_CAP_TOP_Y, BRIDGE_PIER_BOTTOM_Y);
       pushBox(
-        chPos, chNorm, chUv,
+        pPos, pNorm, pUv,
         pier.x, baseSpan.centerY, pier.z,
-        pier.width * 0.94, baseSpan.height, 4.4, pier.yaw
+        capW, baseSpan.height, capD, pier.yaw
       );
 
-      const caissonSpan = placeVertical(-3.6, BRIDGE_PIER_BOTTOM_Y);
+      const wetBandSpan = placeVertical(BRIDGE_WATERLINE_BAND_TOP_Y, BRIDGE_WATERLINE_BAND_BOTTOM_Y);
       pushBox(
-        chPos, chNorm, chUv,
-        pier.x, caissonSpan.centerY, pier.z,
-        pier.width * 0.94 + 1.2, caissonSpan.height, 5.4, pier.yaw
+        wlPos, wlNorm, wlUv,
+        pier.x, wetBandSpan.centerY, pier.z,
+        capW + 0.14, wetBandSpan.height, capD + 0.14, pier.yaw
       );
     }
   }
@@ -980,11 +990,13 @@ function buildRoadGeometries(
     boxGirderGeo: makeGeo(boxPos, boxNorm, boxUv),
     chamferBeamGeo: makeGeo(chPos, chNorm, chUv),
     pierGeo: makeGeo(pPos, pNorm, pUv),
+    pierWaterlineGeo: makeGeo(wlPos, wlNorm, wlUv),
   };
 }
 
 /**
- * InstancedMesh zebra crosswalk stripes + 2.6m-offset bold 0.55m pure-white (#ffffff) stop lines.
+ * Zebra crosswalk stripes + bold 0.65m pure-white (#ffffff) stop lines at y = roadY + 0.08m
+ * (2.5m behind crosswalk outer edge, merged BufferGeometry with polygonOffset so asphalt never eats them).
  */
 function buildCrosswalksAndStopLines(
   plan: RoadDetailsPlan,
@@ -1001,8 +1013,8 @@ function buildCrosswalksAndStopLines(
   const stopLineMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
     polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -4,
+    polygonOffsetFactor: -5,
+    polygonOffsetUnits: -5,
   });
   disposables.push(unitPlane, stopLineMat);
 
@@ -1020,22 +1032,46 @@ function buildCrosswalksAndStopLines(
     }
     stripeMesh.instanceMatrix.needsUpdate = true;
     stripeMesh.computeBoundingSphere();
+    stripeMesh.frustumCulled = false;
     group.add(stripeMesh);
   }
 
   if (allStops.length > 0) {
-    const stopMesh = new THREE.InstancedMesh(unitPlane, stopLineMat, allStops.length);
+    const sPos: number[] = [];
+    const sNorm: number[] = [];
+    const sUv: number[] = [];
     for (let i = 0; i < allStops.length; i++) {
       const sl = allStops[i];
-      dummy.position.set(sl.x, sl.y, sl.z);
-      dummy.rotation.set(0, sl.yaw, 0);
-      dummy.scale.set(sl.width, 1, sl.depth);
-      dummy.updateMatrix();
-      stopMesh.setMatrixAt(i, dummy.matrix);
+      const fwdX = Math.sin(sl.yaw);
+      const fwdZ = Math.cos(sl.yaw);
+      const rightX = Math.cos(sl.yaw);
+      const rightZ = -Math.sin(sl.yaw);
+      const hw = sl.width * 0.5;
+      const hd = sl.depth * 0.5;
+      const ax = sl.x - rightX * hw - fwdX * hd;
+      const az = sl.z - rightZ * hw - fwdZ * hd;
+      const bx = sl.x + rightX * hw - fwdX * hd;
+      const bz = sl.z + rightZ * hw - fwdZ * hd;
+      const cx = sl.x + rightX * hw + fwdX * hd;
+      const cz = sl.z + rightZ * hw + fwdZ * hd;
+      const dx = sl.x - rightX * hw + fwdX * hd;
+      const dz = sl.z - rightZ * hw + fwdZ * hd;
+      // Guarantee upward +Y normal winding
+      const crossY = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      if (crossY < 0) {
+        pushQuad(sPos, sNorm, sUv, ax, sl.y, az, bx, sl.y, bz, cx, sl.y, cz, dx, sl.y, dz, 0, 0, 1, 1);
+      } else {
+        pushQuad(sPos, sNorm, sUv, ax, sl.y, az, dx, sl.y, dz, cx, sl.y, cz, bx, sl.y, bz, 0, 0, 1, 1);
+      }
     }
-    stopMesh.instanceMatrix.needsUpdate = true;
-    stopMesh.computeBoundingSphere();
+    const stopGeo = new THREE.BufferGeometry();
+    stopGeo.setAttribute('position', new THREE.Float32BufferAttribute(sPos, 3));
+    stopGeo.setAttribute('normal', new THREE.Float32BufferAttribute(sNorm, 3));
+    stopGeo.setAttribute('uv', new THREE.Float32BufferAttribute(sUv, 2));
+    const stopMesh = new THREE.Mesh(stopGeo, stopLineMat);
+    stopMesh.frustumCulled = false;
     group.add(stopMesh);
+    disposables.push(stopGeo);
   }
 
   return { group, disposables };
@@ -1108,11 +1144,13 @@ function buildLaneArrowMeshes(
 }
 
 /**
- * Builds overhead Chinese destination gantries/cantilevers (clearHeight >= 6.75m,
+ * Builds overhead Chinese destination cantilevers (clearHeight >= 6.75m,
  * every pillar strictly >= 1.25m outside all road edges), red-ring speed limit signs,
  * and blue-white intersection street name blades.
- * STRICT RULE (v1.0.2): Never generate any steel pole or frame unless a valid non-empty
- * Chinese signboard texture is successfully bound!
+ * STRICT RULE (v1.0.3): Every overhead signboard is a SOLID closed 0.14m BoxGeometry
+ * (ZERO hollow slatted rear frames or C-channel grates!). Two-way main roads carry crisp
+ * Chinese destination signage on BOTH front (+Z) and rear (-Z) faces; single-sided signs
+ * have a solid opaque dark-gray aluminum backplate.
  */
 function buildRoadSignageGroup(
   gantries: DestinationGantrySpec[],
@@ -1140,7 +1178,7 @@ function buildRoadSignageGroup(
     roughness: 0.85,
     metalness: 0.14,
   });
-  // Dark galvanized aluminum-gray rear panel with horizontal steel mounting ribs (never looks like a blank white board!)
+  // Solid opaque dark galvanized aluminum backplate (ZERO horizontal slats or gaps!)
   const signBackTex = createSignBackplateTexture(maxAniso);
   const signBackMat = new THREE.MeshStandardMaterial({
     color: 0xd0d7e0,
@@ -1150,9 +1188,9 @@ function buildRoadSignageGroup(
     envMapIntensity: 0.2,
   });
   const signBackMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x454e5b,
-    roughness: 0.72,
-    metalness: 0.28,
+    color: 0x3b4450,
+    roughness: 0.68,
+    metalness: 0.3,
     envMapIntensity: 0.22,
   });
   disposables.push(steelMat, baseFootingMat, signBackTex, signBackMat, signBackMetalMat);
@@ -1161,13 +1199,14 @@ function buildRoadSignageGroup(
     mode === 'night' ? 0.68 : mode === 'dusk' ? 0.34 : 0.08;
   const initEmissive = getSignEmissive(initialMode);
 
-  // 1. Overhead Destination Cantilevers (strictly non-empty bound Chinese signboard texture!)
+  // 1. Overhead Destination Cantilevers: top-hung single boom arm + solid closed 0.14m BoxGeometry board
   const pillarUnitGeo = new THREE.CylinderGeometry(0.22, 0.26, 1, 10);
   const footingGeo = new THREE.BoxGeometry(0.95, 0.72, 0.95);
-  const boomArmGeo = new THREE.BoxGeometry(1, 0.28, 0.26);
-  const rearClampGeo = new THREE.BoxGeometry(0.14, 1, 0.12);
-  const rearChannelGeo = new THREE.BoxGeometry(1, 0.14, 0.08);
-  disposables.push(pillarUnitGeo, footingGeo, boomArmGeo, rearClampGeo, rearChannelGeo);
+  const boomArmGeo = new THREE.BoxGeometry(1, 0.26, 0.24);
+  const topHangerGeo = new THREE.BoxGeometry(0.16, 0.22, 0.16);
+  disposables.push(pillarUnitGeo, footingGeo, boomArmGeo, topHangerGeo);
+
+  const SIGN_BOX_THICKNESS = 0.14;
 
   for (const g of gantries) {
     // Hard guard: verify valid Chinese lines & pillar BEFORE generating ANY frame/pole!
@@ -1190,7 +1229,8 @@ function buildRoadSignageGroup(
     const boardH = boardW * (384 / 1024);
     const boardBottomY = g.y + g.clearHeight; // Strictly >= 6.75m above road surface
     const boardCenterY = boardBottomY + boardH * 0.5;
-    const pillarTopY = boardCenterY + 0.42;
+    const boomY = boardBottomY + boardH + 0.18; // Top-hung overhead boom strictly ABOVE signboard (never blocks rear text!)
+    const pillarTopY = boomY + 0.28;
 
     // Grounded roadside steel pillar(s) strictly at verified world coordinates
     const pillarLocalXs: number[] = [];
@@ -1210,8 +1250,7 @@ function buildRoadSignageGroup(
       pillarLocalXs.push(lx);
     }
 
-    // Clean single-boom L-cantilever arm aligned with gantry heading (local +Z faces oncoming drivers)
-    // Eliminates empty protruding rectangular truss frames beside the signboard!
+    // Clean top-hung single-boom L-cantilever arm aligned with gantry heading (local +Z faces oncoming drivers)
     const truss = new THREE.Group();
     truss.position.set(g.x, 0, g.z);
     truss.rotation.y = g.yaw;
@@ -1223,7 +1262,7 @@ function buildRoadSignageGroup(
       armEndX = Math.max(pillarLocalXs[0], pillarLocalXs[1]);
     } else {
       const px = pillarLocalXs[0] ?? g.cantileverSide * (g.roadWidth * 0.5 + 1.8);
-      const tipX = -Math.sign(px || 1) * (boardW * 0.46);
+      const tipX = -Math.sign(px || 1) * (boardW * 0.44);
       armStartX = Math.min(px, tipX);
       armEndX = Math.max(px, tipX);
     }
@@ -1232,20 +1271,18 @@ function buildRoadSignageGroup(
 
     const mainBoom = new THREE.Mesh(boomArmGeo, steelMat);
     mainBoom.scale.set(armSpan, 1, 1);
-    mainBoom.position.set(armMidX, boardCenterY, -0.02);
+    mainBoom.position.set(armMidX, boomY, 0);
     truss.add(mainBoom);
 
-    // Compact vertical steel clamp brackets strictly behind the signboard footprint (zero empty frame overhang!)
-    const clampH = boardH * 0.74;
-    for (const cx of [-boardW * 0.38, 0, boardW * 0.38]) {
-      const clamp = new THREE.Mesh(rearClampGeo, signBackMetalMat);
-      clamp.scale.set(1, clampH, 1);
-      clamp.position.set(cx, boardCenterY, 0.04);
-      truss.add(clamp);
+    // Neat top suspension brackets connecting top-hung boom to top edge of the solid 0.14m sign box
+    for (const hx of [-boardW * 0.32, boardW * 0.32]) {
+      const hanger = new THREE.Mesh(topHangerGeo, steelMat);
+      hanger.position.set(hx, boardBottomY + boardH + 0.08, 0);
+      truss.add(hanger);
     }
 
-    // High-contrast Chinese destination signboard (front face toward oncoming drivers + solid dark aluminum rear)
-    const signMat = new THREE.MeshStandardMaterial({
+    // Front (+Z) Chinese destination signboard material
+    const frontSignMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: signTex,
@@ -1253,27 +1290,48 @@ function buildRoadSignageGroup(
       roughness: 0.42,
       metalness: 0.08,
     });
-    signBoardMats.push(signMat);
+    signBoardMats.push(frontSignMat);
+    disposables.push(signTex, frontSignMat);
 
-    const boardGeo = new THREE.PlaneGeometry(boardW, boardH);
-    const boardMesh = new THREE.Mesh(boardGeo, signMat);
-    boardMesh.position.set(0, boardCenterY, 0.16);
-    truss.add(boardMesh);
-
-    const backGeo = new THREE.BoxGeometry(boardW + 0.08, boardH + 0.08, 0.08);
-    const backMesh = new THREE.Mesh(backGeo, signBackMat);
-    backMesh.position.set(0, boardCenterY, 0.11);
-    truss.add(backMesh);
-
-    // Physical 3D horizontal aluminum mounting C-channels across back of signboard
-    for (const ry of [boardBottomY + boardH * 0.27, boardBottomY + boardH * 0.73]) {
-      const ch = new THREE.Mesh(rearChannelGeo, signBackMetalMat);
-      ch.scale.set(boardW * 0.96, 1, 1);
-      ch.position.set(0, ry, 0.05);
-      truss.add(ch);
+    // Rear (-Z) face: either opposite-direction blue/green Chinese destination sign (two-way main roads)
+    // OR solid opaque dark-gray aluminum panel (single-sided signs) — NEVER hollow slats!
+    let rearFaceMat: THREE.MeshStandardMaterial = signBackMat;
+    const validRearLines = g.rearSign?.lines.filter((l) => hasValidChineseSignText(l.label)) ?? [];
+    if (g.rearSign && validRearLines.length > 0) {
+      const rearTex = createDestinationSignTexture(
+        g.rearSign.theme,
+        validRearLines,
+        g.rearSign.subtitle,
+        maxAniso
+      );
+      const rearMat = new THREE.MeshStandardMaterial({
+        map: rearTex,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: rearTex,
+        emissiveIntensity: initEmissive,
+        roughness: 0.42,
+        metalness: 0.08,
+      });
+      signBoardMats.push(rearMat);
+      disposables.push(rearTex, rearMat);
+      rearFaceMat = rearMat;
     }
 
-    disposables.push(signTex, signMat, boardGeo, backGeo);
+    // Single SOLID CLOSED 0.14m-thick BoxGeometry signboard (completely opaque, zero gaps or slats!)
+    // BoxGeometry face material order: [+X, -X, +Y, -Y, +Z (front), -Z (rear)]
+    const signBoxGeo = new THREE.BoxGeometry(boardW, boardH, SIGN_BOX_THICKNESS);
+    const signBoxMesh = new THREE.Mesh(signBoxGeo, [
+      signBackMetalMat,
+      signBackMetalMat,
+      signBackMetalMat,
+      signBackMetalMat,
+      frontSignMat,
+      rearFaceMat,
+    ]);
+    signBoxMesh.position.set(0, boardCenterY, 0);
+    truss.add(signBoxMesh);
+
+    disposables.push(signBoxGeo);
     gGroup.add(truss);
     group.add(gGroup);
   }
@@ -2046,14 +2104,22 @@ export function buildCityWorld(
     side: THREE.DoubleSide,
   });
   const bridgePierMat = new THREE.MeshStandardMaterial({
-    color: 0x8b939e, // Solid structural concrete bridge pier shafts & crosshead bent caps
+    color: 0x8b939e, // Solid structural concrete bridge pier shafts, crosshead caps & monolithic pedestals
     emissive: new THREE.Color(0x222833),
     emissiveIntensity: initialMode === 'day' ? 0.0 : 0.32,
     roughness: 0.85,
     metalness: 0.08,
     side: THREE.DoubleSide,
   });
-  disposables.push(guardrailMat, boxGirderMat, chamferBeamMat, bridgePierMat);
+  const pierWaterlineMat = new THREE.MeshStandardMaterial({
+    color: 0x323b46, // Dark river-wetted waterline immersion band (y = -4.5m .. -3.65m around WATER_Y = -4.2m)
+    emissive: new THREE.Color(0x0b1118),
+    emissiveIntensity: initialMode === 'day' ? 0.0 : 0.14,
+    roughness: 0.44,
+    metalness: 0.12,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(guardrailMat, boxGirderMat, chamferBeamMat, bridgePierMat, pierWaterlineMat);
 
   const visualGuardrails = getMapVisualGuardrailSegments(map);
   const pierSpecs = collectBridgePierSpecs(map.roads, map.water);
@@ -2109,6 +2175,11 @@ export function buildCityWorld(
     const pierMesh = new THREE.Mesh(roadGeos.pierGeo, bridgePierMat);
     root.add(pierMesh);
     disposables.push(roadGeos.pierGeo);
+  }
+  if (roadGeos.pierWaterlineGeo) {
+    const pierWaterlineMesh = new THREE.Mesh(roadGeos.pierWaterlineGeo, pierWaterlineMat);
+    root.add(pierWaterlineMesh);
+    disposables.push(roadGeos.pierWaterlineGeo);
   }
 
   // InstancedMesh Zebra Crossings + Stop Lines (54 OSM crossings + 16 signals + major junctions)
@@ -2367,6 +2438,7 @@ export function buildCityWorld(
     boxGirderMat.emissiveIntensity = concreteEmissive;
     chamferBeamMat.emissiveIntensity = concreteEmissive * 0.68;
     bridgePierMat.emissiveIntensity = concreteEmissive * 0.94;
+    pierWaterlineMat.emissiveIntensity = concreteEmissive * 0.42;
 
     facadeMaterials.com.color.setHex(cfg.buildingTint);
     facadeMaterials.com.emissiveIntensity = cfg.windowEmissiveIntensity;
