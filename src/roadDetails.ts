@@ -132,6 +132,7 @@ export interface RoadMarkingStrip {
   halfWidth: number;
   ux: number;
   uz: number;
+  fromTunnelRoad?: boolean;
 }
 
 export interface CrosswalkStripeSpec {
@@ -288,12 +289,18 @@ export interface RiverbankSegmentSpec {
   bz: number;
   ux: number;
   uz: number;
-  /** Unit normal pointing INLAND toward dry ground */
+  /** Unit normal pointing OUTWARD into the river water (verified via pointInWater(mid + n * 2.5m)) */
+  waterNx: number;
+  waterNz: number;
+  /** Unit normal pointing INLAND toward dry ground (-waterNx, -waterNz) */
   inNx: number;
   inNz: number;
   length: number;
-  /** True when the raised riverside guardrail/parapet at 1.50m inland is clear of roads/buildings */
+  /** True when the raised riverside guardrail/parapet near the floodwall rim is clear of roads/buildings */
   hasGuardrail: boolean;
+  /** Source water polygon index (0..N-1) and whether this edge came from an island hole */
+  waterPolyIdx?: number;
+  isHole?: boolean;
 }
 
 export interface RoadDetailsPlan {
@@ -603,20 +610,26 @@ class TunnelExclusionIndex {
       const road = map.roads[rIdx];
       if (!road.isTunnel || road.isBridge || road.p.length < 2) continue;
       const vhw = tunnelNet.roadVertexHalfWidths.get(rIdx);
-      const baseExcl = Math.max(road.width * 0.5 + 2.0, getTunnelInnerHalfWidth(road) + 0.8);
+      const baseExcl = Math.max(road.width * 0.5 + 2.5, getTunnelInnerHalfWidth(road) + 1.5);
       for (let i = 0; i < road.p.length - 1; i++) {
         const [ax, az] = road.p[i];
         const [bx, bz] = road.p[i + 1];
         if (Math.hypot(bx - ax, bz - az) < 0.2) continue;
         const localHw = vhw ? Math.max(vhw[i], vhw[i + 1]) : getTunnelInnerHalfWidth(road);
-        const radius = Math.max(baseExcl, localHw + 0.8);
+        const radius = Math.max(baseExcl, localHw + 1.5);
         addSeg(ax, az, bx, bz, radius);
       }
     }
 
     for (const conn of tunnelNet.connectors) {
-      const radius = Math.max(conn.hwA, conn.hwB) + 0.8;
+      const radius = Math.max(conn.hwA, conn.hwB) + 2.5;
       addSeg(conn.ax, conn.az, conn.bx, conn.bz, radius);
+    }
+
+    for (const chain of tunnelNet.chains) {
+      for (const cap of chain.junctionCaps) {
+        addSeg(cap.x, cap.z, cap.x + 0.01, cap.z + 0.01, cap.radius + 1.5);
+      }
     }
   }
 
@@ -1082,9 +1095,10 @@ export function detectSameLevelIntersections(
 // ---------------------------------------------------------------------------
 export const CROSSWALK_STRIPE_WIDTH = 0.45;
 export const CROSSWALK_STRIPE_LENGTH = 3.6;
-export const STOP_LINE_OFFSET_BEHIND_CROSSWALK = 2.0; // m behind zebra edge
-export const STOP_LINE_DEPTH = 0.45; // m bold white solid bar along driving axis
-export const DASH_STOP_CLEARANCE_BEFORE_STOP_LINE = 0.6; // m minimum gap before stop line
+export const STOP_LINE_OFFSET_BEHIND_CROSSWALK = 2.6; // m clear gap behind zebra outer edge
+export const STOP_LINE_DEPTH = 0.55; // m bold solid pure-white bar along driving axis
+export const STOP_LINE_Y_OFFSET = 0.055; // m strictly above roadY so asphalt never buries/Z-fights stop lines
+export const DASH_STOP_CLEARANCE_BEFORE_STOP_LINE = 1.0; // m minimum gap before stop line (>= 3.6m+ from zebra edge)
 export const CROSSWALK_MIN_SPACING = 16.0; // m spatial deduplication
 
 function getApproachingLaneOffsets(road: NormalizedRoad): number[] {
@@ -1116,7 +1130,8 @@ function buildCrosswalkGroup(
   uz: number,
   source: CrosswalkGroupSpec['source'],
   intersectionId: number | null,
-  approachDir?: [number, number]
+  approachDir?: [number, number],
+  resolveRoadY?: (px: number, pz: number, fallbackY: number) => number
 ): CrosswalkGroupSpec {
   const yaw = Math.atan2(ux, uz);
   const hw = road.width * 0.5;
@@ -1128,7 +1143,8 @@ function buildCrosswalkGroup(
   const stripeLen = CROSSWALK_STRIPE_LENGTH; // 3.6m realistic crossing length
   const stripePitch = 0.9; // clean 1:1 white/asphalt rhythm
   const stripeCount = Math.max(3, Math.min(14, Math.floor(usableSpan / stripePitch) + 1));
-  const markY = cy + 0.042;
+  const baseRoadY = resolveRoadY ? resolveRoadY(cx, cz, cy) : cy;
+  const markY = baseRoadY + 0.044;
 
   const stripes: CrosswalkStripeSpec[] = [];
   for (let s = 0; s < stripeCount; s++) {
@@ -1143,7 +1159,8 @@ function buildCrosswalkGroup(
     });
   }
 
-  // Bold 0.45m white stop line strictly 2.0m behind zebra crossing edge (center at 4.025m)
+  // Bold 0.55m pure-white stop line strictly 2.6m behind zebra crossing outer edge
+  // (center at 1.8 + 2.6 + 0.275 = 4.675m from crosswalk center), y = roadY + 0.055m!
   const stopDepth = STOP_LINE_DEPTH;
   const stopDist = stripeLen * 0.5 + STOP_LINE_OFFSET_BEHIND_CROSSWALK + stopDepth * 0.5;
   const stopLines: StopLineSpec[] = [];
@@ -1160,10 +1177,11 @@ function buildCrosswalkGroup(
     if (dirDot > -0.25) {
       const sx = cx - oneWayDirX * stopDist;
       const sz = cz - oneWayDirZ * stopDist;
-      const lineSpan = Math.max(2.4, road.width - 0.6);
+      const stopRoadY = resolveRoadY ? resolveRoadY(sx, sz, baseRoadY) : baseRoadY;
+      const lineSpan = Math.max(2.6, road.width - 0.48);
       stopLines.push({
         x: sx,
-        y: markY,
+        y: stopRoadY + STOP_LINE_Y_OFFSET,
         z: sz,
         yaw: Math.atan2(oneWayDirX, oneWayDirZ),
         width: lineSpan,
@@ -1184,16 +1202,17 @@ function buildCrosswalkGroup(
           [ux, uz],
           [-ux, -uz],
         ];
-    const halfSpan = Math.max(1.8, hw - 0.45);
-    const halfCenterOff = 0.28 + halfSpan * 0.5;
+    const halfSpan = Math.max(2.0, hw - 0.36);
+    const halfCenterOff = 0.22 + halfSpan * 0.5;
     for (const [dx, dz] of dirs) {
       const rX = -dz;
       const rZ = dx;
       const sx = cx - dx * stopDist + rX * halfCenterOff;
       const sz = cz - dz * stopDist + rZ * halfCenterOff;
+      const stopRoadY = resolveRoadY ? resolveRoadY(sx, sz, baseRoadY) : baseRoadY;
       stopLines.push({
         x: sx,
-        y: markY,
+        y: stopRoadY + STOP_LINE_Y_OFFSET,
         z: sz,
         yaw: Math.atan2(dx, dz),
         width: halfSpan,
@@ -1243,6 +1262,32 @@ export function collectCrosswalkAndStopLines(
   const roads = map.roads;
   const tunExcl = tunnelExcl ?? getTunnelExclusionIndex(map);
   const brProj = bridgeProj ?? new BridgeProjectionIndex(roads);
+
+  const resolveSurfaceRoadY = (px: number, pz: number, fallbackY: number): number => {
+    let bestY = fallbackY;
+    const cands = roadIdx.query(px, pz, 8.0);
+    for (let i = 0; i < cands.length; i++) {
+      const seg = cands[i];
+      const r = roads[seg.roadIdx];
+      if (r.isBridge || r.isTunnel || r.isRamp) continue;
+      const lim = seg.halfWidth + 0.45;
+      if (
+        px < seg.minX - lim ||
+        px > seg.maxX + lim ||
+        pz < seg.minZ - lim ||
+        pz > seg.maxZ + lim
+      ) {
+        continue;
+      }
+      const cp = closestPointOnSeg2D(px, pz, seg.ax, seg.az, seg.bx, seg.bz);
+      if (cp.distSq > lim * lim) continue;
+      const ry = seg.ya + (seg.yb - seg.ya) * cp.t;
+      if (ry <= 1.0 && Math.abs(ry - fallbackY) <= 0.6 && ry > bestY) {
+        bestY = ry;
+      }
+    }
+    return bestY;
+  };
 
   const tooCloseToExisting = (x: number, z: number, minDist = CROSSWALK_MIN_SPACING): boolean => {
     const minSq = minDist * minDist;
@@ -1450,7 +1495,8 @@ export function collectCrosswalkAndStopLines(
       useSeg.uz,
       'osm_crossing',
       interId,
-      approachDir
+      approachDir,
+      resolveSurfaceRoadY
     );
     if (!validateCrosswalkGroup(grp, useSeg, useT)) continue;
     groups.push(grp);
@@ -1533,7 +1579,8 @@ export function collectCrosswalkAndStopLines(
           seg.uz,
           source,
           interId,
-          [-outX, -outZ]
+          [-outX, -outZ],
+          resolveSurfaceRoadY
         );
         if (!validateCrosswalkGroup(grp, seg, check.t)) continue;
         groups.push(grp);
@@ -1622,7 +1669,7 @@ export function collectRoadMarkings(
 
   const cwBuckets = new Map<number, CrosswalkGroupSpec[]>();
   for (const cw of crosswalkGroups) {
-    const pad = 12; // covers 9m double-yellow truncation + 5m dash stop-line clearance
+    const pad = 16; // covers 9m double-yellow truncation + 6.1m stop-line & pre-stop dash clearance
     const cMinX = Math.floor((cw.x - pad) / CELL_SIZE);
     const cMaxX = Math.floor((cw.x + pad) / CELL_SIZE);
     const cMinZ = Math.floor((cw.z - pad) / CELL_SIZE);
@@ -1929,9 +1976,15 @@ export function collectRoadMarkings(
       ): boolean => {
         const markY = py + tr.yOffset;
 
-        // 0. Strict tunnel clearance (Item II.4): clip ANY non-tunnel road marking
-        //    falling inside a tu===1 tunnel footprint within 0 < y < 7.2m!
-        if (!road.isTunnel && markY > 0 && markY < 7.2 && tunExcl.contains(px, pz)) {
+        // 0. Strict tunnel clearance (v1.0.2): clip ANY non-tunnel road yellow/white marking
+        //    whose 2D position lies inside ANY tu===1 tunnel footprint (< roadHalfWidth + 2.5m)
+        //    and height lies in 0.2m ~ 8.5m (and clip all non-tunnel yellow lines <= 8.5m).
+        if (
+          !road.isTunnel &&
+          ((markY >= 0.2 && markY <= 8.5) ||
+            (tr.kind === 'yellow_solid' && markY > 0 && markY <= 8.5)) &&
+          tunExcl.contains(px, pz)
+        ) {
           if (counters) counters.tunnelFiltered++;
           return true;
         }
@@ -1953,7 +2006,7 @@ export function collectRoadMarkings(
 
         // 2. Crosswalk & stop-line clearance:
         //    - yellow_solid: truncate 9.0m before crosswalks
-        //    - white_dash: stop >= 0.6m BEFORE every stop line (never poke into stop line or zebra!)
+        //    - white_dash: stop >= 1.0m BEFORE every stop line (>= 3.6m+ from crosswalk outer edge)
         //    - white_solid: do not cross through zebra stripes
         const cws = cwBuckets.get(k);
         if (cws) {
@@ -1970,15 +2023,24 @@ export function collectRoadMarkings(
               if (along < 9.0 && across < halfSpan + 1.2) return true;
               if (ddx * ddx + ddz * ddz < 9.0 * 9.0) return true;
             } else if (tr.kind === 'white_dash') {
-              if (along < CROSSWALK_STRIPE_LENGTH * 0.5 + 0.7 && across < halfSpan) return true;
+              if (along < CROSSWALK_STRIPE_LENGTH * 0.5 + 1.2 && across < halfSpan + 0.6) {
+                return true;
+              }
               for (let ai = 0; ai < cw.approaches.length; ai++) {
                 const app = cw.approaches[ai];
                 // proj < 0 means upstream (approaching the crosswalk from behind)
                 const proj = ddx * app.dirX + ddz * app.dirZ;
                 const lat = Math.abs(-ddx * app.dirZ + ddz * app.dirX);
                 const stopCutDist =
-                  app.stopDistFromCross + STOP_LINE_DEPTH * 0.5 + DASH_STOP_CLEARANCE_BEFORE_STOP_LINE + 0.1;
-                if (lat < halfSpan && proj > -stopCutDist && proj < CROSSWALK_STRIPE_LENGTH * 0.5 + 0.7) {
+                  app.stopDistFromCross +
+                  STOP_LINE_DEPTH * 0.5 +
+                  DASH_STOP_CLEARANCE_BEFORE_STOP_LINE +
+                  0.15;
+                if (
+                  lat < halfSpan + 0.6 &&
+                  proj > -stopCutDist &&
+                  proj < CROSSWALK_STRIPE_LENGTH * 0.5 + 1.2
+                ) {
                   return true;
                 }
               }
@@ -2031,12 +2093,39 @@ export function collectRoadMarkings(
         return false;
       };
 
+      const stripVerticesHitTunnel = (
+        ax0: number,
+        ay0: number,
+        az0: number,
+        bx0: number,
+        by0: number,
+        bz0: number,
+        kind: RoadMarkingStrip['kind']
+      ): boolean => {
+        if (road.isTunnel) return false;
+        const minY = Math.min(ay0, by0);
+        const maxY = Math.max(ay0, by0);
+        const inBand =
+          kind === 'yellow_solid'
+            ? maxY > 0 && minY <= 8.5
+            : maxY >= 0.2 && minY <= 8.5;
+        if (!inBand) return false;
+        for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+          if (tunExcl.contains(ax0 + (bx0 - ax0) * f, az0 + (bz0 - az0) * f)) {
+            if (counters) counters.tunnelFiltered++;
+            return true;
+          }
+        }
+        return false;
+      };
+
       for (const tr of tracks) {
+        if (road.isTunnel && tr.kind === 'yellow_solid') continue;
         const ox = rightX * tr.offset;
         const oz = rightZ * tr.offset;
 
         if (!tr.dashed) {
-          const steps = Math.max(2, Math.ceil(segLen / 1.5));
+          const steps = Math.max(2, Math.ceil(segLen / 1.2));
           let runStart = -1;
           for (let s = 0; s <= steps; s++) {
             const t = s / steps;
@@ -2048,22 +2137,31 @@ export function collectRoadMarkings(
             if (!blocked && runStart < 0) {
               runStart = t;
             } else if (blocked && runStart >= 0) {
-              const tEnd = s === steps ? 1 : (s - 0.5) / steps;
+              const tEnd = s === steps ? 1 : Math.max(runStart, (s - 1) / steps);
               if ((tEnd - runStart) * segLen >= 0.9) {
-                strips.push({
-                  kind: tr.kind,
-                  ax: ax + dx * runStart + ox,
-                  ay: yA + (yB - yA) * runStart + tr.yOffset,
-                  az: az + dz * runStart + oz,
-                  bx: ax + dx * tEnd + ox,
-                  by: yA + (yB - yA) * tEnd + tr.yOffset,
-                  bz: az + dz * tEnd + oz,
-                  halfWidth: tr.halfWidth,
-                  ux,
-                  uz,
-                });
-                if (tr.kind === 'yellow_solid' && counters) {
-                  counters.doubleYellowStripCount++;
+                const sax = ax + dx * runStart + ox;
+                const say = yA + (yB - yA) * runStart + tr.yOffset;
+                const saz = az + dz * runStart + oz;
+                const sbx = ax + dx * tEnd + ox;
+                const sby = yA + (yB - yA) * tEnd + tr.yOffset;
+                const sbz = az + dz * tEnd + oz;
+                if (!stripVerticesHitTunnel(sax, say, saz, sbx, sby, sbz, tr.kind)) {
+                  strips.push({
+                    kind: tr.kind,
+                    ax: sax,
+                    ay: say,
+                    az: saz,
+                    bx: sbx,
+                    by: sby,
+                    bz: sbz,
+                    halfWidth: tr.halfWidth,
+                    ux,
+                    uz,
+                    fromTunnelRoad: road.isTunnel,
+                  });
+                  if (tr.kind === 'yellow_solid' && counters) {
+                    counters.doubleYellowStripCount++;
+                  }
                 }
               }
               runStart = -1;
@@ -2083,7 +2181,7 @@ export function collectRoadMarkings(
             const t0 = d0 / segLen;
             const t1 = d1 / segLen;
             let dashBlocked = false;
-            // Sample 5 points along each dash so NO dash edge can intrude within 0.6m of a stop line
+            // Sample 5 points along each dash so NO dash edge can intrude within 1.0m of a stop line
             for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
               const ts = t0 + (t1 - t0) * frac;
               if (
@@ -2099,17 +2197,25 @@ export function collectRoadMarkings(
               }
             }
             if (dashBlocked) continue;
+            const sax = ax + dx * t0 + ox;
+            const say = yA + (yB - yA) * t0 + tr.yOffset;
+            const saz = az + dz * t0 + oz;
+            const sbx = ax + dx * t1 + ox;
+            const sby = yA + (yB - yA) * t1 + tr.yOffset;
+            const sbz = az + dz * t1 + oz;
+            if (stripVerticesHitTunnel(sax, say, saz, sbx, sby, sbz, tr.kind)) continue;
             strips.push({
               kind: tr.kind,
-              ax: ax + dx * t0 + ox,
-              ay: yA + (yB - yA) * t0 + tr.yOffset,
-              az: az + dz * t0 + oz,
-              bx: ax + dx * t1 + ox,
-              by: yA + (yB - yA) * t1 + tr.yOffset,
-              bz: az + dz * t1 + oz,
+              ax: sax,
+              ay: say,
+              az: saz,
+              bx: sbx,
+              by: sby,
+              bz: sbz,
               halfWidth: tr.halfWidth,
               ux,
               uz,
+              fromTunnelRoad: road.isTunnel,
             });
           }
         }
@@ -2635,7 +2741,8 @@ export function collectTrafficSignalPoles(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Riverbank Floodwall + Guardrail Segments (aligned to 1.50m water barrier)
+// 6. Riverbank Floodwall + Guardrail Segments (ALL water polygons + holes,
+//    water-facing normal strictly determined via pointInWater(mid + n * 2.5m))
 // ---------------------------------------------------------------------------
 export function collectRiverbankSegments(
   map: CityMapData,
@@ -2644,9 +2751,10 @@ export function collectRiverbankSegments(
 ): RiverbankSegmentSpec[] {
   const out: RiverbankSegmentSpec[] = [];
   if (map.water.length === 0) return out;
-  const CLIP_LIM = Math.max(1650, map.envHalfSize - 15);
+  // Only skip segments hugging the ±1750m outer map clip boundary
+  const CLIP_LIM = Math.max(1735, map.envHalfSize - 15);
 
-  const processRing = (ring: Vec2Tuple[]) => {
+  const processRing = (ring: Vec2Tuple[], waterPolyIdx: number, isHole: boolean) => {
     for (let i = 0; i < ring.length; i++) {
       const [ax, az] = ring[i];
       const [bx, bz] = ring[(i + 1) % ring.length];
@@ -2665,19 +2773,36 @@ export function collectRiverbankSegments(
       const mx = (ax + bx) * 0.5;
       const mz = (az + bz) * 0.5;
 
-      let inNx = -uz;
-      let inNz = ux;
-      const probeAInWater = pointInWater(mx + inNx * 0.75, mz + inNz * 0.75, map.water);
-      const probeBInWater = pointInWater(mx - inNx * 0.75, mz - inNz * 0.75, map.water);
-      if (probeAInWater && !probeBInWater) {
-        inNx = -inNx;
-        inNz = -inNz;
-      } else if (probeAInWater && probeBInWater) {
+      // Never guess CW/CCW: explicitly test pointInWater(mid + n * 2.5m)!
+      let waterNx = -uz;
+      let waterNz = ux;
+      let posInWater = pointInWater(mx + waterNx * 2.5, mz + waterNz * 2.5, map.water);
+      let negInWater = pointInWater(mx - waterNx * 2.5, mz - waterNz * 2.5, map.water);
+
+      // Fallback for narrow ponds (< 5m across) where 2.5m overshoots the far edge
+      if (!posInWater && !negInWater) {
+        posInWater = pointInWater(mx + waterNx * 0.75, mz + waterNz * 0.75, map.water);
+        negInWater = pointInWater(mx - waterNx * 0.75, mz - waterNz * 0.75, map.water);
+      }
+
+      if (posInWater && negInWater) {
+        // Internal shared seam between adjacent water polygons (e.g. Jialing/Yangtze confluence)
+        continue;
+      }
+      if (!posInWater && negInWater) {
+        // Flip normal so (waterNx, waterNz) strictly points OUTWARD into river water!
+        waterNx = -waterNx;
+        waterNz = -waterNz;
+      } else if (!posInWater && !negInWater) {
+        // Degenerate zero-area sliver
         continue;
       }
 
-      const gx = mx + inNx * 1.35;
-      const gz = mz + inNz * 1.35;
+      const inNx = -waterNx;
+      const inNz = -waterNz;
+
+      const gx = mx + inNx * 0.85;
+      const gz = mz + inNz * 0.85;
       let blocked = bldgIdx.isInsideOrNear(gx, gz, 0.35);
       if (!blocked) {
         const nearRoads = roadIdx.query(gx, gz, 1.5);
@@ -2698,18 +2823,23 @@ export function collectRiverbankSegments(
         bz,
         ux,
         uz,
+        waterNx,
+        waterNz,
         inNx,
         inNz,
         length: len,
         hasGuardrail: !blocked,
+        waterPolyIdx,
+        isHole,
       });
     }
   };
 
-  for (const w of map.water) {
-    processRing(w.p);
+  for (let wi = 0; wi < map.water.length; wi++) {
+    const w = map.water[wi];
+    processRing(w.p, wi, false);
     for (const hole of w.h) {
-      if (hole.length >= 3) processRing(hole);
+      if (hole.length >= 3) processRing(hole, wi, true);
     }
   }
 
@@ -3165,12 +3295,12 @@ export function collectRoadSignage(
     if (tryPlaceBridgeheadSpeedSign(m.idx, 72, 60)) {
       bridgeheadSpeedSignCount++;
     }
-    // North bank bridgehead (ahead of Preset [1] drivers landing in 江北嘴) -> blue destination + 60
+    // North bank bridgehead (ahead of Preset [1] northbound drivers landing in 江北嘴) -> clear blue destination + 60
     if (
       tryPlaceGantryOnRoad(
         'gantry-qiansimen-bridgehead-north-exit',
         m.idx,
-        Math.min(m.len - 35, 582),
+        Math.min(m.len - 25, 845),
         'blue',
         [
           { arrow: '↑', label: '江北嘴 / 重慶大劇院' },
@@ -3178,7 +3308,7 @@ export function collectRoadSignage(
         ],
         '千廝門大橋北端',
         false,
-        { minSpacing: 34, allowLeftFallback: false }
+        { minSpacing: 24, allowLeftFallback: false }
       )
     ) {
       bridgeheadGantryCount++;
@@ -3200,7 +3330,7 @@ export function collectRoadSignage(
       tryPlaceGantryOnRoad(
         'gantry-qiansimen-bridgehead-north',
         m.idx,
-        36,
+        60,
         'green',
         [
           { arrow: '↑', label: '千廝門大橋 / 解放碑' },
@@ -3208,7 +3338,7 @@ export function collectRoadSignage(
         ],
         '跨江大橋 · 渝中方向',
         false,
-        { minSpacing: 34, allowLeftFallback: false }
+        { minSpacing: 24, allowLeftFallback: false }
       )
     ) {
       bridgeheadGantryCount++;

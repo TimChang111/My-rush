@@ -38,6 +38,7 @@ import {
   CityMapData,
   LightingMode,
   Vec2Tuple,
+  WaterPolygon,
 } from './types';
 
 function signedAreaShapeXY(pts: Vec2Tuple[]): number {
@@ -93,6 +94,225 @@ function applyWorldPlanarUVs(geo: THREE.BufferGeometry, tileSize: number): void 
     uvs[i * 2 + 1] = pos.getZ(i) / tileSize;
   }
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+}
+
+/**
+ * Clips a horizontal zone ShapeGeometry against all river water polygons (+ an inland
+ * retreat margin) via adaptive triangle subdivision so flat park/plaza slabs never
+ * overhang or bury the top rim of the two-tier vertical floodwalls.
+ */
+function clipFlatZoneGeometryOutsideWater(
+  rawGeo: THREE.BufferGeometry,
+  waterPolys: WaterPolygon[],
+  tileSize: number,
+  retreatMargin = 0.65
+): THREE.BufferGeometry | null {
+  if (waterPolys.length === 0) {
+    applyWorldPlanarUVs(rawGeo, tileSize);
+    return rawGeo;
+  }
+
+  const posAttr = rawGeo.attributes.position as THREE.BufferAttribute;
+  const indexAttr = rawGeo.index;
+  const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
+  if (triCount <= 0) {
+    rawGeo.dispose();
+    return null;
+  }
+
+  // Fast AABB reject against all water polygons
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const z = posAttr.getZ(i);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+
+  const overlappingWater: WaterPolygon[] = [];
+  for (const w of waterPolys) {
+    if (w.p.length < 3) continue;
+    let wMinX = Infinity;
+    let wMaxX = -Infinity;
+    let wMinZ = Infinity;
+    let wMaxZ = -Infinity;
+    for (const [wx, wz] of w.p) {
+      if (wx < wMinX) wMinX = wx;
+      if (wx > wMaxX) wMaxX = wx;
+      if (wz < wMinZ) wMinZ = wz;
+      if (wz > wMaxZ) wMaxZ = wz;
+    }
+    if (
+      maxX + retreatMargin >= wMinX &&
+      minX - retreatMargin <= wMaxX &&
+      maxZ + retreatMargin >= wMinZ &&
+      minZ - retreatMargin <= wMaxZ
+    ) {
+      overlappingWater.push(w);
+    }
+  }
+
+  if (overlappingWater.length === 0) {
+    applyWorldPlanarUVs(rawGeo, tileSize);
+    return rawGeo;
+  }
+
+  const isClipped = (x: number, z: number): boolean => {
+    if (pointInWater(x, z, overlappingWater)) return true;
+    if (retreatMargin > 0) {
+      if (
+        pointInWater(x + retreatMargin, z, overlappingWater) ||
+        pointInWater(x - retreatMargin, z, overlappingWater) ||
+        pointInWater(x, z + retreatMargin, overlappingWater) ||
+        pointInWater(x, z - retreatMargin, overlappingWater)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Check if any vertex/midpoint/centroid of the zone is actually clipped before rebuilding
+  let anyClipped = false;
+  for (let t = 0; t < triCount && !anyClipped; t++) {
+    const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+    const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+    const ax = posAttr.getX(i0);
+    const az = posAttr.getZ(i0);
+    const bx = posAttr.getX(i1);
+    const bz = posAttr.getZ(i1);
+    const cx = posAttr.getX(i2);
+    const cz = posAttr.getZ(i2);
+    if (
+      isClipped(ax, az) ||
+      isClipped(bx, bz) ||
+      isClipped(cx, cz) ||
+      isClipped((ax + bx) * 0.5, (az + bz) * 0.5) ||
+      isClipped((bx + cx) * 0.5, (bz + cz) * 0.5) ||
+      isClipped((cx + ax) * 0.5, (cz + az) * 0.5) ||
+      isClipped((ax + bx + cx) / 3, (az + bz + cz) / 3)
+    ) {
+      anyClipped = true;
+    }
+  }
+
+  if (!anyClipped) {
+    applyWorldPlanarUVs(rawGeo, tileSize);
+    return rawGeo;
+  }
+
+  const outPos: number[] = [];
+  const outNorm: number[] = [];
+  const outUv: number[] = [];
+
+  const emitTri = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    cx: number,
+    cz: number
+  ) => {
+    // Guarantee +Y upward winding in Three.js right-handed XZ plane
+    const crossY = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+    if (crossY < 0) {
+      outPos.push(ax, 0, az, bx, 0, bz, cx, 0, cz);
+      outUv.push(ax / tileSize, az / tileSize, bx / tileSize, bz / tileSize, cx / tileSize, cz / tileSize);
+    } else {
+      outPos.push(ax, 0, az, cx, 0, cz, bx, 0, bz);
+      outUv.push(ax / tileSize, az / tileSize, cx / tileSize, cz / tileSize, bx / tileSize, bz / tileSize);
+    }
+    outNorm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+  };
+
+  const clipTri = (
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    cx: number,
+    cz: number,
+    depth: number
+  ) => {
+    const abx = (ax + bx) * 0.5;
+    const abz = (az + bz) * 0.5;
+    const bcx = (bx + cx) * 0.5;
+    const bcz = (bz + cz) * 0.5;
+    const cax = (cx + ax) * 0.5;
+    const caz = (cz + az) * 0.5;
+    const mx = (ax + bx + cx) / 3;
+    const mz = (az + bz + cz) / 3;
+
+    const c0 = isClipped(ax, az);
+    const c1 = isClipped(bx, bz);
+    const c2 = isClipped(cx, cz);
+    const c3 = isClipped(abx, abz);
+    const c4 = isClipped(bcx, bcz);
+    const c5 = isClipped(cax, caz);
+    const c6 = isClipped(mx, mz);
+
+    const clippedCount =
+      (c0 ? 1 : 0) +
+      (c1 ? 1 : 0) +
+      (c2 ? 1 : 0) +
+      (c3 ? 1 : 0) +
+      (c4 ? 1 : 0) +
+      (c5 ? 1 : 0) +
+      (c6 ? 1 : 0);
+
+    if (clippedCount === 7) return;
+    if (clippedCount === 0) {
+      const maxEdgeSq = Math.max(
+        (bx - ax) * (bx - ax) + (bz - az) * (bz - az),
+        (cx - bx) * (cx - bx) + (cz - bz) * (cz - bz),
+        (ax - cx) * (ax - cx) + (az - cz) * (az - cz)
+      );
+      if (maxEdgeSq <= 24 * 24 || depth >= 3) {
+        emitTri(ax, az, bx, bz, cx, cz);
+        return;
+      }
+    }
+    if (depth >= 4) {
+      if (!c6 && !(c0 && c1 && c2)) {
+        emitTri(ax, az, bx, bz, cx, cz);
+      }
+      return;
+    }
+
+    clipTri(ax, az, abx, abz, cax, caz, depth + 1);
+    clipTri(abx, abz, bx, bz, bcx, bcz, depth + 1);
+    clipTri(cax, caz, bcx, bcz, cx, cz, depth + 1);
+    clipTri(abx, abz, bcx, bcz, cax, caz, depth + 1);
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+    const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+    clipTri(
+      posAttr.getX(i0),
+      posAttr.getZ(i0),
+      posAttr.getX(i1),
+      posAttr.getZ(i1),
+      posAttr.getX(i2),
+      posAttr.getZ(i2),
+      0
+    );
+  }
+
+  rawGeo.dispose();
+  if (outPos.length === 0) return null;
+  const clippedGeo = new THREE.BufferGeometry();
+  clippedGeo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  clippedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(outNorm, 3));
+  clippedGeo.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+  return clippedGeo;
 }
 
 function pushQuadBothSides(
@@ -178,7 +398,11 @@ function pushBevelQuadBothSides(
   uv.push(0, 0, uScale, 1, uScale, 0, 0, 0, 0, 1, uScale, 1);
 }
 
-function pushRiverQuad(
+/**
+ * Emits a horizontal top quad with GUARANTEED +Y upward normal (auto-flips winding if ny < 0)
+ * so mid-level promenade terraces and coping caps are NEVER backface-culled from above.
+ */
+function pushRiverTopQuad(
   pos: number[],
   norm: number[],
   uv: number[],
@@ -201,16 +425,16 @@ function pushRiverQuad(
 ) {
   const ux = bx - ax, uy = by - ay, uz = bz - az;
   const vx = cx - ax, vy = cy - ay, vz = cz - az;
-  let nx = uy * vz - uz * vy;
-  let ny = uz * vx - ux * vz;
-  let nz = ux * vy - uy * vx;
-  const len = Math.hypot(nx, ny, nz) || 1;
-  nx /= len;
-  ny /= len;
-  nz /= len;
-  pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
-  for (let i = 0; i < 6; i++) norm.push(nx, ny, nz);
-  uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+  const ny = uz * vx - ux * vz;
+  if (ny >= 0) {
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+    for (let i = 0; i < 6; i++) norm.push(0, 1, 0);
+    uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+  } else {
+    pos.push(ax, ay, az, dx, dy, dz, cx, cy, cz, ax, ay, az, cx, cy, cz, bx, by, bz);
+    for (let i = 0; i < 6; i++) norm.push(0, 1, 0);
+    uv.push(u0, v0, u0, v1, u1, v1, u0, v0, u1, v1, u1, v0);
+  }
 }
 
 function pushRiverBoxPrism(
@@ -224,43 +448,39 @@ function pushRiverBoxPrism(
   yBot: number,
   yTop: number,
   halfThick: number,
-  inNx: number,
-  inNz: number,
+  waterNx: number,
+  waterNz: number,
   uLen: number
 ) {
-  const ox = inNx * halfThick;
-  const oz = inNz * halfThick;
-  const aFB: [number, number, number] = [ax - ox, yBot, az - oz];
-  const bFB: [number, number, number] = [bx - ox, yBot, bz - oz];
-  const aFT: [number, number, number] = [ax - ox, yTop, az - oz];
-  const bFT: [number, number, number] = [bx - ox, yTop, bz - oz];
-  const aBB: [number, number, number] = [ax + ox, yBot, az + oz];
-  const bBB: [number, number, number] = [bx + ox, yBot, bz + oz];
-  const aBT: [number, number, number] = [ax + ox, yTop, az + oz];
-  const bBT: [number, number, number] = [bx + ox, yTop, bz + oz];
+  const ox = waterNx * halfThick;
+  const oz = waterNz * halfThick;
+  const aFB: [number, number, number] = [ax + ox, yBot, az + oz];
+  const bFB: [number, number, number] = [bx + ox, yBot, bz + oz];
+  const aFT: [number, number, number] = [ax + ox, yTop, az + oz];
+  const bFT: [number, number, number] = [bx + ox, yTop, bz + oz];
+  const aBB: [number, number, number] = [ax - ox, yBot, az - oz];
+  const bBB: [number, number, number] = [bx - ox, yBot, bz - oz];
+  const aBT: [number, number, number] = [ax - ox, yTop, az - oz];
+  const bBT: [number, number, number] = [bx - ox, yTop, bz - oz];
 
-  // Top (+Y guaranteed)
-  const topCross = (bx - ax) * inNz - (bz - az) * inNx;
-  if (topCross >= 0) {
-    pushRiverQuad(pos, norm, uv, ...aFT, ...bFT, ...bBT, ...aBT, 0, 0, uLen, 1);
-  } else {
-    pushRiverQuad(pos, norm, uv, ...aBT, ...bBT, ...bFT, ...aFT, 0, 0, uLen, 1);
-  }
+  // Top (+Y strictly guaranteed via pushRiverTopQuad)
+  pushRiverTopQuad(pos, norm, uv, ...aFT, ...bFT, ...bBT, ...aBT, 0, 0, uLen, 1);
   // River-facing & inland-facing vertical sides (double-sided for guaranteed sharp rendering)
   pushQuadBothSides(pos, norm, uv, ...aFB, ...bFB, ...bFT, ...aFT, uLen);
   pushQuadBothSides(pos, norm, uv, ...aBB, ...bBB, ...bBT, ...aBT, uLen);
 }
 
 /**
- * Builds authentic Chongqing Binjiang TWO-TIER vertical stepped floodwall along every shoreline:
- * - Top tier (y = 0.0..+1.05m): light-gray granite promenade coping deck (0..1.56m inland)
- *   + metal/stone Binjiang guardrail strictly aligned at 1.50m inland (matches enforceWaterBankCollision).
- * - Tier 1 vertical retaining floodwall (y = +0.18m -> -2.2m): ~6.5° battered dark-gray ashlar
- *   masonry / layered concrete wall with drainage weep-holes + vertical pilaster buttresses.
- * - Mid-level waterfront promenade terrace (y = -2.2m, width 2.6m riverward): granite stepped
- *   walkway + outer fascia + dark charcoal steel safety railing (y = -2.2..-1.18m).
- * - Tier 2 foundation floodwall (y = -2.2m -> -5.2m): darker water-soaked poured concrete
- *   foundation (~6.3° batter) plunging 1.0m directly below the y = -4.2m river surface.
+ * Builds authentic Chongqing Binjiang TWO-TIER stone-masonry vertical stepped floodwalls
+ * along ALL four shorelines (Jialing N/S & Yangtze Yuzhong/Nanbin + all island holes),
+ * oriented strictly along pointInWater-verified `waterNx/waterNz` and merged into 5 BufferGeometries:
+ * - Top rim (y = 0.0..+0.16m): retracted dark-granite floodwall cap (0.86m inland, 0.08m lip)
+ *   + sleek top riverside steel/stone railing (y = +0.16..+1.04m, no bulky white-tiled parapet).
+ * - Tier 1 vertical ashlar stone-masonry floodwall (y = +0.16m -> -2.20m): ~5.8° batter + pilasters.
+ * - Mid-level waterfront promenade terrace (y = -2.20m, width 2.50m riverward): guaranteed +Y
+ *   granite paving deck + outer fascia + dark charcoal steel safety railing (y = -2.20..-1.16m).
+ * - Tier 2 foundation stone-masonry floodwall (y = -2.20m -> -5.50m): heavy wet stone foundation
+ *   plunging 1.30m straight beneath the y = -4.2m river surface down to y = -5.50m.
  */
 function buildChongqingRiverbankGeometries(
   riverbankSegs: RiverbankSegmentSpec[]
@@ -291,26 +511,26 @@ function buildChongqingRiverbankGeometries(
   const lrNorm: number[] = [];
   const lrUv: number[] = [];
 
-  const Y_WALL_TOP = 0.18;
+  const Y_WALL_TOP = 0.16;
   const Y_MID_TERRACE = -2.2;
-  const Y_FOUNDATION_BOT = -5.2;
+  const Y_FOUNDATION_BOT = -5.5;
 
-  const COPING_OVERHANG = -0.10; // 10cm architectural coping lip over Tier-1 floodwall
-  const COPING_INLAND = 1.56;
-  const PARAPET_CENTER_INLAND = 1.34; // halfThick 0.16 -> inland face strictly at 1.50m!
-  const PARAPET_HALF_THICK = 0.16;
+  // Offsets measured along verified `waterN` (+ = riverward into water, - = inland onto land)
+  const COPING_WATER_LIP = 0.08; // crisp 8cm coping overhang over Tier-1 masonry
+  const COPING_INLAND_OFF = -0.86; // retracted sleek dark-granite floodwall rim cap (no wide white slab!)
+  const TOP_RAIL_INLAND_OFF = -0.68; // sleek riverside railing hugging the floodwall rim
 
-  // Riverward offsets (negative along inNx/inNz = outward into the river!)
-  const TIER1_BOT_OFF = -0.27; // atan(0.27 / 2.38) ≈ 6.5° near-vertical batter
-  const MID_TERRACE_OUT_OFF = -2.87; // exact 2.60m wide mid-level waterfront promenade (-0.27 -> -2.87)
-  const MID_TERRACE_LIP_OFF = -2.93;
-  const MID_RAIL_OFF = -2.72;
-  const TIER2_BOT_OFF = -3.20; // atan(0.33 / 3.0) ≈ 6.3° foundation batter into -4.2m river
+  const TIER1_BOT_WATER_OFF = 0.24; // atan(0.24 / 2.36) ≈ 5.8° near-vertical Chongqing stone batter
+  const MID_TERRACE_OUT_WATER_OFF = 2.74; // exact 2.50m wide mid-level waterfront promenade (0.24 -> 2.74)
+  const MID_TERRACE_LIP_WATER_OFF = 2.80;
+  const MID_RAIL_WATER_OFF = 2.58;
+  const TIER2_BOT_WATER_OFF = 3.08; // atan(0.34 / 3.30) ≈ 5.9° foundation batter plunging to y = -5.5m
 
   for (const seg of riverbankSegs) {
-    const uWall = Math.max(0.25, seg.length / 10.0);
+    const wNx = seg.waterNx ?? -seg.inNx;
+    const wNz = seg.waterNz ?? -seg.inNz;
+    const uWall = Math.max(0.3, seg.length / 8.0); // crisp 8m stone-masonry repeat visible across river
     const uCoping = Math.max(0.25, seg.length / 4.0);
-    const ledgeCross = (seg.bx - seg.ax) * seg.inNz - (seg.bz - seg.az) * seg.inNx;
     // Tiny 10cm end extension along shoreline tangent seals convex polygonal bend seams cleanly
     const ext = Math.min(0.10, seg.length * 0.15);
     const eAx = seg.ax - seg.ux * ext;
@@ -319,12 +539,12 @@ function buildChongqingRiverbankGeometries(
     const eBz = seg.bz + seg.uz * ext;
 
     // -----------------------------------------------------------------------
-    // 1. TIER 1 VERTICAL RETAINING FLOODWALL (y = +0.18m -> -2.20m, ~6.5° batter)
+    // 1. TIER 1 VERTICAL STONE-MASONRY FLOODWALL (y = +0.16m -> -2.20m)
     // -----------------------------------------------------------------------
-    const t1BotAx = eAx + seg.inNx * TIER1_BOT_OFF;
-    const t1BotAz = eAz + seg.inNz * TIER1_BOT_OFF;
-    const t1BotBx = eBx + seg.inNx * TIER1_BOT_OFF;
-    const t1BotBz = eBz + seg.inNz * TIER1_BOT_OFF;
+    const t1BotAx = eAx + wNx * TIER1_BOT_WATER_OFF;
+    const t1BotAz = eAz + wNz * TIER1_BOT_WATER_OFF;
+    const t1BotBx = eBx + wNx * TIER1_BOT_WATER_OFF;
+    const t1BotBz = eBz + wNz * TIER1_BOT_WATER_OFF;
     pushBevelQuadBothSides(
       wPos, wNorm, wUv,
       t1BotAx, Y_MID_TERRACE, t1BotAz,
@@ -334,91 +554,82 @@ function buildChongqingRiverbankGeometries(
       uWall
     );
 
-    // Periodic vertical concrete floodwall pilaster buttresses on Tier 1 every ~18m
+    // Periodic vertical stone pilaster buttresses on Tier 1 every ~18m
     if (seg.length >= 12) {
       const buttressCount = Math.max(1, Math.floor(seg.length / 18));
       for (let bi = 0; bi < buttressCount; bi++) {
         const t = (bi + 0.5) / buttressCount;
         const px = seg.ax + (seg.bx - seg.ax) * t;
         const pz = seg.az + (seg.bz - seg.az) * t;
-        const halfW = 0.28;
+        const halfW = 0.30;
+        const pilOff = TIER1_BOT_WATER_OFF * 0.65;
         pushRiverBoxPrism(
           wPos, wNorm, wUv,
-          px - seg.ux * halfW + seg.inNx * (TIER1_BOT_OFF * 0.55),
-          pz - seg.uz * halfW + seg.inNz * (TIER1_BOT_OFF * 0.55),
-          px + seg.ux * halfW + seg.inNx * (TIER1_BOT_OFF * 0.55),
-          pz + seg.uz * halfW + seg.inNz * (TIER1_BOT_OFF * 0.55),
-          Y_MID_TERRACE, Y_WALL_TOP - 0.04, 0.22,
-          seg.inNx, seg.inNz, 0.25
+          px - seg.ux * halfW + wNx * pilOff,
+          pz - seg.uz * halfW + wNz * pilOff,
+          px + seg.ux * halfW + wNx * pilOff,
+          pz + seg.uz * halfW + wNz * pilOff,
+          Y_MID_TERRACE, Y_WALL_TOP - 0.04, 0.24,
+          wNx, wNz, 0.28
         );
       }
     }
 
     // -----------------------------------------------------------------------
-    // 2. MID-LEVEL WATERFRONT PROMENADE TERRACE (y = -2.20m, width 2.60m)
+    // 2. MID-LEVEL WATERFRONT PROMENADE TERRACE (y = -2.20m, width 2.50m)
     // -----------------------------------------------------------------------
-    const midInAx = eAx + seg.inNx * TIER1_BOT_OFF;
-    const midInAz = eAz + seg.inNz * TIER1_BOT_OFF;
-    const midInBx = eBx + seg.inNx * TIER1_BOT_OFF;
-    const midInBz = eBz + seg.inNz * TIER1_BOT_OFF;
-    const midOutAx = eAx + seg.inNx * MID_TERRACE_LIP_OFF;
-    const midOutAz = eAz + seg.inNz * MID_TERRACE_LIP_OFF;
-    const midOutBx = eBx + seg.inNx * MID_TERRACE_LIP_OFF;
-    const midOutBz = eBz + seg.inNz * MID_TERRACE_LIP_OFF;
+    const midInAx = eAx + wNx * TIER1_BOT_WATER_OFF;
+    const midInAz = eAz + wNz * TIER1_BOT_WATER_OFF;
+    const midInBx = eBx + wNx * TIER1_BOT_WATER_OFF;
+    const midInBz = eBz + wNz * TIER1_BOT_WATER_OFF;
+    const midOutAx = eAx + wNx * MID_TERRACE_LIP_WATER_OFF;
+    const midOutAz = eAz + wNz * MID_TERRACE_LIP_WATER_OFF;
+    const midOutBx = eBx + wNx * MID_TERRACE_LIP_WATER_OFF;
+    const midOutBz = eBz + wNz * MID_TERRACE_LIP_WATER_OFF;
 
-    if (ledgeCross >= 0) {
-      pushRiverQuad(
-        cPos, cNorm, cUv,
-        midOutAx, Y_MID_TERRACE, midOutAz,
-        midOutBx, Y_MID_TERRACE, midOutBz,
-        midInBx, Y_MID_TERRACE, midInBz,
-        midInAx, Y_MID_TERRACE, midInAz,
-        0, 0, uCoping, 1.3
-      );
-    } else {
-      pushRiverQuad(
-        cPos, cNorm, cUv,
-        midInAx, Y_MID_TERRACE, midInAz,
-        midInBx, Y_MID_TERRACE, midInBz,
-        midOutBx, Y_MID_TERRACE, midOutBz,
-        midOutAx, Y_MID_TERRACE, midOutAz,
-        0, 0, uCoping, 1.3
-      );
-    }
+    // Guaranteed +Y upward terrace surface (never backface-culled from above!)
+    pushRiverTopQuad(
+      cPos, cNorm, cUv,
+      midInAx, Y_MID_TERRACE, midInAz,
+      midInBx, Y_MID_TERRACE, midInBz,
+      midOutBx, Y_MID_TERRACE, midOutBz,
+      midOutAx, Y_MID_TERRACE, midOutAz,
+      0, 0, uCoping, 1.25
+    );
     // Crisp granite fascia lip along outer edge of mid-level terrace
     pushQuadBothSides(
       cPos, cNorm, cUv,
-      midOutAx, Y_MID_TERRACE - 0.16, midOutAz,
-      midOutBx, Y_MID_TERRACE - 0.16, midOutBz,
+      midOutAx, Y_MID_TERRACE - 0.18, midOutAz,
+      midOutBx, Y_MID_TERRACE - 0.18, midOutBz,
       midOutBx, Y_MID_TERRACE, midOutBz,
       midOutAx, Y_MID_TERRACE, midOutAz,
       uCoping
     );
 
-    // Mid-level dark charcoal steel safety railing (y = -2.20..-1.18m)
-    const mrAx = seg.ax + seg.inNx * MID_RAIL_OFF;
-    const mrAz = seg.az + seg.inNz * MID_RAIL_OFF;
-    const mrBx = seg.bx + seg.inNx * MID_RAIL_OFF;
-    const mrBz = seg.bz + seg.inNz * MID_RAIL_OFF;
-    // Low granite toe-curb under mid-level railing
+    // Mid-level dark charcoal steel safety railing (y = -2.20..-1.16m)
+    const mrAx = seg.ax + wNx * MID_RAIL_WATER_OFF;
+    const mrAz = seg.az + wNz * MID_RAIL_WATER_OFF;
+    const mrBx = seg.bx + wNx * MID_RAIL_WATER_OFF;
+    const mrBz = seg.bz + wNz * MID_RAIL_WATER_OFF;
+    // Low stone toe-curb under mid-level railing
     pushRiverBoxPrism(
       cPos, cNorm, cUv,
       mrAx, mrAz, mrBx, mrBz,
-      Y_MID_TERRACE, Y_MID_TERRACE + 0.18, 0.10,
-      seg.inNx, seg.inNz, uCoping
+      Y_MID_TERRACE, Y_MID_TERRACE + 0.16, 0.10,
+      wNx, wNz, uCoping
     );
     // Dark steel top & mid horizontal safety rails
     pushRiverBoxPrism(
       lrPos, lrNorm, lrUv,
       mrAx, mrAz, mrBx, mrBz,
-      Y_MID_TERRACE + 0.96, Y_MID_TERRACE + 1.03, 0.045,
-      seg.inNx, seg.inNz, uCoping
+      Y_MID_TERRACE + 0.96, Y_MID_TERRACE + 1.04, 0.05,
+      wNx, wNz, uCoping
     );
     pushRiverBoxPrism(
       lrPos, lrNorm, lrUv,
       mrAx, mrAz, mrBx, mrBz,
-      Y_MID_TERRACE + 0.58, Y_MID_TERRACE + 0.64, 0.036,
-      seg.inNx, seg.inNz, uCoping
+      Y_MID_TERRACE + 0.56, Y_MID_TERRACE + 0.63, 0.038,
+      wNx, wNz, uCoping
     );
     // Mid-level railing vertical posts every ~4.5m
     const midPostCount = Math.max(1, Math.floor(seg.length / 4.5));
@@ -430,22 +641,22 @@ function buildChongqingRiverbankGeometries(
         lrPos, lrNorm, lrUv,
         px - seg.ux * 0.055, pz - seg.uz * 0.055,
         px + seg.ux * 0.055, pz + seg.uz * 0.055,
-        Y_MID_TERRACE + 0.16, Y_MID_TERRACE + 1.02, 0.055,
-        seg.inNx, seg.inNz, 0.2
+        Y_MID_TERRACE + 0.14, Y_MID_TERRACE + 1.03, 0.055,
+        wNx, wNz, 0.2
       );
     }
 
     // -----------------------------------------------------------------------
-    // 3. TIER 2 FOUNDATION FLOODWALL (y = -2.20m -> -5.20m, plunges into y = -4.2m river!)
+    // 3. TIER 2 FOUNDATION STONE FLOODWALL (y = -2.20m -> -5.50m, plunges 1.3m below -4.2m water!)
     // -----------------------------------------------------------------------
-    const t2TopAx = eAx + seg.inNx * MID_TERRACE_OUT_OFF;
-    const t2TopAz = eAz + seg.inNz * MID_TERRACE_OUT_OFF;
-    const t2TopBx = eBx + seg.inNx * MID_TERRACE_OUT_OFF;
-    const t2TopBz = eBz + seg.inNz * MID_TERRACE_OUT_OFF;
-    const t2BotAx = eAx + seg.inNx * TIER2_BOT_OFF;
-    const t2BotAz = eAz + seg.inNz * TIER2_BOT_OFF;
-    const t2BotBx = eBx + seg.inNx * TIER2_BOT_OFF;
-    const t2BotBz = eBz + seg.inNz * TIER2_BOT_OFF;
+    const t2TopAx = eAx + wNx * MID_TERRACE_OUT_WATER_OFF;
+    const t2TopAz = eAz + wNz * MID_TERRACE_OUT_WATER_OFF;
+    const t2TopBx = eBx + wNx * MID_TERRACE_OUT_WATER_OFF;
+    const t2TopBz = eBz + wNz * MID_TERRACE_OUT_WATER_OFF;
+    const t2BotAx = eAx + wNx * TIER2_BOT_WATER_OFF;
+    const t2BotAz = eAz + wNz * TIER2_BOT_WATER_OFF;
+    const t2BotBx = eBx + wNx * TIER2_BOT_WATER_OFF;
+    const t2BotBz = eBz + wNz * TIER2_BOT_WATER_OFF;
 
     pushBevelQuadBothSides(
       lwPos, lwNorm, lwUv,
@@ -456,58 +667,47 @@ function buildChongqingRiverbankGeometries(
       uWall
     );
 
-    // Submerged foundation buttress piers on Tier 2 every ~18m
+    // Submerged stone foundation buttress piers on Tier 2 every ~18m
     if (seg.length >= 12) {
       const buttressCount = Math.max(1, Math.floor(seg.length / 18));
       for (let bi = 0; bi < buttressCount; bi++) {
         const t = (bi + 0.5) / buttressCount;
         const px = seg.ax + (seg.bx - seg.ax) * t;
         const pz = seg.az + (seg.bz - seg.az) * t;
-        const halfW = 0.34;
-        const midOff = (MID_TERRACE_OUT_OFF + TIER2_BOT_OFF) * 0.5;
+        const halfW = 0.36;
+        const midOff = (MID_TERRACE_OUT_WATER_OFF + TIER2_BOT_WATER_OFF) * 0.5;
         pushRiverBoxPrism(
           lwPos, lwNorm, lwUv,
-          px - seg.ux * halfW + seg.inNx * midOff,
-          pz - seg.uz * halfW + seg.inNz * midOff,
-          px + seg.ux * halfW + seg.inNx * midOff,
-          pz + seg.uz * halfW + seg.inNz * midOff,
-          Y_FOUNDATION_BOT, Y_MID_TERRACE - 0.06, 0.28,
-          seg.inNx, seg.inNz, 0.25
+          px - seg.ux * halfW + wNx * midOff,
+          pz - seg.uz * halfW + wNz * midOff,
+          px + seg.ux * halfW + wNx * midOff,
+          pz + seg.uz * halfW + wNz * midOff,
+          Y_FOUNDATION_BOT, Y_MID_TERRACE - 0.06, 0.30,
+          wNx, wNz, 0.28
         );
       }
     }
 
     // -----------------------------------------------------------------------
-    // 4. TOP TIER PROMENADE COPING (y = 0..+0.18m) & BINJIANG RAILING (y = +0.18..+1.05m)
+    // 4. TOP RIM DARK-GRANITE COPING CAP (y = 0..+0.16m) & SLEEK BINJIANG RAILING
     // -----------------------------------------------------------------------
-    const cOutAx = eAx + seg.inNx * COPING_OVERHANG;
-    const cOutAz = eAz + seg.inNz * COPING_OVERHANG;
-    const cOutBx = eBx + seg.inNx * COPING_OVERHANG;
-    const cOutBz = eBz + seg.inNz * COPING_OVERHANG;
-    const cInAx = eAx + seg.inNx * COPING_INLAND;
-    const cInAz = eAz + seg.inNz * COPING_INLAND;
-    const cInBx = eBx + seg.inNx * COPING_INLAND;
-    const cInBz = eBz + seg.inNz * COPING_INLAND;
-    if (ledgeCross >= 0) {
-      pushRiverQuad(
-        cPos, cNorm, cUv,
-        cOutAx, Y_WALL_TOP, cOutAz,
-        cOutBx, Y_WALL_TOP, cOutBz,
-        cInBx, Y_WALL_TOP, cInBz,
-        cInAx, Y_WALL_TOP, cInAz,
-        0, 0, uCoping, 1
-      );
-    } else {
-      pushRiverQuad(
-        cPos, cNorm, cUv,
-        cInAx, Y_WALL_TOP, cInAz,
-        cInBx, Y_WALL_TOP, cInBz,
-        cOutBx, Y_WALL_TOP, cOutBz,
-        cOutAx, Y_WALL_TOP, cOutAz,
-        0, 0, uCoping, 1
-      );
-    }
-    // Crisp granite coping front fascia lip (0.14m tall) & inland step riser down to y = 0
+    const cOutAx = eAx + wNx * COPING_WATER_LIP;
+    const cOutAz = eAz + wNz * COPING_WATER_LIP;
+    const cOutBx = eBx + wNx * COPING_WATER_LIP;
+    const cOutBz = eBz + wNz * COPING_WATER_LIP;
+    const cInAx = eAx + wNx * COPING_INLAND_OFF;
+    const cInAz = eAz + wNz * COPING_INLAND_OFF;
+    const cInBx = eBx + wNx * COPING_INLAND_OFF;
+    const cInBz = eBz + wNz * COPING_INLAND_OFF;
+    pushRiverTopQuad(
+      cPos, cNorm, cUv,
+      cInAx, Y_WALL_TOP, cInAz,
+      cInBx, Y_WALL_TOP, cInBz,
+      cOutBx, Y_WALL_TOP, cOutBz,
+      cOutAx, Y_WALL_TOP, cOutAz,
+      0, 0, uCoping, 0.6
+    );
+    // Crisp dark-granite coping front fascia lip (0.14m tall) & inland riser down to y = 0
     pushQuadBothSides(
       cPos, cNorm, cUv,
       cOutAx, Y_WALL_TOP - 0.14, cOutAz,
@@ -525,36 +725,36 @@ function buildChongqingRiverbankGeometries(
       uCoping
     );
 
-    // Top Binjiang riverside parapet + metal/stone guardrail strictly aligned at 1.50m inland!
+    // Sleek Binjiang riverside railing hugging the floodwall rim (replaces chunky low white-tiled wall!)
     if (seg.hasGuardrail) {
-      const gAx = seg.ax + seg.inNx * PARAPET_CENTER_INLAND;
-      const gAz = seg.az + seg.inNz * PARAPET_CENTER_INLAND;
-      const gBx = seg.bx + seg.inNx * PARAPET_CENTER_INLAND;
-      const gBz = seg.bz + seg.inNz * PARAPET_CENTER_INLAND;
+      const gAx = seg.ax + wNx * TOP_RAIL_INLAND_OFF;
+      const gAz = seg.az + wNz * TOP_RAIL_INLAND_OFF;
+      const gBx = seg.bx + wNx * TOP_RAIL_INLAND_OFF;
+      const gBz = seg.bz + wNz * TOP_RAIL_INLAND_OFF;
 
-      // Solid chamfered granite low parapet plinth (y = 0.18 .. 0.48m, inland face @ 1.50m)
+      // Low sleek dark-granite toe curb (y = 0.16..0.34m, only 18cm above cap!)
       pushRiverBoxPrism(
         cPos, cNorm, cUv,
         gAx, gAz, gBx, gBz,
-        Y_WALL_TOP, 0.48, PARAPET_HALF_THICK,
-        seg.inNx, seg.inNz, uCoping
+        Y_WALL_TOP, 0.34, 0.12,
+        wNx, wNz, uCoping
       );
 
-      // Upper & mid light-gray metal/stone handrails (y = 0.76..0.82m and y = 0.98..1.05m)
+      // Upper & mid architectural steel handrails (y = 0.68..0.74m and y = 0.96..1.04m)
       pushRiverBoxPrism(
         rPos, rNorm, rUv,
         gAx, gAz, gBx, gBz,
-        0.98, 1.05, 0.055,
-        seg.inNx, seg.inNz, uCoping
+        0.96, 1.04, 0.052,
+        wNx, wNz, uCoping
       );
       pushRiverBoxPrism(
         rPos, rNorm, rUv,
         gAx, gAz, gBx, gBz,
-        0.74, 0.80, 0.042,
-        seg.inNx, seg.inNz, uCoping
+        0.68, 0.74, 0.038,
+        wNx, wNz, uCoping
       );
 
-      // Guardrail vertical stanchion posts every ~4.5m along the parapet
+      // Guardrail vertical stanchion posts every ~4.5m along the floodwall rim
       const postCount = Math.max(1, Math.floor(seg.length / 4.5));
       for (let pi = 0; pi <= postCount; pi++) {
         const t = postCount > 0 ? pi / postCount : 0.5;
@@ -562,10 +762,10 @@ function buildChongqingRiverbankGeometries(
         const pz = gAz + (gBz - gAz) * t;
         pushRiverBoxPrism(
           rPos, rNorm, rUv,
-          px - seg.ux * 0.075, pz - seg.uz * 0.075,
-          px + seg.ux * 0.075, pz + seg.uz * 0.075,
-          0.46, 1.05, 0.075,
-          seg.inNx, seg.inNz, 0.2
+          px - seg.ux * 0.065, pz - seg.uz * 0.065,
+          px + seg.ux * 0.065, pz + seg.uz * 0.065,
+          0.32, 1.04, 0.065,
+          wNx, wNz, 0.2
         );
       }
     }
@@ -626,7 +826,7 @@ export interface ChongqingV2Handles {
  * - Zone grounds (park grass, granite plaza, commercial brick) & tunnel-safe pedestrian walkways
  * - InstancedMesh trees (parks + avenues) & tunnel-safe streetlamps
  * - Tunnel-safe bus shelters (73)
- * - Iconic red-orange cable-stayed bridges (千厮门大桥, 东水门大桥) with deep -7.8m foundations
+ * - Iconic red-orange cable-stayed bridges (千厮门大桥, 东水门大桥) with deep -8.5m foundations
  * - 57 real tunnels with portal arches, Chinese nameplates, ceiling lights (>= 8.2m clearance)
  * - Distance-culled (<= 220m) Chinese POI neon/metro/tourist signs (216 entries)
  */
@@ -696,12 +896,12 @@ export function buildChongqingV2Environment(
       }
     }
 
-    // Deep dark riverbed plane at y = -5.6m (below -4.2m river surface & -5.2m Tier-2 floodwall footing)
+    // Deep dark riverbed plane at y = -9.2m (below -4.2m river surface, -5.5m floodwall footing & -8.5m bridge pier foundations)
     const bedGeo = new THREE.PlaneGeometry(groundSize, groundSize);
     bedGeo.rotateX(-Math.PI / 2);
     const bedMat = new THREE.MeshBasicMaterial({ color: 0x0c141e });
     const bedMesh = new THREE.Mesh(bedGeo, bedMat);
-    bedMesh.position.y = -5.6;
+    bedMesh.position.y = -9.2;
     group.add(bedMesh);
     disposables.push(bedGeo, bedMat);
 
@@ -735,41 +935,51 @@ export function buildChongqingV2Environment(
       disposables.push(wg);
     }
 
-    // Authentic Chongqing two-tier vertical stepped floodwall + granite coping + 1.50m-aligned riverside guardrail
+    // Authentic Chongqing two-tier vertical stepped stone-masonry floodwalls across ALL 4 riverbanks + island holes
     const riverbankTex = createRiverbankFloodwallTextures(maxAniso);
     disposables.push(riverbankTex);
     const roadDetails = buildRoadDetailsPlan(map);
     const riverGeos = buildChongqingRiverbankGeometries(roadDetails.riverbankSegments);
 
     const wallMat = new THREE.MeshStandardMaterial({
-      color: 0xd0d7e0,
+      color: 0xc6cfd9,
       map: riverbankTex.wall,
-      roughness: 0.9,
-      metalness: 0.06,
-      envMapIntensity: 0.14,
-    });
-    const lowerWallMat = new THREE.MeshStandardMaterial({
-      color: 0xb6bec8,
-      map: riverbankTex.lowerWall,
+      bumpMap: riverbankTex.wallBump,
+      bumpScale: 0.24,
+      emissive: new THREE.Color(0x202730),
+      emissiveIntensity: initialMode === 'day' ? 0.22 : initialMode === 'dusk' ? 0.16 : 0.1,
       roughness: 0.92,
-      metalness: 0.08,
+      metalness: 0.05,
       envMapIntensity: 0.12,
     });
+    const lowerWallMat = new THREE.MeshStandardMaterial({
+      color: 0xa6b0bc,
+      map: riverbankTex.lowerWall,
+      bumpMap: riverbankTex.lowerWallBump,
+      bumpScale: 0.26,
+      emissive: new THREE.Color(0x1b232c),
+      emissiveIntensity: initialMode === 'day' ? 0.2 : initialMode === 'dusk' ? 0.14 : 0.08,
+      roughness: 0.94,
+      metalness: 0.06,
+      envMapIntensity: 0.1,
+    });
     const copingMat = new THREE.MeshStandardMaterial({
-      color: 0xdce2ea,
+      color: 0xb4bdc8,
       map: riverbankTex.coping,
-      roughness: 0.82,
+      emissive: new THREE.Color(0x1a2028),
+      emissiveIntensity: initialMode === 'day' ? 0.14 : 0.08,
+      roughness: 0.86,
       metalness: 0.05,
-      envMapIntensity: 0.16,
+      envMapIntensity: 0.14,
     });
     const railMat = new THREE.MeshStandardMaterial({
-      color: 0xbcc4cf,
-      roughness: 0.56,
-      metalness: 0.36,
-      envMapIntensity: 0.25,
+      color: 0x76808e,
+      roughness: 0.54,
+      metalness: 0.4,
+      envMapIntensity: 0.24,
     });
     const lowerRailMat = new THREE.MeshStandardMaterial({
-      color: 0x36404e,
+      color: 0x2c3542,
       roughness: 0.54,
       metalness: 0.44,
       envMapIntensity: 0.22,
@@ -851,10 +1061,11 @@ export function buildChongqingV2Environment(
 
   for (const z of map.zones) {
     if (z.p.length < 3) continue;
-    const zg = new THREE.ShapeGeometry(makeShapeFromPoly(z.p), 1);
-    zg.rotateX(-Math.PI / 2);
+    const rawZg = new THREE.ShapeGeometry(makeShapeFromPoly(z.p), 1);
+    rawZg.rotateX(-Math.PI / 2);
     const tile = z.k === 'g' ? 28 : z.k === 'p' ? 18 : 22;
-    applyWorldPlanarUVs(zg, tile);
+    const zg = clipFlatZoneGeometryOutsideWater(rawZg, map.water, tile, 0.7);
+    if (!zg) continue;
     const mat = z.k === 'g' ? grassMat : z.k === 'p' ? plazaMat : commMat;
     const y = z.k === 'p' ? 0.036 : z.k === 'g' ? 0.026 : 0.018;
     const zm = new THREE.Mesh(zg, mat);
@@ -1350,7 +1561,7 @@ export function buildChongqingV2Environment(
       }
 
       // Monolithic gray concrete pile cap / anti-collision pier base using explicit placeVertical:
-      // topY = 0.8m, bottomY = -7.8m -> height = 8.6m, centerY = -3.5m (plunges 3.6m below -4.2m river surface!)
+      // topY = 0.8m, bottomY = -8.5m -> height = 9.3m, centerY = -3.85m (plunges 4.3m below -4.2m river surface!)
       const capSpan = placeVertical(BRIDGE_TOWER_CAP_TOP_Y, BRIDGE_TOWER_CAP_BOTTOM_Y);
       const capWidth = (baseSpread + 3.8) * 2;
       const capDepth = 11.2;
@@ -1360,7 +1571,7 @@ export function buildChongqingV2Environment(
       tower.add(pileCap);
       disposables.push(pileCapGeo);
 
-      // Chamfered upstream & downstream cutwater fender noses spanning the full y = -7.8m .. +0.8m depth
+      // Chamfered upstream & downstream cutwater fender noses spanning the full y = -8.5m .. +0.8m depth
       const cutwaterGeo = new THREE.CylinderGeometry(
         capDepth * 0.5,
         capDepth * 0.56,
@@ -1374,7 +1585,7 @@ export function buildChongqingV2Environment(
       }
       disposables.push(cutwaterGeo);
 
-      // Heavy concrete pedestal collars wrapping each red tower leg (bottomY=0.2) down to -7.8m
+      // Heavy concrete pedestal collars wrapping each red tower leg (bottomY=0.2) down to -8.5m
       const collarSpan = placeVertical(1.05, BRIDGE_TOWER_CAP_BOTTOM_Y);
       const collarGeo = new THREE.BoxGeometry(6.8, collarSpan.height, 8.6);
       for (const side of [-1, 1]) {
@@ -1384,7 +1595,7 @@ export function buildChongqingV2Environment(
       }
       disposables.push(collarGeo);
 
-      // Wet waterline concrete anti-collision footing skirt breaking the -4.2m river surface (y = -7.8m .. -3.4m)
+      // Wet waterline concrete anti-collision footing skirt breaking the -4.2m river surface (y = -8.5m .. -3.4m)
       const footingSpan = placeVertical(-3.4, BRIDGE_TOWER_CAP_BOTTOM_Y);
       const caissonGeo = new THREE.BoxGeometry(capWidth + 2.6, footingSpan.height, capDepth + 2.2);
       const caisson = new THREE.Mesh(caissonGeo, towerBaseDarkMat);
@@ -1668,17 +1879,28 @@ export function buildChongqingV2Environment(
           roofUv.push(0, 0, 1, 0, 1, uScale, 0, 0, 1, uScale, 0, uScale);
           roofUv.push(0, 0, 1, uScale, 1, 0, 0, 0, 0, uScale, 1, uScale);
 
-          // Warm orange ceiling light strips every ~18m along tunnel center
-          const steps = Math.max(1, Math.floor(len / 18));
-          for (let s = 0; s < steps; s++) {
-            const t = (s + 0.5) / steps;
-            lightPositions.push({
-              x: rawAx + dxRaw * t,
-              y: y1 - 0.12,
-              z: rawAz + dzRaw * t,
-              yaw,
-              len: Math.min(6.5, (len / steps) * 0.52),
-            });
+          // Twin-row flush ceiling-mounted warm-orange tunnel LED luminaire bars every ~20m
+          // (offset left/right inside dark housings so they NEVER look like a floating yellow road dash!)
+          if (len >= 6.0) {
+            const steps = Math.max(1, Math.floor(len / 20));
+            const laneLightOff = Math.min(2.05, ((hwA + hwB) * 0.5) * 0.42);
+            const fixLen = Math.min(2.4, Math.max(1.4, (len / steps) * 0.2));
+            const pxL = -uz * laneLightOff;
+            const pzL = ux * laneLightOff;
+            for (let s = 0; s < steps; s++) {
+              const t = (s + 0.5) / steps;
+              const cx = rawAx + dxRaw * t;
+              const cz = rawAz + dzRaw * t;
+              for (const side of [-1, 1]) {
+                lightPositions.push({
+                  x: cx + pxL * side,
+                  y: y1 - 0.04,
+                  z: cz + pzL * side,
+                  yaw,
+                  len: fixLen,
+                });
+              }
+            }
           }
         }
       }
@@ -1996,7 +2218,14 @@ export function buildChongqingV2Environment(
     }
 
     if (lightPositions.length > 0) {
-      const lgGeo = new THREE.BoxGeometry(0.42, 0.14, 1);
+      const housingGeo = new THREE.BoxGeometry(0.56, 0.08, 1);
+      const housingMat = new THREE.MeshStandardMaterial({
+        color: 0x2e3540,
+        roughness: 0.6,
+        metalness: 0.45,
+      });
+      const lgGeo = new THREE.BoxGeometry(0.34, 0.04, 0.88);
+      const housingMesh = new THREE.InstancedMesh(housingGeo, housingMat, lightPositions.length);
       const lgMesh = new THREE.InstancedMesh(lgGeo, tunnelCeilingLightMat, lightPositions.length);
       const dummy = new THREE.Object3D();
       for (let i = 0; i < lightPositions.length; i++) {
@@ -2005,11 +2234,16 @@ export function buildChongqingV2Environment(
         dummy.rotation.set(0, lp.yaw, 0);
         dummy.scale.set(1, 1, lp.len);
         dummy.updateMatrix();
+        housingMesh.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(lp.x, lp.y - 0.032, lp.z);
+        dummy.updateMatrix();
         lgMesh.setMatrixAt(i, dummy.matrix);
       }
+      housingMesh.instanceMatrix.needsUpdate = true;
       lgMesh.instanceMatrix.needsUpdate = true;
-      group.add(lgMesh);
-      disposables.push(lgGeo);
+      group.add(housingMesh, lgMesh);
+      disposables.push(housingGeo, housingMat, lgGeo);
     }
   };
   buildTunnels();
@@ -2153,23 +2387,32 @@ export function buildChongqingV2Environment(
     }
     if (riverbankMats) {
       if (mode === 'day') {
-        riverbankMats.wallMat.color.setHex(0xd0d7e0);
-        riverbankMats.lowerWallMat.color.setHex(0xb4bcc8);
-        riverbankMats.copingMat.color.setHex(0xe2e7ee);
-        riverbankMats.railMat.color.setHex(0xc4ccd6);
-        riverbankMats.lowerRailMat.color.setHex(0x3a4452);
+        riverbankMats.wallMat.color.setHex(0xc6cfd9);
+        riverbankMats.wallMat.emissiveIntensity = 0.22;
+        riverbankMats.lowerWallMat.color.setHex(0xa6b0bc);
+        riverbankMats.lowerWallMat.emissiveIntensity = 0.2;
+        riverbankMats.copingMat.color.setHex(0xb4bdc8);
+        riverbankMats.copingMat.emissiveIntensity = 0.14;
+        riverbankMats.railMat.color.setHex(0x76808e);
+        riverbankMats.lowerRailMat.color.setHex(0x2c3542);
       } else if (mode === 'dusk') {
-        riverbankMats.wallMat.color.setHex(0x888998);
-        riverbankMats.lowerWallMat.color.setHex(0x6c7080);
-        riverbankMats.copingMat.color.setHex(0x9a99a8);
-        riverbankMats.railMat.color.setHex(0x8b90a0);
-        riverbankMats.lowerRailMat.color.setHex(0x2c3442);
+        riverbankMats.wallMat.color.setHex(0x858999);
+        riverbankMats.wallMat.emissiveIntensity = 0.16;
+        riverbankMats.lowerWallMat.color.setHex(0x686e7e);
+        riverbankMats.lowerWallMat.emissiveIntensity = 0.14;
+        riverbankMats.copingMat.color.setHex(0x888b9b);
+        riverbankMats.copingMat.emissiveIntensity = 0.1;
+        riverbankMats.railMat.color.setHex(0x666d7d);
+        riverbankMats.lowerRailMat.color.setHex(0x242c38);
       } else {
-        riverbankMats.wallMat.color.setHex(0x4a5468);
-        riverbankMats.lowerWallMat.color.setHex(0x364054);
-        riverbankMats.copingMat.color.setHex(0x5a657c);
-        riverbankMats.railMat.color.setHex(0x5d6a82);
-        riverbankMats.lowerRailMat.color.setHex(0x222c3c);
+        riverbankMats.wallMat.color.setHex(0x4a556a);
+        riverbankMats.wallMat.emissiveIntensity = 0.1;
+        riverbankMats.lowerWallMat.color.setHex(0x364156);
+        riverbankMats.lowerWallMat.emissiveIntensity = 0.08;
+        riverbankMats.copingMat.color.setHex(0x525d72);
+        riverbankMats.copingMat.emissiveIntensity = 0.08;
+        riverbankMats.railMat.color.setHex(0x505c72);
+        riverbankMats.lowerRailMat.color.setHex(0x1c2534);
       }
     }
   };

@@ -5,6 +5,7 @@ import {
   BRIDGE_BOX_GIRDER_BOTTOM_OFFSET,
   BRIDGE_BOX_GIRDER_TOP_OFFSET,
   BRIDGE_BOX_GIRDER_WIDTH_RATIO,
+  BRIDGE_PIER_BOTTOM_Y,
   BridgePierSpec,
   collectBridgePierSpecs,
   collectElevatedJointCaps,
@@ -910,10 +911,11 @@ function buildRoadGeometries(
   }
 
   // Grounded & deeply submerged twin-column concrete piers every ~36m along b:1 bridges
-  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -7.8m (3.6m beneath -4.2m river!)
+  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -8.5m (4.3m beneath -4.2m river!)
   for (const pier of pierSpecs) {
     const hw = pier.width * 0.5;
-    const colSpan = placeVertical(pier.topY, pier.bottomY);
+    const forcedBottomY = Math.min(pier.bottomY, BRIDGE_PIER_BOTTOM_Y); // Strictly <= -8.5m
+    const colSpan = placeVertical(pier.topY, forcedBottomY);
     if (colSpan.height <= 0.5) continue;
 
     // Wide concrete crosshead bent cap cradling the 1.75m box girder soffit
@@ -924,7 +926,7 @@ function buildRoadGeometries(
       pier.width * 0.96, bentCapSpan.height, 2.9, pier.yaw
     );
 
-    // Wide sturdy twin concrete pier shafts plunging straight into river (-4.2m) / ground (0) down to y = -7.8m
+    // Wide sturdy twin concrete pier shafts plunging straight into river (-4.2m) / ground (0) down to y = -8.5m
     const colOff = Math.max(1.85, hw * 0.56);
     const lx = -pier.uz * colOff;
     const lz = pier.ux * colOff;
@@ -936,13 +938,22 @@ function buildRoadGeometries(
       );
     }
 
-    // Over-water anti-collision concrete plinth breaking the -4.2m river surface (topY = -2.6m, bottomY = -7.8m)
+    // Over-water dark-gray concrete side pier pile cap + submerged caisson skirt
+    // Strictly anchored to bottomY = -8.5m (height = topY - (-8.5), centerY = (topY - 8.5) * 0.5)
+    // plunging 4.3m deep beneath y = -4.2m river surface with zero air gap!
     if (pier.overWater) {
-      const baseSpan = placeVertical(-2.6, pier.bottomY);
+      const baseSpan = placeVertical(-2.2, BRIDGE_PIER_BOTTOM_Y);
       pushBox(
         chPos, chNorm, chUv,
         pier.x, baseSpan.centerY, pier.z,
         pier.width * 0.94, baseSpan.height, 4.4, pier.yaw
+      );
+
+      const caissonSpan = placeVertical(-3.6, BRIDGE_PIER_BOTTOM_Y);
+      pushBox(
+        chPos, chNorm, chUv,
+        pier.x, caissonSpan.centerY, pier.z,
+        pier.width * 0.94 + 1.2, caissonSpan.height, 5.4, pier.yaw
       );
     }
   }
@@ -973,7 +984,7 @@ function buildRoadGeometries(
 }
 
 /**
- * InstancedMesh zebra crosswalk stripes + 1.8m-offset thick white stop lines.
+ * InstancedMesh zebra crosswalk stripes + 2.6m-offset bold 0.55m pure-white (#ffffff) stop lines.
  */
 function buildCrosswalksAndStopLines(
   plan: RoadDetailsPlan,
@@ -987,7 +998,13 @@ function buildCrosswalksAndStopLines(
 
   const unitPlane = new THREE.PlaneGeometry(1, 1);
   unitPlane.rotateX(-Math.PI / 2);
-  disposables.push(unitPlane);
+  const stopLineMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  disposables.push(unitPlane, stopLineMat);
 
   const dummy = new THREE.Object3D();
 
@@ -1007,7 +1024,7 @@ function buildCrosswalksAndStopLines(
   }
 
   if (allStops.length > 0) {
-    const stopMesh = new THREE.InstancedMesh(unitPlane, whiteMat, allStops.length);
+    const stopMesh = new THREE.InstancedMesh(unitPlane, stopLineMat, allStops.length);
     for (let i = 0; i < allStops.length; i++) {
       const sl = allStops[i];
       dummy.position.set(sl.x, sl.y, sl.z);
@@ -1094,6 +1111,8 @@ function buildLaneArrowMeshes(
  * Builds overhead Chinese destination gantries/cantilevers (clearHeight >= 6.75m,
  * every pillar strictly >= 1.25m outside all road edges), red-ring speed limit signs,
  * and blue-white intersection street name blades.
+ * STRICT RULE (v1.0.2): Never generate any steel pole or frame unless a valid non-empty
+ * Chinese signboard texture is successfully bound!
  */
 function buildRoadSignageGroup(
   gantries: DestinationGantrySpec[],
@@ -1142,17 +1161,26 @@ function buildRoadSignageGroup(
     mode === 'night' ? 0.68 : mode === 'dusk' ? 0.34 : 0.08;
   const initEmissive = getSignEmissive(initialMode);
 
-  // 1. Overhead Destination Gantries / Cantilevers (strictly non-empty Chinese text!)
+  // 1. Overhead Destination Cantilevers (strictly non-empty bound Chinese signboard texture!)
   const pillarUnitGeo = new THREE.CylinderGeometry(0.22, 0.26, 1, 10);
   const footingGeo = new THREE.BoxGeometry(0.95, 0.72, 0.95);
-  const beamUnitGeo = new THREE.BoxGeometry(1, 0.24, 0.24);
-  const strutUnitGeo = new THREE.BoxGeometry(0.12, 1, 0.12);
+  const boomArmGeo = new THREE.BoxGeometry(1, 0.28, 0.26);
+  const rearClampGeo = new THREE.BoxGeometry(0.14, 1, 0.12);
   const rearChannelGeo = new THREE.BoxGeometry(1, 0.14, 0.08);
-  disposables.push(pillarUnitGeo, footingGeo, beamUnitGeo, strutUnitGeo, rearChannelGeo);
+  disposables.push(pillarUnitGeo, footingGeo, boomArmGeo, rearClampGeo, rearChannelGeo);
 
   for (const g of gantries) {
+    // Hard guard: verify valid Chinese lines & pillar BEFORE generating ANY frame/pole!
     const validLines = g.lines.filter((l) => hasValidChineseSignText(l.label));
-    if (validLines.length === 0) continue;
+    if (validLines.length === 0 || g.pillars.length === 0) continue;
+
+    // Bind & validate non-empty Chinese destination texture BEFORE constructing any steel frame!
+    const signTex = createDestinationSignTexture(g.theme, validLines, g.subtitle, maxAniso);
+    const img = signTex?.image as { width?: number; height?: number } | undefined;
+    if (!signTex || !img || !img.width || !img.height) {
+      signTex?.dispose();
+      continue;
+    }
 
     const gGroup = new THREE.Group();
     const rightX = -g.fwdZ;
@@ -1162,11 +1190,9 @@ function buildRoadSignageGroup(
     const boardH = boardW * (384 / 1024);
     const boardBottomY = g.y + g.clearHeight; // Strictly >= 6.75m above road surface
     const boardCenterY = boardBottomY + boardH * 0.5;
-    const beamLowY = boardBottomY + 0.48;
-    const beamHighY = boardBottomY + boardH - 0.36;
-    const pillarTopY = beamHighY + 0.38;
+    const pillarTopY = boardCenterY + 0.42;
 
-    // Grounded roadside steel pillars strictly at verified world coordinates
+    // Grounded roadside steel pillar(s) strictly at verified world coordinates
     const pillarLocalXs: number[] = [];
     for (const p of g.pillars) {
       const span = placeVertical(pillarTopY, p.baseY);
@@ -1184,7 +1210,8 @@ function buildRoadSignageGroup(
       pillarLocalXs.push(lx);
     }
 
-    // Overhead horizontal truss assembly aligned with gantry heading (local +Z faces oncoming drivers)
+    // Clean single-boom L-cantilever arm aligned with gantry heading (local +Z faces oncoming drivers)
+    // Eliminates empty protruding rectangular truss frames beside the signboard!
     const truss = new THREE.Group();
     truss.position.set(g.x, 0, g.z);
     truss.rotation.y = g.yaw;
@@ -1196,33 +1223,28 @@ function buildRoadSignageGroup(
       armEndX = Math.max(pillarLocalXs[0], pillarLocalXs[1]);
     } else {
       const px = pillarLocalXs[0] ?? g.cantileverSide * (g.roadWidth * 0.5 + 1.8);
-      const tipX = -Math.sign(px || 1) * (boardW * 0.5 + 0.35);
+      const tipX = -Math.sign(px || 1) * (boardW * 0.46);
       armStartX = Math.min(px, tipX);
       armEndX = Math.max(px, tipX);
     }
     const armSpan = Math.max(2.0, armEndX - armStartX);
     const armMidX = (armStartX + armEndX) * 0.5;
 
-    for (const by of [beamLowY, beamHighY]) {
-      const beam = new THREE.Mesh(beamUnitGeo, steelMat);
-      beam.scale.set(armSpan, 1, 1);
-      beam.position.set(armMidX, by, 0);
-      truss.add(beam);
+    const mainBoom = new THREE.Mesh(boomArmGeo, steelMat);
+    mainBoom.scale.set(armSpan, 1, 1);
+    mainBoom.position.set(armMidX, boardCenterY, -0.02);
+    truss.add(mainBoom);
+
+    // Compact vertical steel clamp brackets strictly behind the signboard footprint (zero empty frame overhang!)
+    const clampH = boardH * 0.74;
+    for (const cx of [-boardW * 0.38, 0, boardW * 0.38]) {
+      const clamp = new THREE.Mesh(rearClampGeo, signBackMetalMat);
+      clamp.scale.set(1, clampH, 1);
+      clamp.position.set(cx, boardCenterY, 0.04);
+      truss.add(clamp);
     }
 
-    // Vertical truss web struts between upper & lower crossbeams
-    const strutH = Math.max(0.6, beamHighY - beamLowY);
-    const strutCount = Math.max(3, Math.floor(armSpan / 2.2));
-    for (let si = 0; si <= strutCount; si++) {
-      const sx = armStartX + (armSpan * si) / strutCount;
-      const strut = new THREE.Mesh(strutUnitGeo, steelMat);
-      strut.scale.set(1, strutH, 1);
-      strut.position.set(sx, (beamLowY + beamHighY) * 0.5, 0);
-      truss.add(strut);
-    }
-
-    // High-contrast Chinese destination signboard (front face toward oncoming drivers + textured dark aluminum rear)
-    const signTex = createDestinationSignTexture(g.theme, validLines, g.subtitle, maxAniso);
+    // High-contrast Chinese destination signboard (front face toward oncoming drivers + solid dark aluminum rear)
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissive: new THREE.Color(0xffffff),
@@ -1769,7 +1791,15 @@ function buildBridgeReflectors(
       const mz = (seg.az + seg.bz) * 0.5;
       const my = (seg.ya + seg.yb) * 0.5 + seg.railH - 0.02;
       if (my < 0.85) continue;
-      if (my < 7.2 && isPointInTunnelExclusionZone(map, mx, mz)) continue;
+      if (
+        my >= 0.2 &&
+        my <= 8.5 &&
+        (isPointInTunnelExclusionZone(map, mx, mz) ||
+          isPointInTunnelExclusionZone(map, seg.ax, seg.az) ||
+          isPointInTunnelExclusionZone(map, seg.bx, seg.bz))
+      ) {
+        continue;
+      }
       positions.push([
         mx,
         my,

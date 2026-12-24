@@ -137,17 +137,52 @@ test('v1.0.1 full Chongqing map builds gantries, crosswalks+stop lines, arrows, 
   const limits = new Set(plan.speedSigns.map((s) => s.limit));
   assert.ok(limits.has(60) && limits.has(50) && limits.has(40), 'should include 60, 50, and 40 speed limit signs');
 
-  // 5. Verify riverbank segments have valid inland normals pointing onto dry ground (never into water)
-  assert.ok(plan.riverbankSegments.length >= 200, 'should extract real Chongqing river shorelines');
+  // 5. Verify riverbank segments cover ALL 5 water polygons + island holes with water-facing normals verified via 2.5m pointInWater
+  assert.ok(plan.riverbankSegments.length >= 250, 'should extract real Chongqing river shorelines across all water polygons & holes');
+  const seenPolys = new Set<number>();
+  let holeSegCount = 0;
   for (const seg of plan.riverbankSegments) {
-    const mx = (seg.ax + seg.bx) * 0.5 + seg.inNx * 0.6;
-    const mz = (seg.az + seg.bz) * 0.5 + seg.inNz * 0.6;
+    if (seg.waterPolyIdx !== undefined) seenPolys.add(seg.waterPolyIdx);
+    if (seg.isHole) holeSegCount++;
+    const midX = (seg.ax + seg.bx) * 0.5;
+    const midZ = (seg.az + seg.bz) * 0.5;
+    const inX = midX + seg.inNx * 0.6;
+    const inZ = midZ + seg.inNz * 0.6;
     assert.equal(
-      pointInWater(mx, mz, map.water),
+      pointInWater(inX, inZ, map.water),
       false,
-      `riverbank inland normal pointed into water at (${mx.toFixed(1)}, ${mz.toFixed(1)})`
+      `riverbank inland normal pointed into water at (${inX.toFixed(1)}, ${inZ.toFixed(1)})`
+    );
+    const w25 = pointInWater(midX + seg.waterNx * 2.5, midZ + seg.waterNz * 2.5, map.water);
+    const w075 = pointInWater(midX + seg.waterNx * 0.75, midZ + seg.waterNz * 0.75, map.water);
+    assert.ok(
+      w25 || w075,
+      `riverbank water-facing normal failed pointInWater probe at (${midX.toFixed(1)}, ${midZ.toFixed(1)})`
     );
   }
+  assert.equal(seenPolys.size, map.water.length, `expected all ${map.water.length} water polygons to generate floodwalls`);
+  assert.ok(holeSegCount >= 20, `expected island hole shorelines to generate floodwalls, got ${holeSegCount}`);
+
+  // Verify all 4 major riverbanks (Jialing N/S on poly 0 & Yangtze Yuzhong/Nanbin on poly 2) have verified floodwall segments
+  const jialingNorth = plan.riverbankSegments.filter(
+    (s) => s.waterPolyIdx === 0 && (s.az + s.bz) * 0.5 < -650 && s.waterNz > 0.2
+  );
+  const jialingSouth = plan.riverbankSegments.filter(
+    (s) => s.waterPolyIdx === 0 && (s.az + s.bz) * 0.5 < -150 && s.waterNz < -0.2
+  );
+  const yangtzeYuzhong = plan.riverbankSegments.filter(
+    (s) =>
+      s.waterPolyIdx === 2 &&
+      !s.isHole &&
+      (s.waterNz > 0.15 || (s.waterNx > 0.35 && (s.az + s.bz) * 0.5 > -500))
+  );
+  const yangtzeNanbin = plan.riverbankSegments.filter(
+    (s) => s.waterPolyIdx === 2 && !s.isHole && (s.waterNz < -0.15 || s.waterNx < -0.35)
+  );
+  assert.ok(jialingNorth.length >= 20, `expected >=20 Jialing North bank segments, got ${jialingNorth.length}`);
+  assert.ok(jialingSouth.length >= 20, `expected >=20 Jialing South bank segments, got ${jialingSouth.length}`);
+  assert.ok(yangtzeYuzhong.length >= 20, `expected >=20 Yangtze Yuzhong bank segments, got ${yangtzeYuzhong.length}`);
+  assert.ok(yangtzeNanbin.length >= 20, `expected >=20 Yangtze South (Nanbin) bank segments, got ${yangtzeNanbin.length}`);
 
   // 6. Sanity check simplified -> traditional road name helper
   assert.equal(toTraditionalName('千厮门大桥'), '千廝門大橋');
@@ -155,7 +190,7 @@ test('v1.0.1 full Chongqing map builds gantries, crosswalks+stop lines, arrows, 
   assert.equal(toTraditionalName('嘉陵江滨江路'), '嘉陵江濱江路');
 });
 
-test('v1.0.1 tunnel exclusion strictly clears signal poles, curbs, crosswalks, and floating yellow markings from tu===1 tunnels', () => {
+test('v1.0.2 tunnel exclusion strictly clears signal poles, curbs, crosswalks, yellow lines, and 0.2..8.5m overhead markings from tu===1 tunnels', () => {
   const map = loadChongqingV2Map();
   const plan = buildRoadDetailsPlan(map);
 
@@ -191,7 +226,8 @@ test('v1.0.1 tunnel exclusion strictly clears signal poles, curbs, crosswalks, a
   }
 
   // 3. ZERO crosswalks inside tu===1 tunnels, ZERO crosswalk pairs closer than 16m, realistic 0.45x3.6m stripes,
-  //    EVERY crosswalk has >=1 bold 0.45m stop line, and ZERO white_dash strips intrude within 0.6m before a stop line
+  //    EVERY crosswalk has >=1 bold 0.55m stop line placed 2.6m behind crosswalk outer edge at y >= roadY + 0.055m,
+  //    and ZERO white_dash strips intrude within 1.0m before any stop line!
   for (let i = 0; i < plan.crosswalkGroups.length; i++) {
     const cg = plan.crosswalkGroups[i];
     assert.equal(
@@ -206,7 +242,15 @@ test('v1.0.1 tunnel exclusion strictly clears signal poles, curbs, crosswalks, a
     }
     assert.ok(cg.stopLines.length >= 1, `crosswalk at (${cg.x.toFixed(1)}, ${cg.z.toFixed(1)}) missing bold stop line`);
     for (const sl of cg.stopLines) {
-      assert.ok(Math.abs(sl.depth - 0.45) < 1e-4, `expected 0.45m stop line depth, got ${sl.depth}`);
+      assert.ok(Math.abs(sl.depth - 0.55) < 1e-4, `expected 0.55m stop line depth, got ${sl.depth}`);
+      assert.ok(sl.y >= 0.054, `expected stop line y >= 0.055m above asphalt, got ${sl.y}`);
+      // Distance from crosswalk outer edge (1.8m) to stop line front edge (slDist - 0.275m) must be 2.6m
+      const along = Math.abs((sl.x - cg.x) * cg.ux + (sl.z - cg.z) * cg.uz);
+      const gapFromCrosswalkOuterEdge = along - 1.8 - sl.depth * 0.5;
+      assert.ok(
+        Math.abs(gapFromCrosswalkOuterEdge - 2.6) < 0.05,
+        `expected stop line 2.6m behind crosswalk outer edge, got ${gapFromCrosswalkOuterEdge.toFixed(3)}m`
+      );
     }
     for (let j = i + 1; j < plan.crosswalkGroups.length; j++) {
       const other = plan.crosswalkGroups[j];
@@ -218,27 +262,73 @@ test('v1.0.1 tunnel exclusion strictly clears signal poles, curbs, crosswalks, a
     }
   }
 
-  // 4. ZERO yellow markings inside tu===1 tunnels (neither tunnel floor nor floating overhead < 7.2m!)
+  // Verify every white_dash strip on an approaching lane stops at least 1.0m BEFORE the stop line
+  const whiteDashes = plan.markings.filter((m) => m.kind === 'white_dash');
+  for (const wd of whiteDashes) {
+    const mx = (wd.ax + wd.bx) * 0.5;
+    const my = (wd.ay + wd.by) * 0.5;
+    const mz = (wd.az + wd.bz) * 0.5;
+    if (my > 0.6) continue;
+    const dLen = Math.hypot(wd.bx - wd.ax, wd.bz - wd.az) || 1;
+    const dux = (wd.bx - wd.ax) / dLen;
+    const duz = (wd.bz - wd.az) / dLen;
+    for (const cg of plan.crosswalkGroups) {
+      if (Math.abs(mx - cg.x) > 10 || Math.abs(mz - cg.z) > 10) continue;
+      if (Math.abs(dux * cg.ux + duz * cg.uz) < 0.85) continue;
+      for (const app of cg.approaches) {
+        const lat = Math.abs(-(mx - cg.x) * app.dirZ + (mz - cg.z) * app.dirX);
+        if (lat > cg.roadWidth * 0.55) continue;
+        const requiredUpstream = app.stopDistFromCross + 0.55 * 0.5 + 0.95; // >= 1.0m before stop line
+        for (const [px, pz] of [[wd.ax, wd.az], [mx, mz], [wd.bx, wd.bz]] as Array<[number, number]>) {
+          const proj = (px - cg.x) * app.dirX + (pz - cg.z) * app.dirZ;
+          // proj < 0 is upstream approaching the stop line; proj > 0 is exiting past the crosswalk
+          assert.ok(
+            !(proj > -requiredUpstream && proj < 1.8 + 1.1),
+            `white_dash intruded within 1.0m before stop line at (${px.toFixed(1)}, ${pz.toFixed(1)}), proj=${proj.toFixed(2)}m`
+          );
+        }
+      }
+    }
+  }
+
+  // 4. ZERO yellow markings in tu===1 tunnels (floor or air) AND ZERO non-tunnel 0.2m..8.5m markings over any tu===1 tunnel!
   const yellowMarkings = plan.markings.filter((m) => m.kind === 'yellow_solid');
   assert.ok(
     yellowMarkings.length >= 500,
     `expected comprehensive double yellow solid lines on two-way ground arterials, got ${yellowMarkings.length}`
   );
-  for (const ym of yellowMarkings) {
-    const mx = (ym.ax + ym.bx) * 0.5;
-    const my = (ym.ay + ym.by) * 0.5;
-    const mz = (ym.az + ym.bz) * 0.5;
-    if (my > 0 && my < 7.2) {
-      assert.equal(
-        isPointInTunnelExclusionZone(map, mx, mz),
-        false,
-        `yellow marking floated/intruded into tu===1 tunnel at (${mx.toFixed(1)}, y=${my.toFixed(2)}, ${mz.toFixed(1)})`
+  for (const m of plan.markings) {
+    if (m.fromTunnelRoad) {
+      assert.notEqual(
+        m.kind,
+        'yellow_solid',
+        `tu===1 tunnel road must NEVER emit yellow markings`
       );
+      continue;
+    }
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      const px = m.ax + (m.bx - m.ax) * t;
+      const py = m.ay + (m.by - m.ay) * t;
+      const pz = m.az + (m.bz - m.az) * t;
+      if (m.kind === 'yellow_solid' && py <= 8.5) {
+        assert.equal(
+          isPointInTunnelExclusionZone(map, px, pz),
+          false,
+          `yellow marking intruded into tu===1 tunnel at (${px.toFixed(1)}, y=${py.toFixed(2)}, ${pz.toFixed(1)})`
+        );
+      }
+      if (py >= 0.2 && py <= 8.5) {
+        assert.equal(
+          isPointInTunnelExclusionZone(map, px, pz),
+          false,
+          `elevated non-tunnel ${m.kind} marking floated in tu===1 tunnel ceiling zone at (${px.toFixed(1)}, y=${py.toFixed(2)}, ${pz.toFixed(1)})`
+        );
+      }
     }
   }
 });
 
-test('v1.0.1 signage forbids blank boards, enforces outer L-cantilevers, and covers Qiansimen & Huanghuayuan south/north bridgeheads with 60 speed signs', () => {
+test('v1.0.2 signage forbids blank boards, enforces outer L-cantilevers, and covers Qiansimen (incl. northbound) & Huanghuayuan bridgeheads with 60 speed signs', () => {
   const map = loadChongqingV2Map();
   const plan = buildRoadDetailsPlan(map);
 
@@ -255,16 +345,19 @@ test('v1.0.1 signage forbids blank boards, enforces outer L-cantilevers, and cov
     assert.ok(hasValidChineseSignText(sn.streetName), `street sign has blank/non-Chinese name "${sn.streetName}"`);
   }
 
-  // 2. Explicit Qiansimen & Huanghuayuan south & north bridgehead destination + 60 speed signs
+  // 2. Explicit Qiansimen (south, north, & northbound exit) & Huanghuayuan south & north bridgehead destination + 60 speed signs
   const gantryIds = new Set(plan.gantries.map((g) => g.id));
   for (const requiredId of [
     'gantry-qiansimen-bridgehead-south',
     'gantry-qiansimen-bridgehead-north',
+    'gantry-qiansimen-bridgehead-north-exit',
     'gantry-huanghuayuan-bridgehead-south',
     'gantry-huanghuayuan-bridgehead-north',
   ]) {
     assert.ok(gantryIds.has(requiredId), `missing required bridgehead destination sign: ${requiredId}`);
   }
+  const qsmNorthExit = plan.gantries.find((g) => g.id === 'gantry-qiansimen-bridgehead-north-exit')!;
+  assert.equal(qsmNorthExit.theme, 'blue', 'Qiansimen north exit sign must use blue municipal theme');
 
   const bridgeheadSpeed60 = plan.speedSigns.filter((s) => s.signY !== undefined && s.limit === 60);
   assert.ok(
@@ -276,7 +369,7 @@ test('v1.0.1 signage forbids blank boards, enforces outer L-cantilevers, and cov
     'expected red-ring 60 speed limit sign at 黃花園大橋 bridgehead'
   );
   assert.ok(
-    plan.stats.bridgeheadGantryCount >= 4 && plan.stats.bridgeheadSpeedSignCount >= 4,
-    `expected >=4 bridgehead gantries & >=4 bridgehead 60 signs, got ${plan.stats.bridgeheadGantryCount}/${plan.stats.bridgeheadSpeedSignCount}`
+    plan.stats.bridgeheadGantryCount >= 5 && plan.stats.bridgeheadSpeedSignCount >= 4,
+    `expected >=5 bridgehead gantries & >=4 bridgehead 60 signs, got ${plan.stats.bridgeheadGantryCount}/${plan.stats.bridgeheadSpeedSignCount}`
   );
 });

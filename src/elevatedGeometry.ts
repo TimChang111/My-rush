@@ -21,11 +21,11 @@ export const BRIDGE_BOX_GIRDER_WIDTH_RATIO = 0.96; // width = roadWidth * 0.96
 
 export const BRIDGE_PIER_SPACING = 36.0; // m along b:1 bridge polylines
 export const BRIDGE_PIER_TOP_OFFSET = 1.4; // topY = deckY - 1.4 (overlaps 0.4m inside box girder)
-export const BRIDGE_PIER_BOTTOM_Y = -7.8; // m: buried 3.6m below water (-4.2) & 7.8m below land (0)
+export const BRIDGE_PIER_BOTTOM_Y = -8.5; // m: buried 4.3m below water (-4.2) & 8.5m below land (0)
 
 export const BRIDGE_TOWER_LEG_BOTTOM_Y = 0.2; // Red A-frame legs insert into concrete pile cap (topY=0.8)
 export const BRIDGE_TOWER_CAP_TOP_Y = 0.8; // Gray concrete pile cap rises 5.0m above water (-4.2)
-export const BRIDGE_TOWER_CAP_BOTTOM_Y = -7.8; // Total height 8.6m, centerY = -3.5m
+export const BRIDGE_TOWER_CAP_BOTTOM_Y = -8.5; // Total height 9.3m, centerY = -3.85m (4.3m below -4.2m water)
 
 export interface VerticalSpan {
   topY: number;
@@ -1006,7 +1006,7 @@ export function getMapVisualGuardrailSegments(
 /**
  * Generates deterministic bridge pier specifications spaced every ~36m along every
  * `b:1` bridge polyline (including Qiansimen, Huanghuayuan, and all >30m spans).
- * Every pier runs vertically from `topY = deckY - 1.4m` down to `bottomY = -7.8m`
+ * Every pier runs vertically from `topY = deckY - 1.4m` down to `bottomY = -8.5m`
  * so both land (y=0) and river (y=-4.2m) spans are deeply embedded with zero air gaps.
  */
 export function collectBridgePierSpecs(
@@ -1016,6 +1016,9 @@ export function collectBridgePierSpecs(
 ): BridgePierSpec[] {
   const piers: BridgePierSpec[] = [];
   const groundRoads = roads.filter((r) => !r.isBridge && !r.isRamp && r.p.length >= 2);
+  const iconicTowerAnchors = ['千厮门', '东水门']
+    .map((kw) => findIconicBridgeTowerAnchor(roads, waterPolys, kw))
+    .filter((a): a is BridgeTowerAnchor => a !== null);
 
   const isInsideGroundRoad = (px: number, pz: number): boolean => {
     for (const gr of groundRoads) {
@@ -1082,7 +1085,30 @@ export function collectBridgePierSpecs(
 
           const ppx = ax + (bx - ax) * t;
           const ppz = az + (bz - az) * t;
-          const overWater = waterPolys.length > 0 && pointInWater(ppx, ppz, waterPolys);
+          const ux = (bx - ax) / segLen;
+          const uz = (bz - az) / segLen;
+          const hw = road.width * 0.5;
+          const colOff = Math.max(1.85, hw * 0.56);
+          const lx = -uz * colOff;
+          const lz = ux * colOff;
+
+          // Treat a pier as overWater if its center OR either side shaft enters the river polygon
+          const overWater =
+            waterPolys.length > 0 &&
+            (pointInWater(ppx, ppz, waterPolys) ||
+              pointInWater(ppx + lx, ppz + lz, waterPolys) ||
+              pointInWater(ppx - lx, ppz - lz, waterPolys));
+
+          // Skip redundant side piers that fall directly inside an iconic main tower's monolithic pile cap
+          if (
+            iconicTowerAnchors.some((ta) => {
+              const dx = ppx - ta.centerX;
+              const dz = ppz - ta.centerZ;
+              return dx * dx + dz * dz < 11.5 * 11.5;
+            })
+          ) {
+            break;
+          }
 
           // Avoid planting a land pier shaft dead-center in a ground street lane
           if (!overWater && isInsideGroundRoad(ppx, ppz)) {
@@ -1101,8 +1127,6 @@ export function collectBridgePierSpecs(
           }
           if (tooClose) break;
 
-          const ux = (bx - ax) / segLen;
-          const uz = (bz - az) / segLen;
           const yaw = Math.atan2(ux, uz);
 
           const pierVert = placeVertical(

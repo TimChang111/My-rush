@@ -1053,165 +1053,301 @@ export function createGraniteCurbAndSidewalkTextures(maxAniso: number): {
 }
 
 /**
- * Chongqing Binjiang two-tier floodwall textures:
- * - wall: Tier-1 upper stratified stone-masonry / concrete retaining wall with weep-holes
- * - lowerWall: Tier-2 dark water-soaked concrete foundation plunging into the -4.2m river
- * - coping: Light-gray granite promenade coping & mid-terrace paving slabs
+ * Chongqing Binjiang two-tier stone-masonry floodwall textures (v1.0.2):
+ * - wall + wallBump: Tier-1 bold dark-gray Chongqing ashlar stone blocks, deep mortar seams,
+ *   horizontal tier joint, recessed drainage weep-holes & vertical rainwater runoff stains.
+ * - lowerWall + lowerWallBump: Tier-2 heavy dark stone-masonry foundation blocks with
+ *   pronounced river high-water tide mark, moss/silt stain & darkened submerged footing (-5.5m).
+ * - coping: Weathered medium-dark architectural granite promenade & mid-terrace slabs.
  */
 export function createRiverbankFloodwallTextures(maxAniso: number): {
   wall: THREE.CanvasTexture;
+  wallBump: THREE.CanvasTexture;
   lowerWall: THREE.CanvasTexture;
+  lowerWallBump: THREE.CanvasTexture;
   coping: THREE.CanvasTexture;
   dispose: () => void;
 } {
-  // 1. Tier-1 stratified Chongqing ashlar stone-masonry / concrete floodwall (12m wide x 2.4m tall)
   const w = 512;
-  const h = 256;
+  const h = 512;
+
+  // -------------------------------------------------------------------------
+  // 1. Tier-1 Chongqing Dark-Gray Dressed Ashlar Stone Masonry (color + bump)
+  // -------------------------------------------------------------------------
   const wc = document.createElement('canvas');
   wc.width = w;
   wc.height = h;
   const ctx = wc.getContext('2d')!;
 
-  const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0.0, '#7c8591');
-  bg.addColorStop(0.16, '#67707c');
-  bg.addColorStop(0.74, '#515964');
-  bg.addColorStop(1.0, '#3e454f');
-  ctx.fillStyle = bg;
+  const wbc = document.createElement('canvas');
+  wbc.width = w;
+  wbc.height = h;
+  const bCtx = wbc.getContext('2d')!;
+
+  // Deep recessed mortar base
+  ctx.fillStyle = '#20262f';
   ctx.fillRect(0, 0, w, h);
+  bCtx.fillStyle = '#282828';
+  bCtx.fillRect(0, 0, w, h);
 
   const rnd = makeRng(663311);
 
-  // Upper concrete coping overhang shadow band
-  ctx.fillStyle = '#9ea7b4';
-  ctx.fillRect(0, 0, w, 18);
-  ctx.fillStyle = 'rgba(20, 26, 34, 0.62)';
-  ctx.fillRect(0, 18, w, 8);
+  // Upper concrete coping overhang shadow band (top 30px)
+  ctx.fillStyle = '#7c8490';
+  ctx.fillRect(0, 0, w, 24);
+  ctx.fillStyle = 'rgba(14, 18, 24, 0.72)';
+  ctx.fillRect(0, 24, w, 12);
+  bCtx.fillStyle = '#d8d8d8';
+  bCtx.fillRect(0, 0, w, 24);
+  bCtx.fillStyle = '#1c1c1c';
+  bCtx.fillRect(0, 24, w, 10);
 
-  // Horizontal layered Chongqing ashlar stone block courses
-  const courseH = 28;
-  const blockW = 64;
-  for (let row = 0; row < 8; row++) {
-    const y0 = 26 + row * courseH;
-    const off = (row % 2) * (blockW * 0.5);
-    const shadeFactor = row >= 6 ? 0.84 : row >= 4 ? 0.93 : 1.0;
+  // 8 bold staggered courses of heavy dark-gray Chongqing ashlar stone blocks
+  const courseTop = 34;
+  const courseCount = 8;
+  const courseH = Math.floor((h - courseTop) / courseCount); // ~59px per course
+  const blockW = 128; // 4 prominent dressed stones across 8m repeat (~2m x 0.3m each)
+  for (let row = 0; row < courseCount; row++) {
+    const y0 = courseTop + row * courseH;
+    const stagger = (row % 2) * (blockW * 0.5);
+    const depthShade = 1.0 - row * 0.032; // subtle darkening toward mid-terrace splash zone
+
     for (let x = -blockW; x < w + blockW; x += blockW) {
-      const base = Math.floor((94 + (rnd() - 0.5) * 28) * shadeFactor);
-      ctx.fillStyle = `rgb(${base}, ${base + 4}, ${base + 10})`;
-      ctx.fillRect(x + off + 2, y0 + 2, blockW - 4, courseH - 4);
-      // Top bevel highlight & recessed lower mortar shadow
-      ctx.fillStyle = 'rgba(220, 228, 240, 0.14)';
-      ctx.fillRect(x + off + 2, y0 + 2, blockW - 4, 3);
-      ctx.fillStyle = 'rgba(18, 22, 28, 0.38)';
-      ctx.fillRect(x + off + 2, y0 + courseH - 4, blockW - 4, 2);
+      const bx = x + stagger;
+      // Rich individual block tone variation so every stone clearly separates at bridge distance
+      const toneShift = (rnd() - 0.5) * 44;
+      const base = Math.max(46, Math.min(138, Math.floor((88 + toneShift) * depthShade)));
+      const warmTint = rnd() < 0.35 ? 4 : -2;
+      const r = Math.max(36, Math.min(150, base + warmTint));
+      const g = Math.max(38, Math.min(154, base + 3));
+      const b = Math.max(42, Math.min(162, base + 9 - warmTint));
+
+      const mortar = 5;
+      const bw = blockW - mortar;
+      const bh = courseH - mortar;
+
+      // Stone face gradient (slightly brighter top chisel edge, darker bottom face)
+      const sg = ctx.createLinearGradient(bx, y0 + 2, bx, y0 + 2 + bh);
+      sg.addColorStop(0.0, `rgb(${Math.min(255, r + 14)}, ${Math.min(255, g + 14)}, ${Math.min(255, b + 15)})`);
+      sg.addColorStop(0.55, `rgb(${r}, ${g}, ${b})`);
+      sg.addColorStop(1.0, `rgb(${Math.max(18, r - 18)}, ${Math.max(18, g - 18)}, ${Math.max(20, b - 17)})`);
+      ctx.fillStyle = sg;
+      ctx.fillRect(bx + 2, y0 + 2, bw, bh);
+
+      // Chiseled top highlight bevel & bottom recessed ledge shadow
+      ctx.fillStyle = 'rgba(218, 226, 238, 0.24)';
+      ctx.fillRect(bx + 2, y0 + 2, bw, 4);
+      ctx.fillStyle = 'rgba(12, 16, 22, 0.55)';
+      ctx.fillRect(bx + 2, y0 + bh - 2, bw, 4);
+      ctx.fillStyle = 'rgba(12, 16, 22, 0.42)';
+      ctx.fillRect(bx + bw - 1, y0 + 2, 3, bh);
+
+      // Matching bump block relief (bright raised stone face, dark recessed mortar grooves)
+      const bumpVal = 178 + Math.floor((rnd() - 0.5) * 34);
+      bCtx.fillStyle = `rgb(${bumpVal},${bumpVal},${bumpVal})`;
+      bCtx.fillRect(bx + 3, y0 + 3, bw - 2, bh - 2);
+      bCtx.fillStyle = '#dcdcdc';
+      bCtx.fillRect(bx + 3, y0 + 3, bw - 2, 3);
+      bCtx.fillStyle = '#505050';
+      bCtx.fillRect(bx + 3, y0 + bh - 2, bw - 2, 3);
     }
-    ctx.fillStyle = 'rgba(20, 24, 32, 0.58)';
-    ctx.fillRect(0, y0, w, 2);
+
+    // Crisp dark horizontal bedding mortar line
+    ctx.fillStyle = 'rgba(14, 18, 24, 0.85)';
+    ctx.fillRect(0, y0, w, 4);
+    bCtx.fillStyle = '#181818';
+    bCtx.fillRect(0, y0, w, 4);
   }
 
-  // Prominent vertical concrete expansion joints + square drainage weep-holes with runoff streaks
-  for (let x = 0; x < w; x += 128) {
-    ctx.fillStyle = 'rgba(18, 22, 28, 0.62)';
-    ctx.fillRect(x, 18, 4, h - 18);
-    // Recessed dark storm-drainage weep hole
-    ctx.fillStyle = '#141920';
-    ctx.fillRect(x + 54, 146, 18, 18);
-    ctx.strokeStyle = 'rgba(190, 200, 214, 0.25)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x + 54, 146, 18, 18);
-    // Vertical rainwater runoff stain beneath weep-hole
-    ctx.fillStyle = 'rgba(18, 24, 30, 0.34)';
-    ctx.fillRect(x + 57, 164, 12, 86);
+  // Prominent mid-wall horizontal architectural stone belt seam
+  const beltY = courseTop + 4 * courseH;
+  ctx.fillStyle = '#242b34';
+  ctx.fillRect(0, beltY - 3, w, 9);
+  ctx.fillStyle = 'rgba(210, 220, 234, 0.24)';
+  ctx.fillRect(0, beltY + 6, w, 4);
+
+  // Vertical structural expansion joints + recessed dark drainage weep-holes with water runoff streaks
+  for (let x = 0; x < w; x += 256) {
+    ctx.fillStyle = 'rgba(12, 16, 22, 0.82)';
+    ctx.fillRect(x, 24, 6, h - 24);
+    bCtx.fillStyle = '#101010';
+    bCtx.fillRect(x, 24, 6, h - 24);
+
+    // Recessed square storm-drain weep hole + dark mineral runoff streak below
+    const hx = x + 114;
+    const hy = 278;
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(hx, hy, 26, 26);
+    ctx.strokeStyle = 'rgba(195, 206, 220, 0.34)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(hx, hy, 26, 26);
+    bCtx.fillStyle = '#080808';
+    bCtx.fillRect(hx, hy, 26, 26);
+
+    const stainGrad = ctx.createLinearGradient(hx, hy + 26, hx, h);
+    stainGrad.addColorStop(0.0, 'rgba(14, 20, 26, 0.62)');
+    stainGrad.addColorStop(0.65, 'rgba(18, 26, 30, 0.36)');
+    stainGrad.addColorStop(1.0, 'rgba(16, 24, 28, 0.14)');
+    ctx.fillStyle = stainGrad;
+    ctx.fillRect(hx + 3, hy + 26, 20, h - (hy + 26));
   }
 
-  // Coarse concrete/stone surface speckle
-  for (let i = 0; i < 5000; i++) {
+  // Subtle vertical rainwater weathering streaks & coarse stone aggregate speckle
+  for (let s = 0; s < 18; s++) {
+    const sx = Math.floor(rnd() * w);
+    const sw = 6 + Math.floor(rnd() * 14);
+    const sg = ctx.createLinearGradient(sx, 24, sx, h);
+    sg.addColorStop(0.0, 'rgba(18, 24, 30, 0.24)');
+    sg.addColorStop(0.6, 'rgba(18, 24, 30, 0.10)');
+    sg.addColorStop(1.0, 'rgba(18, 24, 30, 0.0)');
+    ctx.fillStyle = sg;
+    ctx.fillRect(sx, 24, sw, h - 24);
+  }
+  for (let i = 0; i < 9000; i++) {
     const x = Math.floor(rnd() * w);
     const y = Math.floor(rnd() * h);
-    const v = rnd() < 0.5 ? 42 + Math.floor(rnd() * 30) : 132 + Math.floor(rnd() * 44);
-    ctx.fillStyle = `rgba(${v},${v + 2},${v + 6},0.22)`;
+    const v = rnd() < 0.5 ? 28 + Math.floor(rnd() * 34) : 118 + Math.floor(rnd() * 52);
+    ctx.fillStyle = `rgba(${v},${v + 2},${v + 5},0.22)`;
     ctx.fillRect(x, y, 2, 2);
+    const bv = rnd() < 0.5 ? 85 : 195;
+    bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.20)`;
+    bCtx.fillRect(x, y, 2, 2);
   }
 
-  // 2. Tier-2 dark water-soaked heavy concrete foundation floodwall (y = -2.2m .. -5.2m, water @ -4.2m)
+  // -------------------------------------------------------------------------
+  // 2. Tier-2 Heavy Wet Stone-Masonry Foundation (y = -2.2m .. -5.5m, water @ -4.2m)
+  // -------------------------------------------------------------------------
   const lwc = document.createElement('canvas');
   lwc.width = w;
   lwc.height = h;
   const lCtx = lwc.getContext('2d')!;
 
-  const lBg = lCtx.createLinearGradient(0, 0, 0, h);
-  lBg.addColorStop(0.0, '#4f5762');
-  lBg.addColorStop(0.32, '#434b56');
-  lBg.addColorStop(0.62, '#2f3842'); // damp river splash zone approaching -4.2m waterline
-  lBg.addColorStop(0.76, '#1f2930'); // wet dark waterline algae/tide band
-  lBg.addColorStop(1.0, '#161e26'); // submerged riverbed footing
-  lCtx.fillStyle = lBg;
+  const lwbc = document.createElement('canvas');
+  lwbc.width = w;
+  lwbc.height = h;
+  const lbCtx = lwbc.getContext('2d')!;
+
+  lCtx.fillStyle = '#181e26';
   lCtx.fillRect(0, 0, w, h);
+  lbCtx.fillStyle = '#202020';
+  lbCtx.fillRect(0, 0, w, h);
 
   const rndL = makeRng(884411);
-  // Heavy poured concrete form-tie lifts & horizontal construction joints
-  for (let row = 0; row < 6; row++) {
-    const y0 = row * 42;
-    lCtx.fillStyle = 'rgba(14, 18, 24, 0.56)';
-    lCtx.fillRect(0, y0, w, 3);
-    lCtx.fillStyle = 'rgba(165, 178, 194, 0.08)';
-    lCtx.fillRect(0, y0 + 3, w, 2);
-  }
-  for (let x = 0; x < w; x += 128) {
-    lCtx.fillStyle = 'rgba(12, 16, 22, 0.65)';
-    lCtx.fillRect(x, 0, 5, h);
-    // Lower flood discharge sluice / drain port
-    lCtx.fillStyle = '#0e1319';
-    lCtx.fillRect(x + 52, 76, 22, 22);
-    lCtx.fillStyle = 'rgba(12, 18, 24, 0.42)';
-    lCtx.fillRect(x + 56, 98, 14, 120);
-  }
-  // Subtle damp greenish-slate river tide line near 66% height (right around y = -4.2m!)
-  const tideGrad = lCtx.createLinearGradient(0, 148, 0, 198);
-  tideGrad.addColorStop(0.0, 'rgba(34, 52, 48, 0.0)');
-  tideGrad.addColorStop(0.5, 'rgba(34, 56, 48, 0.42)');
-  tideGrad.addColorStop(1.0, 'rgba(18, 28, 32, 0.15)');
-  lCtx.fillStyle = tideGrad;
-  lCtx.fillRect(0, 148, w, 50);
+  const lowCourses = 7;
+  const lowCourseH = Math.floor(h / lowCourses);
+  const lowBlockW = 128;
 
-  for (let i = 0; i < 4200; i++) {
+  for (let row = 0; row < lowCourses; row++) {
+    const y0 = row * lowCourseH;
+    const stagger = (row % 2) * (lowBlockW * 0.5);
+    // Waterline sits at (-4.2 - -2.2) / (-5.5 - -2.2) = 60.6% height -> dramatically darker wet zone below 50%!
+    const wetFactor = row >= 4 ? 0.52 : row === 3 ? 0.72 : 0.96;
+
+    for (let x = -lowBlockW; x < w + lowBlockW; x += lowBlockW) {
+      const bx = x + stagger;
+      const base = Math.max(24, Math.min(115, Math.floor((76 + (rndL() - 0.5) * 34) * wetFactor)));
+      const mortar = 6;
+      const bw = lowBlockW - mortar;
+      const bh = lowCourseH - mortar;
+
+      lCtx.fillStyle = `rgb(${base}, ${base + 4}, ${base + 8})`;
+      lCtx.fillRect(bx + 3, y0 + 3, bw, bh);
+      lCtx.fillStyle = `rgba(195, 208, 222, ${(0.18 * wetFactor).toFixed(2)})`;
+      lCtx.fillRect(bx + 3, y0 + 3, bw, 4);
+      lCtx.fillStyle = 'rgba(8, 12, 16, 0.62)';
+      lCtx.fillRect(bx + 3, y0 + bh - 2, bw, 4);
+
+      const bv = 165 + Math.floor((rndL() - 0.5) * 36);
+      lbCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      lbCtx.fillRect(bx + 4, y0 + 4, bw - 2, bh - 2);
+    }
+
+    lCtx.fillStyle = 'rgba(10, 14, 18, 0.88)';
+    lCtx.fillRect(0, y0, w, 5);
+    lbCtx.fillStyle = '#141414';
+    lbCtx.fillRect(0, y0, w, 5);
+  }
+
+  // Prominent Chongqing river high-water flood mark & damp greenish-slate algae tide band around y = -4.2m
+  const tideGrad = lCtx.createLinearGradient(0, 215, 0, 365);
+  tideGrad.addColorStop(0.0, 'rgba(26, 38, 36, 0.0)');
+  tideGrad.addColorStop(0.28, 'rgba(32, 52, 46, 0.52)');
+  tideGrad.addColorStop(0.58, 'rgba(18, 34, 32, 0.66)');
+  tideGrad.addColorStop(0.85, 'rgba(12, 22, 26, 0.55)');
+  tideGrad.addColorStop(1.0, 'rgba(10, 16, 22, 0.42)');
+  lCtx.fillStyle = tideGrad;
+  lCtx.fillRect(0, 215, w, 150);
+
+  // Horizontal white mineral high-water silt line right above waterline
+  lCtx.fillStyle = 'rgba(176, 184, 188, 0.16)';
+  lCtx.fillRect(0, 242, w, 7);
+
+  for (let x = 0; x < w; x += 256) {
+    lCtx.fillStyle = 'rgba(10, 14, 18, 0.78)';
+    lCtx.fillRect(x, 0, 6, h);
+    // Lower flood discharge sluice port
+    lCtx.fillStyle = '#090d12';
+    lCtx.fillRect(x + 108, 128, 34, 34);
+    lCtx.fillStyle = 'rgba(10, 16, 22, 0.56)';
+    lCtx.fillRect(x + 114, 162, 22, 240);
+  }
+
+  for (let i = 0; i < 8000; i++) {
     const x = Math.floor(rndL() * w);
     const y = Math.floor(rndL() * h);
-    const v = rndL() < 0.55 ? 24 + Math.floor(rndL() * 22) : 84 + Math.floor(rndL() * 34);
-    lCtx.fillStyle = `rgba(${v},${v + 3},${v + 6},0.22)`;
+    const v = rndL() < 0.55 ? 18 + Math.floor(rndL() * 24) : 78 + Math.floor(rndL() * 38);
+    lCtx.fillStyle = `rgba(${v},${v + 3},${v + 6},0.24)`;
     lCtx.fillRect(x, y, 2, 2);
+    const bv = rndL() < 0.5 ? 70 : 190;
+    lbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.22)`;
+    lbCtx.fillRect(x, y, 2, 2);
   }
 
-  // 3. Light-gray granite promenade coping & mid-terrace slab texture
+  // -------------------------------------------------------------------------
+  // 3. Weathered Medium-Dark Granite Coping Cap & Mid-Terrace Paving Slabs
+  // -------------------------------------------------------------------------
   const cc = document.createElement('canvas');
   cc.width = 256;
   cc.height = 128;
   const cCtx = cc.getContext('2d')!;
-  cCtx.fillStyle = '#c4cbd4';
+  cCtx.fillStyle = '#7e8794';
   cCtx.fillRect(0, 0, 256, 128);
   const rnd2 = makeRng(774422);
   for (let col = 0; col < 4; col++) {
-    const v = 194 + Math.floor((rnd2() - 0.5) * 16);
-    cCtx.fillStyle = `rgb(${v}, ${v + 3}, ${v + 7})`;
+    const v = 132 + Math.floor((rnd2() - 0.5) * 20);
+    cCtx.fillStyle = `rgb(${v}, ${v + 4}, ${v + 9})`;
     cCtx.fillRect(col * 64 + 2, 2, 60, 124);
-    cCtx.fillStyle = 'rgba(72, 80, 92, 0.52)';
-    cCtx.fillRect(col * 64, 0, 2, 128);
+    cCtx.fillStyle = 'rgba(34, 40, 48, 0.68)';
+    cCtx.fillRect(col * 64, 0, 3, 128);
   }
-  cCtx.fillStyle = 'rgba(244, 248, 252, 0.36)';
-  cCtx.fillRect(0, 0, 256, 8);
-  cCtx.fillStyle = 'rgba(58, 66, 76, 0.36)';
+  cCtx.fillStyle = 'rgba(218, 226, 238, 0.28)';
+  cCtx.fillRect(0, 0, 256, 7);
+  cCtx.fillStyle = 'rgba(26, 32, 40, 0.52)';
   cCtx.fillRect(0, 120, 256, 8);
+  for (let i = 0; i < 1400; i++) {
+    const x = Math.floor(rnd2() * 256);
+    const y = Math.floor(rnd2() * 128);
+    const v = rnd2() < 0.5 ? 64 : 172;
+    cCtx.fillStyle = `rgba(${v},${v + 2},${v + 5},0.16)`;
+    cCtx.fillRect(x, y, 2, 2);
+  }
 
   const wall = setupRepeatTex(wc, maxAniso, true, 1, 1);
+  const wallBump = setupRepeatTex(wbc, maxAniso, false, 1, 1);
   const lowerWall = setupRepeatTex(lwc, maxAniso, true, 1, 1);
+  const lowerWallBump = setupRepeatTex(lwbc, maxAniso, false, 1, 1);
   const coping = setupRepeatTex(cc, maxAniso, true, 1, 1);
   return {
     wall,
+    wallBump,
     lowerWall,
+    lowerWallBump,
     coping,
     dispose: () => {
       wall.dispose();
+      wallBump.dispose();
       lowerWall.dispose();
+      lowerWallBump.dispose();
       coping.dispose();
     },
   };
