@@ -257,17 +257,17 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const riverInspectCamPos = qiansimenAnchor
       ? new THREE.Vector3(
           qiansimenAnchor.centerX + qiansimenAnchor.perpX * 62 - qiansimenAnchor.ux * 36,
-          1.4,
+          1.6,
           qiansimenAnchor.centerZ + qiansimenAnchor.perpZ * 62 - qiansimenAnchor.uz * 36
         )
-      : new THREE.Vector3(257, 1.4, -847);
+      : new THREE.Vector3(257, 1.6, -847);
     const riverInspectLookTarget = qiansimenAnchor
       ? new THREE.Vector3(
           qiansimenAnchor.centerX + qiansimenAnchor.ux * 8,
-          3.0,
+          1.8,
           qiansimenAnchor.centerZ + qiansimenAnchor.uz * 8
         )
-      : new THREE.Vector3(184, 3.0, -863);
+      : new THREE.Vector3(184, 1.8, -863);
     let wasBridgeInspect = false;
 
     // Build spatial collision grid & spawn vehicle safely on main road
@@ -455,6 +455,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     let elapsed = 0;
     let frameId = 0;
     let disposed = false;
+    let fpsFrameCount = 0;
+    let fpsWindowStart = performance.now();
+    let measuredFps = 60;
 
     const emitTelemetry = (force = false) => {
       const now = performance.now();
@@ -481,6 +484,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         yaw: carState.yaw,
         steerAngle: carState.steerAngle,
         nearBoundary: carState.nearBoundary,
+        fps: measuredFps,
       });
     };
 
@@ -524,6 +528,16 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (disposed) return;
 
       const now = performance.now();
+      fpsFrameCount++;
+      const fpsElapsedMs = now - fpsWindowStart;
+      if (fpsElapsedMs >= 500) {
+        measuredFps = Math.max(
+          1,
+          Math.min(240, Math.round((fpsFrameCount * 1000) / fpsElapsedMs))
+        );
+        fpsFrameCount = 0;
+        fpsWindowStart = now;
+      }
       // Real elapsed wall-clock time (capped at 0.25s to avoid tab-switch spikes)
       const frameDt = Math.min(Math.max((now - lastFrameTime) / 1000, 0.001), 0.25);
       const dt = Math.min(frameDt, 0.05);

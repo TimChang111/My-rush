@@ -14,18 +14,18 @@ export const GUARDRAIL_CENTER_OFFSET_DELTA =
   GUARDRAIL_HALF_THICK - GUARDRAIL_INNER_INSET; // +0.04m from halfWidth
 
 // Explicit vertical bounds for thick bridge box girders, grounded/submerged piers, and A-frame pylons
-export const WATER_SURFACE_Y = -1.6;
+export const WATER_SURFACE_Y = -4.2;
 export const BRIDGE_BOX_GIRDER_TOP_OFFSET = 0.05; // topY = deckY - 0.05
 export const BRIDGE_BOX_GIRDER_BOTTOM_OFFSET = 1.8; // bottomY = deckY - 1.8 (1.75m solid thickness)
 export const BRIDGE_BOX_GIRDER_WIDTH_RATIO = 0.96; // width = roadWidth * 0.96
 
 export const BRIDGE_PIER_SPACING = 36.0; // m along b:1 bridge polylines
 export const BRIDGE_PIER_TOP_OFFSET = 1.4; // topY = deckY - 1.4 (overlaps 0.4m inside box girder)
-export const BRIDGE_PIER_BOTTOM_Y = -5.0; // m: buried 3.4m below water (-1.6) & 5.0m below land (0)
+export const BRIDGE_PIER_BOTTOM_Y = -7.8; // m: buried 3.6m below water (-4.2) & 7.8m below land (0)
 
 export const BRIDGE_TOWER_LEG_BOTTOM_Y = 0.2; // Red A-frame legs insert into concrete pile cap (topY=0.8)
-export const BRIDGE_TOWER_CAP_TOP_Y = 0.8; // Gray concrete pile cap rises 2.4m above water (-1.6)
-export const BRIDGE_TOWER_CAP_BOTTOM_Y = -5.0; // Total height 5.8m, centerY = -2.1m
+export const BRIDGE_TOWER_CAP_TOP_Y = 0.8; // Gray concrete pile cap rises 5.0m above water (-4.2)
+export const BRIDGE_TOWER_CAP_BOTTOM_Y = -7.8; // Total height 8.6m, centerY = -3.5m
 
 export interface VerticalSpan {
   topY: number;
@@ -1006,8 +1006,8 @@ export function getMapVisualGuardrailSegments(
 /**
  * Generates deterministic bridge pier specifications spaced every ~36m along every
  * `b:1` bridge polyline (including Qiansimen, Huanghuayuan, and all >30m spans).
- * Every pier runs vertically from `topY = deckY - 1.4m` down to `bottomY = -5.0m`
- * so both land (y=0) and river (y=-1.6m) spans are deeply embedded with zero air gaps.
+ * Every pier runs vertically from `topY = deckY - 1.4m` down to `bottomY = -7.8m`
+ * so both land (y=0) and river (y=-4.2m) spans are deeply embedded with zero air gaps.
  */
 export function collectBridgePierSpecs(
   roads: NormalizedRoad[],

@@ -22,6 +22,7 @@ import {
   createFacadeTextureLibrary,
   createGraniteCurbAndSidewalkTextures,
   createLaneArrowTextures,
+  createSignBackplateTexture,
   createSpeedLimitSignTexture,
   createStreetNameSignTexture,
   createWornAsphaltTextures,
@@ -30,12 +31,15 @@ import {
   buildRoadDetailsPlan,
   CurbSidewalkSegment,
   DestinationGantrySpec,
+  hasValidChineseSignText,
+  isPointInTunnelExclusionZone,
   LaneArrowKind,
   LaneArrowSpec,
   RoadDetailsPlan,
   RoadMarkingStrip,
   SpeedLimitSignSpec,
   StreetNameSignSpec,
+  TrafficSignalPoleSpec,
 } from './roadDetails';
 import { sampleRoadSegmentY } from './surfaceHeight';
 import {
@@ -421,32 +425,6 @@ function pushQuad(
   uv.push(u0, v0, u1, v1, u0, v1);
 }
 
-function pushWorldUvDisc(
-  pos: number[],
-  norm: number[],
-  uv: number[],
-  cx: number,
-  cy: number,
-  cz: number,
-  radius: number,
-  segments = 12,
-  tileM = ASPHALT_TILE_M
-) {
-  const cu = cx / tileM;
-  const cv = cz / tileM;
-  for (let i = 0; i < segments; i++) {
-    const a0 = (i / segments) * Math.PI * 2;
-    const a1 = ((i + 1) / segments) * Math.PI * 2;
-    const x0 = cx + Math.cos(a0) * radius;
-    const z0 = cz + Math.sin(a0) * radius;
-    const x1 = cx + Math.cos(a1) * radius;
-    const z1 = cz + Math.sin(a1) * radius;
-    pos.push(cx, cy, cz, x1, cy, z1, x0, cy, z0);
-    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-    uv.push(cu, cv, x1 / tileM, z1 / tileM, x0 / tileM, z0 / tileM);
-  }
-}
-
 /**
  * Fills ONLY the tight outer-corner convex V-notch where two road segments bend
  * (radius strictly = road halfWidth, placed 2mm below deck quads with exact real-meter UVs),
@@ -640,68 +618,9 @@ function pushSlopedTrapezoidPrism(
   pushQuad(pos, norm, uv, ...bRB, ...bLB, ...bLT, ...bRT, 0, 0, 1, 1);
 }
 
-/**
- * Closed 3D cylindrical frustum (top cap, bottom cap, outer side wall) for thick solid
- * elevated junction caps so box girder depth stays unbroken across interchange merges.
- */
-function pushClosedCylinder(
-  pos: number[],
-  norm: number[],
-  uv: number[],
-  cx: number,
-  yBottom: number,
-  yTop: number,
-  cz: number,
-  botRadius: number,
-  topRadius: number,
-  segments = 16
-) {
-  for (let i = 0; i < segments; i++) {
-    const a0 = (i / segments) * Math.PI * 2;
-    const a1 = ((i + 1) / segments) * Math.PI * 2;
-    const c0 = Math.cos(a0);
-    const s0 = Math.sin(a0);
-    const c1 = Math.cos(a1);
-    const s1 = Math.sin(a1);
-
-    const tx0 = cx + c0 * topRadius;
-    const tz0 = cz + s0 * topRadius;
-    const tx1 = cx + c1 * topRadius;
-    const tz1 = cz + s1 * topRadius;
-
-    const bx0 = cx + c0 * botRadius;
-    const bz0 = cz + s0 * botRadius;
-    const bx1 = cx + c1 * botRadius;
-    const bz1 = cz + s1 * botRadius;
-
-    // Top face (+Y)
-    pos.push(cx, yTop, cz, tx1, yTop, tz1, tx0, yTop, tz0);
-    norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-    uv.push(0.5, 0.5, 0.5 + c1 * 0.5, 0.5 + s1 * 0.5, 0.5 + c0 * 0.5, 0.5 + s0 * 0.5);
-
-    // Bottom face (-Y)
-    pos.push(cx, yBottom, cz, bx0, yBottom, bz0, bx1, yBottom, bz1);
-    norm.push(0, -1, 0, 0, -1, 0, 0, -1, 0);
-    uv.push(0.5, 0.5, 0.5 + c0 * 0.5, 0.5 + s0 * 0.5, 0.5 + c1 * 0.5, 0.5 + s1 * 0.5);
-
-    // Outer side quad (verified outward radial normal)
-    pushQuad(
-      pos,
-      norm,
-      uv,
-      bx1, yBottom, bz1,
-      bx0, yBottom, bz0,
-      tx0, yTop, tz0,
-      tx1, yTop, tz1,
-      0, 0, 1, 1
-    );
-  }
-}
-
 function buildRoadGeometries(
   roads: NormalizedRoad[],
   visualGuardrails: VisualGuardrailSegment[],
-  jointCaps: DeckJointCap[],
   pierSpecs: BridgePierSpec[],
   markings: RoadMarkingStrip[],
   curbSegments: CurbSidewalkSegment[]
@@ -898,11 +817,12 @@ function buildRoadGeometries(
     }
   }
 
-  // Open-air surface road granite curbstones (h = 0.16m, w = 0.35m) + narrow sidewalk strips (1.65m)
-  const CURB_HALF_W = 0.175;
+  // Open-air surface road granite curbstones (h = 0.16m, w = 0.42m) + narrow sidewalk strips (1.65m, h = 0.12m)
+  // 4cm raised lip on curbstone clearly separates asphalt carriageways from adjacent plazas & sidewalks!
+  const CURB_HALF_W = 0.21;
   const CURB_HEIGHT = 0.16;
   const SW_WIDTH = 1.65;
-  const SW_HEIGHT = 0.14;
+  const SW_HEIGHT = 0.12;
   for (const cs of curbSegments) {
     const segLen = Math.hypot(cs.bx - cs.ax, cs.bz - cs.az);
     if (segLen < 0.5) continue;
@@ -990,7 +910,7 @@ function buildRoadGeometries(
   }
 
   // Grounded & deeply submerged twin-column concrete piers every ~36m along b:1 bridges
-  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -5.0
+  // Explicit vertical bounds via placeVertical: topY = deckY - 1.4, bottomY = -7.8m (3.6m beneath -4.2m river!)
   for (const pier of pierSpecs) {
     const hw = pier.width * 0.5;
     const colSpan = placeVertical(pier.topY, pier.bottomY);
@@ -1004,7 +924,7 @@ function buildRoadGeometries(
       pier.width * 0.96, bentCapSpan.height, 2.9, pier.yaw
     );
 
-    // Wide sturdy twin concrete pier shafts plunging straight into river (-1.6) / ground (0) down to y = -5.0m
+    // Wide sturdy twin concrete pier shafts plunging straight into river (-4.2m) / ground (0) down to y = -7.8m
     const colOff = Math.max(1.85, hw * 0.56);
     const lx = -pier.uz * colOff;
     const lz = pier.ux * colOff;
@@ -1016,9 +936,9 @@ function buildRoadGeometries(
       );
     }
 
-    // Over-water anti-collision concrete plinth breaking the -1.6m river surface (topY = -0.55, bottomY = -5.0)
+    // Over-water anti-collision concrete plinth breaking the -4.2m river surface (topY = -2.6m, bottomY = -7.8m)
     if (pier.overWater) {
-      const baseSpan = placeVertical(-0.55, pier.bottomY);
+      const baseSpan = placeVertical(-2.6, pier.bottomY);
       pushBox(
         chPos, chNorm, chUv,
         pier.x, baseSpan.centerY, pier.z,
@@ -1027,47 +947,8 @@ function buildRoadGeometries(
     }
   }
 
-  // High elevated deck joint caps (y >= 2.2m): tightened visual radius & placed 6mm below deck quads
-  // with identical real-meter asphalt UVs so ONLY the actual V-notch is filled (zero dark discs!)
-  for (const cap of jointCaps) {
-    if (cap.y < 2.2) continue;
-    let maxRoadHw = 0;
-    if (cap.roadIndices && cap.roadIndices.length > 0) {
-      for (const rIdx of cap.roadIndices) {
-        const rr = roads[rIdx];
-        if (rr && rr.width * 0.5 > maxRoadHw) maxRoadHw = rr.width * 0.5;
-      }
-    }
-    const visualR =
-      maxRoadHw > 0
-        ? Math.min(cap.radius, maxRoadHw * 1.04 + 0.45)
-        : Math.min(cap.radius, 6.2);
-
-    pushWorldUvDisc(
-      rPos, rNorm, rUv,
-      cap.x, cap.y - 0.006, cap.z,
-      visualR, 16, ASPHALT_TILE_M
-    );
-    const girderR = Math.max(1.5, visualR * BRIDGE_BOX_GIRDER_WIDTH_RATIO);
-    const capGirderSpan = placeVertical(
-      cap.y - BRIDGE_BOX_GIRDER_TOP_OFFSET,
-      Math.max(0.02, cap.y - BRIDGE_BOX_GIRDER_BOTTOM_OFFSET)
-    );
-    pushClosedCylinder(
-      boxPos, boxNorm, boxUv,
-      cap.x, capGirderSpan.bottomY, capGirderSpan.topY, cap.z,
-      girderR, girderR, 16
-    );
-    const capChSpan = placeVertical(
-      capGirderSpan.bottomY + 0.34,
-      Math.max(0.0, capGirderSpan.bottomY - 0.03)
-    );
-    pushClosedCylinder(
-      chPos, chNorm, chUv,
-      cap.x, capChSpan.bottomY, capChSpan.topY, cap.z,
-      Math.max(1.0, girderR - 0.38), girderR + 0.05, 16
-    );
-  }
+  // NOTE (v1.0.1): ALL circular/octagonal junction pedestal discs & cylinders (jointCaps)
+  // have been permanently removed — intersections connect cleanly via flush road endpoints only!
 
   const makeGeo = (pos: number[], norm: number[], uv: number[]) => {
     if (pos.length === 0) return null;
@@ -1230,34 +1111,49 @@ function buildRoadSignageGroup(
   const signBoardMats: THREE.MeshStandardMaterial[] = [];
 
   const steelMat = new THREE.MeshStandardMaterial({
-    color: 0xb6bec9,
-    roughness: 0.44,
-    metalness: 0.58,
+    color: 0xaeb7c2,
+    roughness: 0.46,
+    metalness: 0.54,
+    envMapIntensity: 0.35,
   });
   const baseFootingMat = new THREE.MeshStandardMaterial({
     color: 0x525a66,
     roughness: 0.85,
     metalness: 0.14,
   });
+  // Dark galvanized aluminum-gray rear panel with horizontal steel mounting ribs (never looks like a blank white board!)
+  const signBackTex = createSignBackplateTexture(maxAniso);
   const signBackMat = new THREE.MeshStandardMaterial({
-    color: 0x7a838f,
-    roughness: 0.58,
-    metalness: 0.45,
+    color: 0xd0d7e0,
+    map: signBackTex,
+    roughness: 0.74,
+    metalness: 0.24,
+    envMapIntensity: 0.2,
   });
-  disposables.push(steelMat, baseFootingMat, signBackMat);
+  const signBackMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x454e5b,
+    roughness: 0.72,
+    metalness: 0.28,
+    envMapIntensity: 0.22,
+  });
+  disposables.push(steelMat, baseFootingMat, signBackTex, signBackMat, signBackMetalMat);
 
   const getSignEmissive = (mode: LightingMode) =>
     mode === 'night' ? 0.68 : mode === 'dusk' ? 0.34 : 0.08;
   const initEmissive = getSignEmissive(initialMode);
 
-  // 1. Overhead Destination Gantries / Cantilevers
+  // 1. Overhead Destination Gantries / Cantilevers (strictly non-empty Chinese text!)
   const pillarUnitGeo = new THREE.CylinderGeometry(0.22, 0.26, 1, 10);
   const footingGeo = new THREE.BoxGeometry(0.95, 0.72, 0.95);
   const beamUnitGeo = new THREE.BoxGeometry(1, 0.24, 0.24);
   const strutUnitGeo = new THREE.BoxGeometry(0.12, 1, 0.12);
-  disposables.push(pillarUnitGeo, footingGeo, beamUnitGeo, strutUnitGeo);
+  const rearChannelGeo = new THREE.BoxGeometry(1, 0.14, 0.08);
+  disposables.push(pillarUnitGeo, footingGeo, beamUnitGeo, strutUnitGeo, rearChannelGeo);
 
   for (const g of gantries) {
+    const validLines = g.lines.filter((l) => hasValidChineseSignText(l.label));
+    if (validLines.length === 0) continue;
+
     const gGroup = new THREE.Group();
     const rightX = -g.fwdZ;
     const rightZ = g.fwdX;
@@ -1325,8 +1221,8 @@ function buildRoadSignageGroup(
       truss.add(strut);
     }
 
-    // High-contrast Chinese destination signboard (front face toward oncoming drivers + solid aluminum back)
-    const signTex = createDestinationSignTexture(g.theme, g.lines, g.subtitle, maxAniso);
+    // High-contrast Chinese destination signboard (front face toward oncoming drivers + textured dark aluminum rear)
+    const signTex = createDestinationSignTexture(g.theme, validLines, g.subtitle, maxAniso);
     const signMat = new THREE.MeshStandardMaterial({
       map: signTex,
       emissive: new THREE.Color(0xffffff),
@@ -1347,40 +1243,55 @@ function buildRoadSignageGroup(
     backMesh.position.set(0, boardCenterY, 0.11);
     truss.add(backMesh);
 
+    // Physical 3D horizontal aluminum mounting C-channels across back of signboard
+    for (const ry of [boardBottomY + boardH * 0.27, boardBottomY + boardH * 0.73]) {
+      const ch = new THREE.Mesh(rearChannelGeo, signBackMetalMat);
+      ch.scale.set(boardW * 0.96, 1, 1);
+      ch.position.set(0, ry, 0.05);
+      truss.add(ch);
+    }
+
     disposables.push(signTex, signMat, boardGeo, backGeo);
     gGroup.add(truss);
     group.add(gGroup);
   }
 
-  // 2. Red-Ring Speed Limit Signs (60 / 50 / 40) via InstancedMesh
+  // 2. Red-Ring Speed Limit Signs (60 / 50 / 40) via InstancedMesh (supports elevated bridgehead poles!)
   if (speedSigns.length > 0) {
-    const poleGeo = new THREE.CylinderGeometry(0.055, 0.07, 3.45, 8);
-    poleGeo.translate(0, 1.725, 0);
-    const poleInst = new THREE.InstancedMesh(poleGeo, steelMat, speedSigns.length);
+    const poleUnitGeo = new THREE.CylinderGeometry(0.055, 0.07, 1, 8);
+    const poleInst = new THREE.InstancedMesh(poleUnitGeo, steelMat, speedSigns.length);
     const backDiscGeo = new THREE.CylinderGeometry(0.51, 0.51, 0.04, 18);
     backDiscGeo.rotateX(Math.PI / 2);
-    backDiscGeo.translate(0, 3.05, 0.05);
-    const backInst = new THREE.InstancedMesh(backDiscGeo, signBackMat, speedSigns.length);
+    backDiscGeo.translate(0, 0, 0.05);
+    const backInst = new THREE.InstancedMesh(backDiscGeo, signBackMetalMat, speedSigns.length);
 
     const dummy = new THREE.Object3D();
     const byLimit: Record<60 | 50 | 40, SpeedLimitSignSpec[]> = { 60: [], 50: [], 40: [] };
     for (let i = 0; i < speedSigns.length; i++) {
       const s = speedSigns[i];
       byLimit[s.limit].push(s);
-      dummy.position.set(s.x, s.y, s.z);
+      const faceY = s.signY ?? s.y + 3.05;
+      const poleSpan = placeVertical(faceY + 0.4, s.y);
+
+      dummy.position.set(s.x, poleSpan.centerY, s.z);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.set(1, poleSpan.height, 1);
+      dummy.updateMatrix();
+      poleInst.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(s.x, faceY, s.z);
       dummy.rotation.set(0, s.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
-      poleInst.setMatrixAt(i, dummy.matrix);
       backInst.setMatrixAt(i, dummy.matrix);
     }
     poleInst.instanceMatrix.needsUpdate = true;
     backInst.instanceMatrix.needsUpdate = true;
     group.add(poleInst, backInst);
-    disposables.push(poleGeo, backDiscGeo);
+    disposables.push(poleUnitGeo, backDiscGeo);
 
     const faceGeo = new THREE.PlaneGeometry(1.02, 1.02);
-    faceGeo.translate(0, 3.05, 0.08);
+    faceGeo.translate(0, 0, 0.08);
     disposables.push(faceGeo);
 
     for (const lim of [60, 50, 40] as const) {
@@ -1403,7 +1314,8 @@ function buildRoadSignageGroup(
       const inst = new THREE.InstancedMesh(faceGeo, mat, list.length);
       for (let i = 0; i < list.length; i++) {
         const s = list[i];
-        dummy.position.set(s.x, s.y, s.z);
+        const faceY = s.signY ?? s.y + 3.05;
+        dummy.position.set(s.x, faceY, s.z);
         dummy.rotation.set(0, s.yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -1414,11 +1326,12 @@ function buildRoadSignageGroup(
     }
   }
 
-  // 3. Small Blue-White Intersection Street Name Signs
-  if (streetNameSigns.length > 0) {
+  // 3. Small Blue-White Intersection Street Name Signs (strictly non-empty Chinese road names!)
+  const validStreetSigns = streetNameSigns.filter((n) => hasValidChineseSignText(n.streetName));
+  if (validStreetSigns.length > 0) {
     const sPoleGeo = new THREE.CylinderGeometry(0.048, 0.06, 3.1, 8);
     sPoleGeo.translate(0, 1.55, 0);
-    const sPoleInst = new THREE.InstancedMesh(sPoleGeo, steelMat, streetNameSigns.length);
+    const sPoleInst = new THREE.InstancedMesh(sPoleGeo, steelMat, validStreetSigns.length);
     const bladeGeo = new THREE.PlaneGeometry(1.68, 0.52);
     const bladeBackGeo = new THREE.BoxGeometry(1.72, 0.55, 0.05);
     disposables.push(sPoleGeo, bladeGeo, bladeBackGeo);
@@ -1426,8 +1339,8 @@ function buildRoadSignageGroup(
     const texCache = new Map<string, { tex: THREE.CanvasTexture; mat: THREE.MeshStandardMaterial }>();
     const dummy = new THREE.Object3D();
 
-    for (let i = 0; i < streetNameSigns.length; i++) {
-      const n = streetNameSigns[i];
+    for (let i = 0; i < validStreetSigns.length; i++) {
+      const n = validStreetSigns[i];
       dummy.position.set(n.x, n.y, n.z);
       dummy.rotation.set(0, n.yaw, 0);
       dummy.scale.set(1, 1, 1);
@@ -1456,7 +1369,7 @@ function buildRoadSignageGroup(
       bladeGroup.position.set(n.x, n.y + 2.82, n.z);
       bladeGroup.rotation.y = n.yaw;
 
-      const back = new THREE.Mesh(bladeBackGeo, signBackMat);
+      const back = new THREE.Mesh(bladeBackGeo, signBackMetalMat);
       const front = new THREE.Mesh(bladeGeo, entry.mat);
       front.position.z = 0.032;
       const rear = new THREE.Mesh(bladeGeo, entry.mat);
@@ -1714,10 +1627,11 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
 
 /**
  * Instanced traffic light poles with cycling Red / Yellow / Green emissive lamps.
+ * Every pole is pre-validated on an outer sidewalk (NEVER inside road carriageways or tu===1 tunnels).
  */
-function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | null {
-  if (signals.length === 0) return null;
-  const count = signals.length;
+function buildTrafficSignals(signalPoles: TrafficSignalPoleSpec[]): TrafficSignalRig | null {
+  if (signalPoles.length === 0) return null;
+  const count = signalPoles.length;
   const group = new THREE.Group();
 
   const poleGeo = new THREE.CylinderGeometry(0.14, 0.2, 6.4, 8);
@@ -1750,9 +1664,12 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
   const phases = new Float32Array(count);
 
   for (let i = 0; i < count; i++) {
-    const [x, z] = signals[i];
-    const yaw = (i % 4) * (Math.PI * 0.5);
-    dummy.position.set(x, 0, z);
+    const sp = signalPoles[i];
+    const x = sp.x;
+    const y = sp.y;
+    const z = sp.z;
+    const yaw = sp.yaw;
+    dummy.position.set(x, y, z);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -1766,7 +1683,7 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
       const lz = 0.22;
       const wx = x + lx * Math.cos(yaw) + lz * Math.sin(yaw);
       const wz = z - lx * Math.sin(yaw) + lz * Math.cos(yaw);
-      dummy.position.set(wx, offsetY, wz);
+      dummy.position.set(wx, y + offsetY, wz);
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
     };
@@ -1775,7 +1692,7 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
     placeLamp(5.85, yellowMesh);
     placeLamp(5.42, greenMesh);
 
-    phases[i] = (i * 3.1) % 12;
+    phases[i] = (sp.signalIdx * 3.1) % 12;
   }
 
   for (const m of [poles, arms, housings, redMesh, yellowMesh, greenMesh]) {
@@ -1820,10 +1737,12 @@ function buildTrafficSignals(signals: [number, number][]): TrafficSignalRig | nu
 
 /**
  * Lightweight glowing amber cat's-eye reflectors placed strictly along the
- * shared `visualGuardrails` segments so night markers always sit flush on real rails.
+ * shared `visualGuardrails` segments so night markers always sit flush on real rails
+ * while never intruding into tu===1 tunnel interiors.
  */
 function buildBridgeReflectors(
-  visualGuardrails: VisualGuardrailSegment[]
+  visualGuardrails: VisualGuardrailSegment[],
+  map: CityMapData
 ): {
   mesh: THREE.InstancedMesh;
   material: THREE.MeshBasicMaterial;
@@ -1846,12 +1765,15 @@ function buildBridgeReflectors(
     accum += len;
     if (accum >= spacing) {
       accum -= spacing;
+      const mx = (seg.ax + seg.bx) * 0.5;
+      const mz = (seg.az + seg.bz) * 0.5;
       const my = (seg.ya + seg.yb) * 0.5 + seg.railH - 0.02;
       if (my < 0.85) continue;
+      if (my < 7.2 && isPointInTunnelExclusionZone(map, mx, mz)) continue;
       positions.push([
-        (seg.ax + seg.bx) * 0.5,
+        mx,
         my,
-        (seg.az + seg.bz) * 0.5,
+        mz,
         Math.atan2(seg.ux, seg.uz),
       ]);
     }
@@ -2046,20 +1968,20 @@ export function buildCityWorld(
     polygonOffsetUnits: -2,
   });
   const yellowMarkingMat = new THREE.MeshBasicMaterial({
-    color: initialMode === 'night' ? 0xffcb45 : 0xf4b928,
+    color: initialMode === 'night' ? 0xffc91a : 0xf2b705,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
   const curbMat = new THREE.MeshStandardMaterial({
-    color: initialMode === 'day' ? 0xe0e4ea : initialMode === 'dusk' ? 0x8e909e : 0x525b6d,
+    color: initialMode === 'day' ? 0xedf2f8 : initialMode === 'dusk' ? 0x9ea4b2 : 0x606b7f,
     map: curbSwTex.curb,
-    roughness: 0.84,
+    roughness: 0.82,
     metalness: 0.05,
-    envMapIntensity: 0.14,
+    envMapIntensity: 0.16,
   });
   const sidewalkMat = new THREE.MeshStandardMaterial({
-    color: initialMode === 'day' ? 0xdadce0 : initialMode === 'dusk' ? 0x84828d : 0x454d5e,
+    color: initialMode === 'day' ? 0xd0d4dc : initialMode === 'dusk' ? 0x7d7e8a : 0x424a5b,
     map: curbSwTex.sidewalk,
     roughness: 0.9,
     metalness: 0.03,
@@ -2103,15 +2025,12 @@ export function buildCityWorld(
   });
   disposables.push(guardrailMat, boxGirderMat, chamferBeamMat, bridgePierMat);
 
-  const elevatedSegs = collectElevatedSegments(map.roads);
-  const jointCaps = collectElevatedJointCaps(map.roads, elevatedSegs);
   const visualGuardrails = getMapVisualGuardrailSegments(map);
   const pierSpecs = collectBridgePierSpecs(map.roads, map.water);
   const roadDetails = buildRoadDetailsPlan(map);
   const roadGeos = buildRoadGeometries(
     map.roads,
     visualGuardrails,
-    jointCaps,
     pierSpecs,
     roadDetails.markings,
     roadDetails.curbSegments
@@ -2358,14 +2277,14 @@ export function buildCityWorld(
     disposables.push(beaconMat);
   }
 
-  // Traffic signals
-  const signalRig = buildTrafficSignals(map.signals);
+  // Traffic signals (strictly safe outer-sidewalk poles, NEVER inside lanes or tu===1 tunnels!)
+  const signalRig = buildTrafficSignals(roadDetails.trafficSignalPoles);
   if (signalRig) {
     root.add(signalRig.group);
   }
 
-  // Amber cat's-eye reflector markers along the exact shared visualGuardrails
-  const bridgeReflectors = buildBridgeReflectors(visualGuardrails);
+  // Amber cat's-eye reflector markers along the exact shared visualGuardrails (excluding tunnel interiors)
+  const bridgeReflectors = buildBridgeReflectors(visualGuardrails, map);
   if (bridgeReflectors) {
     root.add(bridgeReflectors.mesh);
     disposables.push(bridgeReflectors.geometry, bridgeReflectors.material);
@@ -2400,13 +2319,13 @@ export function buildCityWorld(
     mountainMat.color.setHex(cfg.mountainColor);
     markingMat.color.setHex(cfg.markingColor);
     yellowMarkingMat.color.setHex(
-      mode === 'night' ? 0xffcb45 : mode === 'dusk' ? 0xf5bc32 : 0xf2b724
+      mode === 'night' ? 0xffc91a : 0xf2b705
     );
     curbMat.color.setHex(
-      mode === 'day' ? 0xe0e4ea : mode === 'dusk' ? 0x8e909e : 0x525b6d
+      mode === 'day' ? 0xedf2f8 : mode === 'dusk' ? 0x9ea4b2 : 0x606b7f
     );
     sidewalkMat.color.setHex(
-      mode === 'day' ? 0xdadce0 : mode === 'dusk' ? 0x84828d : 0x454d5e
+      mode === 'day' ? 0xd0d4dc : mode === 'dusk' ? 0x7d7e8a : 0x424a5b
     );
     for (const arrowMat of laneArrowRig.materials) {
       arrowMat.color.setHex(cfg.markingColor);

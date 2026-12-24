@@ -51,6 +51,7 @@ import {
   isPointInsideJointCap,
   isPointInsideOtherElevatedDeck,
   placeVertical,
+  WATER_SURFACE_Y,
 } from './elevatedGeometry';
 import { querySurfaceHeight } from './surfaceHeight';
 import {
@@ -838,25 +839,26 @@ test('v0.9.1 single-source visualGuardrailSegments blocks Xinyi Street R220 from
   assert.ok(s.y > 2.8, `expected car to remain elevated on R220, y=${s.y.toFixed(2)}`);
 });
 
-test('v0.9.2 36m grounded & underwater bridge piers, thick 1.75m box girders, and Qiansimen tower cap extend to y = -5.0m', () => {
+test('v1.0.1 36m grounded & underwater bridge piers, thick 1.75m box girders, and Qiansimen tower cap extend to y = -7.8m beneath y = -4.2m water', () => {
   const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
   const map = parseAndNormalizeMapData(diskRaw);
   const piers = collectBridgePierSpecs(map.roads, map.water);
 
+  assert.equal(WATER_SURFACE_Y, -4.2);
   assert.equal(BRIDGE_PIER_SPACING, 36.0);
   assert.equal(BRIDGE_PIER_TOP_OFFSET, 1.4);
-  assert.equal(BRIDGE_PIER_BOTTOM_Y, -5.0);
+  assert.equal(BRIDGE_PIER_BOTTOM_Y, -7.8);
   assert.equal(BRIDGE_BOX_GIRDER_TOP_OFFSET, 0.05);
   assert.equal(BRIDGE_BOX_GIRDER_BOTTOM_OFFSET, 1.8);
   assert.equal(BRIDGE_BOX_GIRDER_WIDTH_RATIO, 0.96);
   assert.equal(BRIDGE_TOWER_LEG_BOTTOM_Y, 0.2);
 
-  // Explicit placeVertical verification for tower concrete pile cap (topY=0.8, bottomY=-5.0)
+  // Explicit placeVertical verification for tower concrete pile cap (topY=0.8, bottomY=-7.8)
   const capSpan = placeVertical(BRIDGE_TOWER_CAP_TOP_Y, BRIDGE_TOWER_CAP_BOTTOM_Y);
   assert.equal(capSpan.topY, 0.8);
-  assert.equal(capSpan.bottomY, -5.0);
-  assert.ok(Math.abs(capSpan.height - 5.8) < 1e-6);
-  assert.ok(Math.abs(capSpan.centerY - -2.1) < 1e-6);
+  assert.equal(capSpan.bottomY, -7.8);
+  assert.ok(Math.abs(capSpan.height - 8.6) < 1e-6);
+  assert.ok(Math.abs(capSpan.centerY - -3.5) < 1e-6);
 
   // Explicit placeVertical verification for Qiansimen main span box girder (deckY = 3.28m)
   const qsmAnchor = findIconicBridgeTowerAnchor(map.roads, map.water, '千厮门');
@@ -874,7 +876,7 @@ test('v0.9.2 36m grounded & underwater bridge piers, thick 1.75m box girders, an
   assert.ok(qsmWater.length >= 22, `expected >= 22 Qiansimen water piers at 36m spacing, got ${qsmWater.length}`);
   assert.ok(hhyWater.length >= 25, `expected >= 25 Huanghuayuan water piers at 36m spacing, got ${hhyWater.length}`);
   for (const pier of piers) {
-    assert.equal(pier.bottomY, -5.0, 'every pier must plunge to y = -5.0m (3.4m below river surface)');
+    assert.equal(pier.bottomY, -7.8, 'every pier must plunge to y = -7.8m (3.6m below -4.2m river surface)');
     assert.ok(
       Math.abs(pier.topY - (pier.deckY - 1.4)) < 1e-6,
       'every pier top must meet box girder underside at deckY - 1.4m'

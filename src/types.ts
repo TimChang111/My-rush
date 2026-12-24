@@ -245,6 +245,7 @@ export interface HudTelemetry {
   yaw: number;
   steerAngle: number;
   nearBoundary: boolean;
+  fps: number;
 }
 
 export const ROAD_PRIORITY: Record<string, number> = {

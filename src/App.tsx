@@ -58,6 +58,7 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   yaw: 0,
   steerAngle: 0,
   nearBoundary: false,
+  fps: 60,
 };
 
 export default function App() {
@@ -404,9 +405,9 @@ export default function App() {
             </div>
             <span
               data-testid="version-badge"
-              className="font-speed rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
+              className="font-speed tabular-nums rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
             >
-              v1.0.0
+              v1.0.1 · {telemetry.fps} FPS
             </span>
           </div>
 
@@ -541,7 +542,7 @@ export default function App() {
       {/* Active Playing HUD (minimal perimeter clusters, >=85% clear center) */}
       {phase === 'playing' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-10">
-          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v1.0.0 badge */}
+          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v1.0.1 badge */}
           <div
             className="fixed left-3 top-3 z-20 flex max-w-[52vw] items-center gap-1.5 sm:left-1/2 sm:top-4 sm:max-w-none sm:-translate-x-1/2"
           >
@@ -570,13 +571,13 @@ export default function App() {
             </div>
             <span
               data-testid="version-badge"
-              className={`font-speed shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider shadow ${
+              className={`font-speed tabular-nums shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold tracking-wider shadow ${
                 isDay
                   ? 'border-slate-900/18 bg-white/84 text-slate-800'
                   : 'border-white/18 bg-[#12111d]/84 text-white/85'
               }`}
             >
-              v1.0.0
+              v1.0.1 · {telemetry.fps} FPS
             </span>
           </div>
 
