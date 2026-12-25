@@ -42,6 +42,7 @@ import {
   createGraniteCurbAndSidewalkTextures,
   createJiefangbeiClockTexture,
   createJiefangbeiPlaqueTexture,
+  createJiefangbeiWashGradientTexture,
   createLaneArrowTextures,
   createShopSignAtlases,
   createSignBackplateTexture,
@@ -2768,12 +2769,26 @@ function buildGrandTheatreSculpture(
   };
 }
 
+export const JIEFANGBEI_MONUMENT_SPEC = {
+  radialSegments: 8,
+  flatShading: true,
+  cornerRibCount: 8,
+  beltCourseCount: 3,
+  nightWarmGoldHex: 0xffc660,
+  nightBaseWarmGoldHex: 0xffb84d,
+  nightClockEmissiveHex: 0xfffcf5,
+  nightSpireGoldHex: 0xffd56e,
+} as const;
+
 /**
- * Landmark 3: Jiefangbei Monument Tower (解放碑 · 人民解放紀念碑)
- * Properly proportioned octagonal light-gray Chongqing stone monument in Jiefangbei center square,
- * complete with stepped stone plaza terrace, inscribed plaque, 4 illuminated clock dials & finial spire.
+ * Landmark 3: Jiefangbei Monument Tower (解放碑 · 人民解放紀念碑) — v1.1.2
+ * - Crisp regular octagonal stone prism (`CylinderGeometry(..., radialSegments = 8)` + `flatShading: true`)
+ *   with 8 dark-stone vertical corner edge ribs and 3 octagonal horizontal belt courses (層間腰線) so all
+ *   8 facets read sharply in daylight.
+ * - Authentic Chongqing night warm-gold wall-wash (`#ffcf70`–`#ffb84d` vertical gradient `emissiveMap`,
+ *   brightest warm gold on lower/mid shaft, crisp luminous bright-white 4-sided clock dials, soft golden spire).
  */
-function buildJiefangbeiMonument(
+export function buildJiefangbeiMonument(
   anchor: JiefangbeiMonumentAnchor | null,
   maxAniso: number,
   initialMode: LightingMode
@@ -2790,28 +2805,44 @@ function buildJiefangbeiMonument(
   }
 
   const monument = new THREE.Group();
+  monument.name = 'jiefangbei-monument';
   monument.position.set(anchor.x, 0, anchor.z);
 
+  const washGradTex = createJiefangbeiWashGradientTexture(maxAniso);
+
   const stoneMat = new THREE.MeshStandardMaterial({
-    color: 0xd9d5cb,
-    roughness: 0.76,
-    metalness: 0.06,
-    emissive: new THREE.Color(0xffc978),
-    emissiveIntensity: initialMode === 'night' ? 0.56 : initialMode === 'dusk' ? 0.28 : 0.0,
+    color: initialMode === 'night' ? 0x6b5236 : initialMode === 'dusk' ? 0xc6b394 : 0xdad5ca,
+    roughness: 0.78,
+    metalness: 0.05,
+    flatShading: true,
+    emissive: new THREE.Color(JIEFANGBEI_MONUMENT_SPEC.nightWarmGoldHex),
+    emissiveMap: washGradTex,
+    emissiveIntensity: initialMode === 'night' ? 1.12 : initialMode === 'dusk' ? 0.52 : 0.0,
   });
   const baseStoneMat = new THREE.MeshStandardMaterial({
-    color: 0xc2bcb0,
-    roughness: 0.82,
+    color: initialMode === 'night' ? 0x574128 : initialMode === 'dusk' ? 0xae9a7c : 0xc0bab0,
+    roughness: 0.84,
     metalness: 0.05,
-    emissive: new THREE.Color(0xe6a856),
-    emissiveIntensity: initialMode === 'night' ? 0.42 : initialMode === 'dusk' ? 0.20 : 0.0,
+    flatShading: true,
+    emissive: new THREE.Color(JIEFANGBEI_MONUMENT_SPEC.nightBaseWarmGoldHex),
+    emissiveMap: washGradTex,
+    emissiveIntensity: initialMode === 'night' ? 0.92 : initialMode === 'dusk' ? 0.40 : 0.0,
+  });
+  const edgeTrimMat = new THREE.MeshStandardMaterial({
+    color: initialMode === 'night' ? 0x45331f : initialMode === 'dusk' ? 0x7c7060 : 0x80796d,
+    roughness: 0.72,
+    metalness: 0.08,
+    flatShading: true,
+    emissive: new THREE.Color(0xd99238),
+    emissiveIntensity: initialMode === 'night' ? 0.42 : initialMode === 'dusk' ? 0.18 : 0.0,
   });
   const floodAccentMat = new THREE.MeshStandardMaterial({
-    color: 0xf6d598,
-    roughness: 0.32,
-    metalness: 0.18,
-    emissive: new THREE.Color(0xffca66),
-    emissiveIntensity: initialMode === 'night' ? 1.55 : initialMode === 'dusk' ? 0.72 : 0.04,
+    color: 0xffd37a,
+    roughness: 0.30,
+    metalness: 0.15,
+    flatShading: true,
+    emissive: new THREE.Color(0xffbe4f),
+    emissiveIntensity: initialMode === 'night' ? 1.65 : initialMode === 'dusk' ? 0.78 : 0.04,
   });
   const bronzeMat = new THREE.MeshStandardMaterial({
     color: 0x6b5c43,
@@ -2821,37 +2852,49 @@ function buildJiefangbeiMonument(
   const clockTex = createJiefangbeiClockTexture(maxAniso);
   const clockMat = new THREE.MeshStandardMaterial({
     map: clockTex,
-    emissive: new THREE.Color(0xfff2cc),
+    color: 0xffffff,
+    emissive: new THREE.Color(JIEFANGBEI_MONUMENT_SPEC.nightClockEmissiveHex),
     emissiveMap: clockTex,
-    emissiveIntensity: initialMode === 'night' ? 1.48 : initialMode === 'dusk' ? 0.72 : 0.10,
-    roughness: 0.28,
-    metalness: 0.08,
+    emissiveIntensity: initialMode === 'night' ? 1.68 : initialMode === 'dusk' ? 0.82 : 0.10,
+    roughness: 0.24,
+    metalness: 0.06,
   });
   const plaqueTex = createJiefangbeiPlaqueTexture(maxAniso);
   const plaqueMat = new THREE.MeshStandardMaterial({
     map: plaqueTex,
-    emissive: new THREE.Color(0xffe6b8),
+    color: initialMode === 'night' ? 0xf5dba8 : 0xffffff,
+    emissive: new THREE.Color(0xffcf70),
     emissiveMap: plaqueTex,
-    emissiveIntensity: initialMode === 'night' ? 0.68 : initialMode === 'dusk' ? 0.34 : 0.03,
-    roughness: 0.66,
-    metalness: 0.05,
+    emissiveIntensity: initialMode === 'night' ? 0.88 : initialMode === 'dusk' ? 0.42 : 0.02,
+    roughness: 0.64,
+    metalness: 0.04,
   });
   const spireLightMat = new THREE.MeshBasicMaterial({
-    color: 0xffe494,
+    color: initialMode === 'day' ? 0xe6d4a2 : JIEFANGBEI_MONUMENT_SPEC.nightSpireGoldHex,
+  });
+  const spireHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xffcf70,
+    transparent: true,
+    opacity: initialMode === 'night' ? 0.42 : initialMode === 'dusk' ? 0.22 : 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   });
   disposables.push(
+    washGradTex,
     stoneMat,
     baseStoneMat,
+    edgeTrimMat,
     floodAccentMat,
     bronzeMat,
     clockTex,
     clockMat,
     plaqueTex,
     plaqueMat,
-    spireLightMat
+    spireLightMat,
+    spireHaloMat
   );
 
-  // 1. Stepped circular granite plaza terrace filling the monument footprint cleanly
+  // 1. Stepped octagonal granite plaza terrace filling the monument footprint cleanly
   const rOuter = anchor.pedestalRadius;
   const stepSpecs: Array<[number, number, number]> = [
     [rOuter, 0.48, 0.24],
@@ -2859,14 +2902,15 @@ function buildJiefangbeiMonument(
     [rOuter * 0.68, 0.56, 1.22],
   ];
   for (const [rad, h, cy] of stepSpecs) {
-    const geo = new THREE.CylinderGeometry(rad, rad + 0.18, h, 20);
+    const geo = new THREE.CylinderGeometry(rad, rad + 0.18, h, 8);
     const mesh = new THREE.Mesh(geo, baseStoneMat);
     mesh.position.y = cy;
+    mesh.rotation.y = Math.PI / 8;
     monument.add(mesh);
     disposables.push(geo);
   }
 
-  // 2. Monumental octagonal lower pedestal (y = 1.5 .. 6.2m) + warm-gold uplight cornice accent
+  // 2. Monumental crisp octagonal lower pedestal (y = 1.5 .. 6.6m) + warm-gold uplight cornice
   const pedLowerGeo = new THREE.CylinderGeometry(4.2, 4.75, 2.7, 8);
   const pedLower = new THREE.Mesh(pedLowerGeo, baseStoneMat);
   pedLower.position.y = 2.85;
@@ -2878,11 +2922,11 @@ function buildJiefangbeiMonument(
   pedUpper.rotation.y = Math.PI / 8;
 
   const pedCorniceGeo = new THREE.CylinderGeometry(3.55, 3.35, 0.45, 8);
-  const pedCornice = new THREE.Mesh(pedCorniceGeo, stoneMat);
+  const pedCornice = new THREE.Mesh(pedCorniceGeo, edgeTrimMat);
   pedCornice.position.y = 6.45;
   pedCornice.rotation.y = Math.PI / 8;
 
-  const pedGlowGeo = new THREE.CylinderGeometry(3.60, 3.60, 0.18, 8);
+  const pedGlowGeo = new THREE.CylinderGeometry(3.62, 3.62, 0.18, 8);
   const pedGlow = new THREE.Mesh(pedGlowGeo, floodAccentMat);
   pedGlow.position.y = 6.66;
   pedGlow.rotation.y = Math.PI / 8;
@@ -2890,20 +2934,65 @@ function buildJiefangbeiMonument(
   monument.add(pedLower, pedUpper, pedCornice, pedGlow);
   disposables.push(pedLowerGeo, pedUpperGeo, pedCorniceGeo, pedGlowGeo);
 
-  // 3. Slender tapered octagonal light-gray stone tower shaft (y = 6.6 .. 23.2m)
-  const shaftGeo = new THREE.CylinderGeometry(2.05, 2.55, 16.6, 8);
+  // 3. Sharp regular octagonal stone tower shaft (y = 6.6 .. 23.2m, radialSegments = 8, flatShading = true)
+  const shaftBotY = 6.6;
+  const shaftTopY = 23.2;
+  const shaftH = shaftTopY - shaftBotY; // 16.6m
+  const shaftRBot = 2.55;
+  const shaftRTop = 2.05;
+  const shaftGeo = new THREE.CylinderGeometry(shaftRTop, shaftRBot, shaftH, 8);
   const shaft = new THREE.Mesh(shaftGeo, stoneMat);
-  shaft.position.y = 14.9;
+  shaft.name = 'jiefangbei-octagonal-shaft';
+  shaft.position.y = (shaftBotY + shaftTopY) * 0.5;
   shaft.rotation.y = Math.PI / 8;
   monument.add(shaft);
   disposables.push(shaftGeo);
 
-  // Inscribed vertical stone plaque ("人民解放紀念碑") on south (+Z) & north (-Z) shaft faces
+  // 3B. Eight dark-stone vertical corner edge ribs tracing all 8 octagonal prism ridges cleanly
+  const taperTilt = Math.atan2(shaftRBot - shaftRTop, shaftH);
+  const ribLen = Math.hypot(shaftH, shaftRBot - shaftRTop);
+  const ribGeo = new THREE.BoxGeometry(0.11, ribLen, 0.11);
+  const shaftRMid = (shaftRBot + shaftRTop) * 0.5 + 0.015;
+  const shaftMidY = (shaftBotY + shaftTopY) * 0.5;
+  for (let k = 0; k < 8; k++) {
+    const cornerAngle = k * (Math.PI / 4) + Math.PI / 8;
+    const ribHolder = new THREE.Group();
+    ribHolder.rotation.y = cornerAngle;
+    const rib = new THREE.Mesh(ribGeo, edgeTrimMat);
+    rib.position.set(0, shaftMidY, shaftRMid);
+    // Tilt top radially inward (-Z in local corner frame) to hug the tapered octagonal ridge flush
+    rib.rotation.x = -taperTilt;
+    ribHolder.add(rib);
+    monument.add(ribHolder);
+  }
+  disposables.push(ribGeo);
+
+  // 3C. Three octagonal horizontal dark-stone belt-course bands (層間腰線) framing below & above the plaque
+  const beltCourseYs = [10.4, 18.6, 21.6];
+  for (const by of beltCourseYs) {
+    const frac = (by - shaftBotY) / shaftH;
+    const rAtY = shaftRBot + (shaftRTop - shaftRBot) * frac;
+    const bandGeo = new THREE.CylinderGeometry(rAtY + 0.09, rAtY + 0.10, 0.24, 8);
+    const band = new THREE.Mesh(bandGeo, edgeTrimMat);
+    band.position.y = by;
+    band.rotation.y = Math.PI / 8;
+    monument.add(band);
+    disposables.push(bandGeo);
+  }
+
+  // Inscribed vertical stone plaque ("人民解放紀念碑") flush against south (+Z) & north (-Z) flat octagonal faces
+  const plaqueY = 14.5;
+  const plaqueFrac = (plaqueY - shaftBotY) / shaftH;
+  const faceDistAtPlaque = (shaftRBot + (shaftRTop - shaftRBot) * plaqueFrac) * Math.cos(Math.PI / 8);
   const plaqueGeo = new THREE.PlaneGeometry(1.18, 4.8);
   for (const dir of [1, -1]) {
     const pq = new THREE.Mesh(plaqueGeo, plaqueMat);
-    pq.position.set(0, 14.6, dir * 2.22);
-    if (dir === -1) pq.rotation.y = Math.PI;
+    pq.position.set(0, plaqueY, dir * (faceDistAtPlaque + 0.06));
+    if (dir === -1) {
+      pq.rotation.y = Math.PI;
+    }
+    // Under XYZ Euler order, rotation.x = -taperTilt tilts top toward local -Z; after ry=PI that maps to +Z (inward on north face too)
+    pq.rotation.x = -taperTilt;
     monument.add(pq);
   }
   disposables.push(plaqueGeo);
@@ -2913,24 +3002,35 @@ function buildJiefangbeiMonument(
   const balc = new THREE.Mesh(balcGeo, stoneMat);
   balc.position.y = 23.56;
   balc.rotation.y = Math.PI / 8;
-  const balcRimGeo = new THREE.CylinderGeometry(3.05, 3.05, 0.34, 8);
-  const balcRim = new THREE.Mesh(balcRimGeo, baseStoneMat);
+  const balcRimGeo = new THREE.CylinderGeometry(3.08, 3.08, 0.34, 8);
+  const balcRim = new THREE.Mesh(balcRimGeo, edgeTrimMat);
   balcRim.position.y = 24.08;
   balcRim.rotation.y = Math.PI / 8;
-  const balcGlowGeo = new THREE.CylinderGeometry(3.11, 3.11, 0.16, 8);
+  const balcGlowGeo = new THREE.CylinderGeometry(3.14, 3.14, 0.16, 8);
   const balcGlow = new THREE.Mesh(balcGlowGeo, floodAccentMat);
   balcGlow.position.y = 23.94;
   balcGlow.rotation.y = Math.PI / 8;
   monument.add(balc, balcRim, balcGlow);
   disposables.push(balcGeo, balcRimGeo, balcGlowGeo);
 
-  // 5. Four-Sided Clock Chamber (y = 24.2 .. 27.6m) with 4 illuminated clock dials (N/S/E/W)
+  // 5. Four-Sided Octagonal Clock Chamber (y = 24.2 .. 27.6m) with 8 corner edge lines & 4 bright white clock dials
   const clockChamberGeo = new THREE.CylinderGeometry(2.12, 2.18, 3.4, 8);
   const clockChamber = new THREE.Mesh(clockChamberGeo, stoneMat);
+  clockChamber.name = 'jiefangbei-clock-chamber';
   clockChamber.position.y = 25.9;
   clockChamber.rotation.y = Math.PI / 8;
   monument.add(clockChamber);
   disposables.push(clockChamberGeo);
+
+  const clockRibGeo = new THREE.BoxGeometry(0.09, 3.4, 0.09);
+  for (let k = 0; k < 8; k++) {
+    const cornerAngle = k * (Math.PI / 4) + Math.PI / 8;
+    const rib = new THREE.Mesh(clockRibGeo, edgeTrimMat);
+    rib.position.set(Math.sin(cornerAngle) * 2.16, 25.9, Math.cos(cornerAngle) * 2.16);
+    rib.rotation.y = cornerAngle;
+    monument.add(rib);
+  }
+  disposables.push(clockRibGeo);
 
   const dialGeo = new THREE.CircleGeometry(1.06, 20);
   const dialRingGeo = new THREE.CylinderGeometry(1.14, 1.14, 0.16, 20);
@@ -2949,7 +3049,7 @@ function buildJiefangbeiMonument(
   }
   disposables.push(dialGeo, dialRingGeo);
 
-  // 6. Octagonal crown cap, bronze spire mast & soft warm finial glow (y = 27.6 .. 31.8m)
+  // 6. Octagonal crown cap, bronze spire mast & soft golden finial glow (y = 27.6 .. 31.8m)
   const capGeo = new THREE.CylinderGeometry(0.65, 2.25, 1.55, 8);
   const cap = new THREE.Mesh(capGeo, baseStoneMat);
   cap.position.y = 28.38;
@@ -2960,20 +3060,34 @@ function buildJiefangbeiMonument(
   const orbGeo = new THREE.SphereGeometry(0.32, 10, 8);
   const orb = new THREE.Mesh(orbGeo, spireLightMat);
   orb.position.y = 31.7;
-  monument.add(cap, mast, orb);
-  disposables.push(capGeo, mastGeo, orbGeo);
+  const haloGeo = new THREE.SphereGeometry(0.82, 10, 8);
+  const halo = new THREE.Mesh(haloGeo, spireHaloMat);
+  halo.position.y = 31.7;
+  halo.visible = initialMode !== 'day';
+  monument.add(cap, mast, orb, halo);
+  disposables.push(capGeo, mastGeo, orbGeo, haloGeo);
 
   group.add(monument);
 
   return {
     group,
     applyLighting: (mode: LightingMode) => {
-      stoneMat.emissiveIntensity = mode === 'night' ? 0.56 : mode === 'dusk' ? 0.28 : 0.0;
-      baseStoneMat.emissiveIntensity = mode === 'night' ? 0.42 : mode === 'dusk' ? 0.20 : 0.0;
-      floodAccentMat.emissiveIntensity = mode === 'night' ? 1.55 : mode === 'dusk' ? 0.72 : 0.04;
-      clockMat.emissiveIntensity = mode === 'night' ? 1.48 : mode === 'dusk' ? 0.72 : 0.10;
-      plaqueMat.emissiveIntensity = mode === 'night' ? 0.68 : mode === 'dusk' ? 0.34 : 0.03;
-      spireLightMat.color.setHex(mode === 'day' ? 0xe6d4a2 : 0xffe494);
+      // Daylight: crisp natural sunlit limestone; Night: warm-gold (#ffcf70-#ffb84d) wall-wash uplight!
+      stoneMat.color.setHex(mode === 'night' ? 0x6b5236 : mode === 'dusk' ? 0xc6b394 : 0xdad5ca);
+      stoneMat.emissiveIntensity = mode === 'night' ? 1.12 : mode === 'dusk' ? 0.52 : 0.0;
+      baseStoneMat.color.setHex(mode === 'night' ? 0x574128 : mode === 'dusk' ? 0xae9a7c : 0xc0bab0);
+      baseStoneMat.emissiveIntensity = mode === 'night' ? 0.92 : mode === 'dusk' ? 0.40 : 0.0;
+      edgeTrimMat.color.setHex(mode === 'night' ? 0x45331f : mode === 'dusk' ? 0x7c7060 : 0x80796d);
+      edgeTrimMat.emissiveIntensity = mode === 'night' ? 0.42 : mode === 'dusk' ? 0.18 : 0.0;
+      floodAccentMat.emissiveIntensity = mode === 'night' ? 1.65 : mode === 'dusk' ? 0.78 : 0.04;
+      clockMat.emissiveIntensity = mode === 'night' ? 1.68 : mode === 'dusk' ? 0.82 : 0.10;
+      plaqueMat.color.setHex(mode === 'night' ? 0xf5dba8 : 0xffffff);
+      plaqueMat.emissiveIntensity = mode === 'night' ? 0.88 : mode === 'dusk' ? 0.42 : 0.02;
+      spireLightMat.color.setHex(
+        mode === 'day' ? 0xe6d4a2 : JIEFANGBEI_MONUMENT_SPEC.nightSpireGoldHex
+      );
+      halo.visible = mode !== 'day';
+      spireHaloMat.opacity = mode === 'night' ? 0.42 : mode === 'dusk' ? 0.22 : 0.0;
     },
     disposables,
     built: true,

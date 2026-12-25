@@ -18,6 +18,10 @@ import {
   createCoreLandmarkPlaqueTexture,
   createHazardStripeTexture,
   createRiverbankFloodwallTextures,
+  createStreetLampGlowPoolTexture,
+  createTunnelDaylightSpillTexture,
+  createTunnelExitSignTexture,
+  createTunnelFloorExitArrowTexture,
   createTunnelSignTexture,
   createTunnelWallTexture,
   createWaterTextures,
@@ -33,12 +37,14 @@ import {
   RiverbankSegmentSpec,
 } from './roadDetails';
 import {
+  getMapTunnelGuidancePlan,
   getMapTunnelNetwork,
   getMapTunnelWallSegments,
   getTunnelInnerHalfWidth,
   TUNNEL_INNER_HEIGHT,
   TUNNEL_WALL_THICK,
   TUNNEL_WALL_VERTEX_OVERLAP,
+  TunnelExitArrow,
 } from './tunnelChains';
 import {
   CityMapData,
@@ -1366,6 +1372,8 @@ export function buildChongqingV2Environment(
   });
   let lampBulbsMesh: THREE.InstancedMesh | null = null;
   let lampHaloMesh: THREE.InstancedMesh | null = null;
+  let lampGlowPoolMesh: THREE.InstancedMesh | null = null;
+  let lampGlowPoolMat: THREE.MeshBasicMaterial | null = null;
   let lampPoleMat: THREE.MeshStandardMaterial | null = null;
   if (cityDetails.streetLamps.length > 0) {
     const count = cityDetails.streetLamps.length;
@@ -1392,6 +1400,21 @@ export function buildChongqingV2Environment(
     haloGeo.scale(1.0, 0.62, 1.3);
     haloGeo.translate(0, 6.96, 1.86);
 
+    // Lightweight additive radial-gradient road glow pool directly beneath each luminaire (zero dynamic lights!)
+    const lampGlowTex = createStreetLampGlowPoolTexture(maxAniso);
+    const glowPoolGeo = new THREE.PlaneGeometry(12.2, 12.2);
+    glowPoolGeo.rotateX(-Math.PI / 2);
+    lampGlowPoolMat = new THREE.MeshBasicMaterial({
+      map: lampGlowTex,
+      color: 0xffd278,
+      transparent: true,
+      opacity: initialMode === 'night' ? 0.78 : initialMode === 'dusk' ? 0.30 : 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+
     lampPoleMat = new THREE.MeshStandardMaterial({
       color: 0xbcc6d2,
       roughness: 0.34,
@@ -1410,6 +1433,8 @@ export function buildChongqingV2Environment(
     const heads = new THREE.InstancedMesh(headGeo, lampPoleMat, count);
     lampBulbsMesh = new THREE.InstancedMesh(bulbGeo, lampBulbMat, count);
     lampHaloMesh = new THREE.InstancedMesh(haloGeo, lampHaloMat, count);
+    lampGlowPoolMesh = new THREE.InstancedMesh(glowPoolGeo, lampGlowPoolMat, count);
+    lampGlowPoolMesh.visible = initialMode !== 'day';
 
     const dummy = new THREE.Object3D();
     for (let i = 0; i < count; i++) {
@@ -1424,6 +1449,16 @@ export function buildChongqingV2Environment(
       heads.setMatrixAt(i, dummy.matrix);
       lampBulbsMesh.setMatrixAt(i, dummy.matrix);
       lampHaloMesh.setMatrixAt(i, dummy.matrix);
+
+      // Center warm road glow pool directly beneath the cobra luminaire head (y = roadY + 0.035m)
+      const roadY = map.roads[lp.roadIdx]?.yOffset ?? 0.24;
+      const headX = lp.x + Math.sin(lp.yaw) * 1.86;
+      const headZ = lp.z + Math.cos(lp.yaw) * 1.86;
+      dummy.position.set(headX, roadY + 0.035, headZ);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      lampGlowPoolMesh.setMatrixAt(i, dummy.matrix);
     }
     poles.instanceMatrix.needsUpdate = true;
     bases.instanceMatrix.needsUpdate = true;
@@ -1431,7 +1466,8 @@ export function buildChongqingV2Environment(
     heads.instanceMatrix.needsUpdate = true;
     lampBulbsMesh.instanceMatrix.needsUpdate = true;
     lampHaloMesh.instanceMatrix.needsUpdate = true;
-    group.add(poles, bases, arms, heads, lampBulbsMesh, lampHaloMesh);
+    lampGlowPoolMesh.instanceMatrix.needsUpdate = true;
+    group.add(poles, bases, arms, heads, lampBulbsMesh, lampHaloMesh, lampGlowPoolMesh);
     disposables.push(
       poleGeo,
       baseGeo,
@@ -1439,6 +1475,9 @@ export function buildChongqingV2Environment(
       headGeo,
       bulbGeo,
       haloGeo,
+      glowPoolGeo,
+      lampGlowTex,
+      lampGlowPoolMat,
       lampPoleMat,
       baseMat,
       lampBulbMat,
@@ -1538,7 +1577,145 @@ export function buildChongqingV2Environment(
     );
   }
 
-  // 4B. LEGAL CURBSIDE STATIC PARKED VEHICLES (InstancedMesh, ~60..90 sedans + iconic Chongqing yellow-teal taxis)
+  // 4B. WHITE CURBSIDE PARKING BAYS (2.1m x 5.2m) & STATIC PARKED VEHICLES (InstancedMesh, rows of 2..4 cars)
+  let parkingBayLineMat: THREE.MeshStandardMaterial | null = null;
+  let parkingBayPadMat: THREE.MeshStandardMaterial | null = null;
+  if (cityDetails.parkingBays.length > 0) {
+    const linePos: number[] = [];
+    const lineNorm: number[] = [];
+    const padPos: number[] = [];
+    const padNorm: number[] = [];
+    const lineW = 0.12;
+
+    const pushLocalRect = (
+      posArr: number[],
+      normArr: number[],
+      cx: number,
+      cy: number,
+      cz: number,
+      rx: number,
+      rz: number,
+      fx: number,
+      fz: number,
+      lx0: number,
+      lx1: number,
+      lz0: number,
+      lz1: number
+    ) => {
+      const x00 = cx + rx * lx0 + fx * lz0;
+      const z00 = cz + rz * lx0 + fz * lz0;
+      const x10 = cx + rx * lx1 + fx * lz0;
+      const z10 = cz + rz * lx1 + fz * lz0;
+      const x11 = cx + rx * lx1 + fx * lz1;
+      const z11 = cz + rz * lx1 + fz * lz1;
+      const x01 = cx + rx * lx0 + fx * lz1;
+      const z01 = cz + rz * lx0 + fz * lz1;
+      posArr.push(
+        x00, cy, z00,
+        x10, cy, z10,
+        x11, cy, z11,
+        x00, cy, z00,
+        x11, cy, z11,
+        x01, cy, z01
+      );
+      for (let k = 0; k < 6; k++) normArr.push(0, 1, 0);
+    };
+
+    for (const bay of cityDetails.parkingBays) {
+      const fx = -Math.sin(bay.yaw);
+      const fz = -Math.cos(bay.yaw);
+      const rx = Math.cos(bay.yaw);
+      const rz = -Math.sin(bay.yaw);
+      const hw = bay.width * 0.5;
+      const hl = bay.length * 0.5;
+      const lineY = bay.y + 0.042;
+
+      // Crisp 2.1m x 5.2m white painted curbside parking bay outline (4 strips)
+      pushLocalRect(linePos, lineNorm, bay.x, lineY, bay.z, rx, rz, fx, fz, -hw, -hw + lineW, -hl, hl);
+      pushLocalRect(linePos, lineNorm, bay.x, lineY, bay.z, rx, rz, fx, fz, hw - lineW, hw, -hl, hl);
+      pushLocalRect(
+        linePos,
+        lineNorm,
+        bay.x,
+        lineY,
+        bay.z,
+        rx,
+        rz,
+        fx,
+        fz,
+        -hw + lineW,
+        hw - lineW,
+        hl - lineW,
+        hl
+      );
+      pushLocalRect(
+        linePos,
+        lineNorm,
+        bay.x,
+        lineY,
+        bay.z,
+        rx,
+        rz,
+        fx,
+        fz,
+        -hw + lineW,
+        hw - lineW,
+        -hl,
+        -hl + lineW
+      );
+
+      // Subtle dark asphalt lay-by pocket pad on < 9m curb-pocket streets so white bays sit cleanly on asphalt
+      const ownerRoad = map.roads[bay.roadIdx];
+      if (ownerRoad && ownerRoad.width < 9.0) {
+        pushLocalRect(
+          padPos,
+          padNorm,
+          bay.x,
+          bay.y + 0.008,
+          bay.z,
+          rx,
+          rz,
+          fx,
+          fz,
+          -hw - 0.08,
+          hw + 0.08,
+          -hl - 0.12,
+          hl + 0.12
+        );
+      }
+    }
+
+    if (padPos.length > 0) {
+      const padGeo = new THREE.BufferGeometry();
+      padGeo.setAttribute('position', new THREE.Float32BufferAttribute(padPos, 3));
+      padGeo.setAttribute('normal', new THREE.Float32BufferAttribute(padNorm, 3));
+      parkingBayPadMat = new THREE.MeshStandardMaterial({
+        color: initialMode === 'day' ? 0x3b4048 : initialMode === 'dusk' ? 0x2a2e36 : 0x1e222b,
+        roughness: 0.92,
+        metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      group.add(new THREE.Mesh(padGeo, parkingBayPadMat));
+      disposables.push(padGeo, parkingBayPadMat);
+    }
+
+    const lineGeo = new THREE.BufferGeometry();
+    lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
+    lineGeo.setAttribute('normal', new THREE.Float32BufferAttribute(lineNorm, 3));
+    parkingBayLineMat = new THREE.MeshStandardMaterial({
+      color: initialMode === 'day' ? 0xf2f5f8 : initialMode === 'dusk' ? 0xcfd4dc : 0x9fa8b6,
+      emissive: new THREE.Color(0x525c6e),
+      emissiveIntensity: initialMode === 'night' ? 0.34 : initialMode === 'dusk' ? 0.16 : 0.04,
+      roughness: 0.72,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    group.add(new THREE.Mesh(lineGeo, parkingBayLineMat));
+    disposables.push(lineGeo, parkingBayLineMat);
+  }
+
   let parkedTailMat: THREE.MeshStandardMaterial | null = null;
   let parkedTaxiTopMat: THREE.MeshStandardMaterial | null = null;
   if (cityDetails.parkedCars.length > 0) {
@@ -1935,6 +2112,7 @@ export function buildChongqingV2Environment(
 
   // 6. 57 REAL TUNNELS -> Single-Source-of-Truth `tunnelWallSegments` + Airtight Ceiling + Chamfered Arched Portals
   const tunnelCeilingLightMat = new THREE.MeshBasicMaterial({ color: 0xffa642 });
+  let tunnelDaylightMat: THREE.MeshBasicMaterial | null = null;
   disposables.push(tunnelCeilingLightMat);
   const buildTunnels = () => {
     const tunnelNetwork = getMapTunnelNetwork(map);
@@ -1953,7 +2131,14 @@ export function buildChongqingV2Environment(
     const amberStripPos: number[] = [];
     const amberStripNorm: number[] = [];
     const amberStripUv: number[] = [];
-    const lightPositions: Array<{ x: number; y: number; z: number; yaw: number; len: number }> = [];
+    const lightPositions: Array<{
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      len: number;
+      roadIdx: number;
+    }> = [];
 
     const y0 = -0.15; // Slightly below road deck to eliminate floor seams
     const y1 = TUNNEL_INNER_HEIGHT; // 7.8m (>= 7.2m clear height for buses & chase camera)
@@ -2197,25 +2382,62 @@ export function buildChongqingV2Environment(
           roofUv.push(0, 0, 1, 0, 1, uScale, 0, 0, 1, uScale, 0, uScale);
           roofUv.push(0, 0, 1, uScale, 1, 0, 0, 0, 0, uScale, 1, uScale);
 
-          // Twin-row flush ceiling-mounted warm-orange tunnel LED luminaire bars every ~20m
-          // (offset left/right inside dark housings so they NEVER look like a floating yellow road dash!)
-          if (len >= 6.0) {
+          // Twin-row flush ceiling-mounted warm-orange tunnel LED luminaire bars every ~20m:
+          // strictly horizontal, parallel to segment tangent, flush against y1 = 7.80m ceiling slab,
+          // clear of exposed portals (>= 8m) & multi-road junction caps, and deduplicated across crossing bores!
+          if (len >= 10.0) {
             const steps = Math.max(1, Math.floor(len / 20));
-            const laneLightOff = Math.min(2.05, ((hwA + hwB) * 0.5) * 0.42);
-            const fixLen = Math.min(2.4, Math.max(1.4, (len / steps) * 0.2));
+            const laneLightOff = Math.min(1.95, ((hwA + hwB) * 0.5) * 0.40);
+            const fixLen = Math.min(2.2, Math.max(1.3, (len / steps) * 0.18));
             const pxL = -uz * laneLightOff;
             const pzL = ux * laneLightOff;
             for (let s = 0; s < steps; s++) {
               const t = (s + 0.5) / steps;
+              // Keep clear of sharp segment bend vertices (>= 3.5m from segment endpoints)
+              if (t * len < 3.5 || (1 - t) * len < 3.5) continue;
               const cx = rawAx + dxRaw * t;
               const cz = rawAz + dzRaw * t;
+
+              // Skip inside or immediately adjacent to exposed portal archways (< 8.5m)
+              let nearPortalOrCap = false;
+              for (const portal of tunnelNetwork.portals) {
+                if ((cx - portal.x) ** 2 + (cz - portal.z) ** 2 < 8.5 * 8.5) {
+                  nearPortalOrCap = true;
+                  break;
+                }
+              }
+              if (nearPortalOrCap) continue;
+
+              // Skip inside circular multi-road junction caps so crossing bores never show oblique lights
+              for (const cap of chain.junctionCaps) {
+                const capClear = cap.radius + 1.8;
+                if ((cx - cap.x) ** 2 + (cz - cap.z) ** 2 < capClear * capClear) {
+                  nearPortalOrCap = true;
+                  break;
+                }
+              }
+              if (nearPortalOrCap) continue;
+
               for (const side of [-1, 1]) {
+                const lx = cx + pxL * side;
+                const lz = cz + pzL * side;
+                // Deduplicate against lights already placed by overlapping/crossing tunnel roads
+                let overlapsOtherRoad = false;
+                for (const prev of lightPositions) {
+                  if (prev.roadIdx === roadIdx) continue;
+                  if ((lx - prev.x) ** 2 + (lz - prev.z) ** 2 < 6.5 * 6.5) {
+                    overlapsOtherRoad = true;
+                    break;
+                  }
+                }
+                if (overlapsOtherRoad) continue;
                 lightPositions.push({
-                  x: cx + pxL * side,
-                  y: y1 - 0.04,
-                  z: cz + pzL * side,
+                  x: lx,
+                  y: y1 - 0.025,
+                  z: lz,
                   yaw,
                   len: fixLen,
+                  roadIdx,
                 });
               }
             }
@@ -2536,13 +2758,14 @@ export function buildChongqingV2Environment(
     }
 
     if (lightPositions.length > 0) {
-      const housingGeo = new THREE.BoxGeometry(0.56, 0.08, 1);
+      // Strictly horizontal, flush ceiling-mounted luminaire housing (top flush at y1 = 7.80m, diffuser recessed flush)
+      const housingGeo = new THREE.BoxGeometry(0.54, 0.05, 1);
       const housingMat = new THREE.MeshStandardMaterial({
         color: 0x2e3540,
         roughness: 0.6,
         metalness: 0.45,
       });
-      const lgGeo = new THREE.BoxGeometry(0.34, 0.04, 0.88);
+      const lgGeo = new THREE.BoxGeometry(0.34, 0.014, 0.88);
       const housingMesh = new THREE.InstancedMesh(housingGeo, housingMat, lightPositions.length);
       const lgMesh = new THREE.InstancedMesh(lgGeo, tunnelCeilingLightMat, lightPositions.length);
       const dummy = new THREE.Object3D();
@@ -2554,7 +2777,7 @@ export function buildChongqingV2Environment(
         dummy.updateMatrix();
         housingMesh.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(lp.x, lp.y - 0.032, lp.z);
+        dummy.position.set(lp.x, lp.y - 0.026, lp.z);
         dummy.updateMatrix();
         lgMesh.setMatrixAt(i, dummy.matrix);
       }
@@ -2562,6 +2785,183 @@ export function buildChongqingV2Environment(
       lgMesh.instanceMatrix.needsUpdate = true;
       group.add(housingMesh, lgMesh);
       disposables.push(housingGeo, housingMat, lgGeo);
+    }
+
+    // 6B. UNDERGROUND TUNNEL EXIT GUIDANCE SYSTEM (v1.1.2):
+    // - Overhead hanging glowing green exit lightboxes (`emissiveMap`, `emissiveIntensity = 1.25`, bottomY = 5.40m)
+    // - Luminous road-surface exit guidance arrows ("出口 ↗ / ↖ / ↑")
+    // - Daylight spill transition glow pouring into open-air exit portals
+    const tunnelGuidance = getMapTunnelGuidancePlan(map);
+
+    if (tunnelGuidance.exitSigns.length > 0) {
+      const exitFrameMat = new THREE.MeshStandardMaterial({
+        color: 0x1c252d,
+        roughness: 0.52,
+        metalness: 0.55,
+      });
+      const hangerRodMat = new THREE.MeshStandardMaterial({
+        color: 0x3b444f,
+        roughness: 0.45,
+        metalness: 0.65,
+      });
+      const hangerUnitGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.0, 6);
+      const exitFaceMatCache = new Map<string, THREE.MeshStandardMaterial>();
+      disposables.push(exitFrameMat, hangerRodMat, hangerUnitGeo);
+
+      const totalRods = tunnelGuidance.exitSigns.length * 2;
+      const hangerInst = new THREE.InstancedMesh(hangerUnitGeo, hangerRodMat, totalRods);
+      const rodDummy = new THREE.Object3D();
+      let rodIdx = 0;
+
+      for (const es of tunnelGuidance.exitSigns) {
+        const texKey = `${es.arrow}|${es.title}|${es.subtitle}|${es.secondaryLine ?? ''}`;
+        let faceMat = exitFaceMatCache.get(texKey);
+        if (!faceMat) {
+          const exitTex = createTunnelExitSignTexture(
+            es.arrow,
+            es.title,
+            es.subtitle,
+            es.secondaryLine,
+            maxAniso
+          );
+          faceMat = new THREE.MeshStandardMaterial({
+            map: exitTex,
+            emissive: new THREE.Color(0xffffff),
+            emissiveMap: exitTex,
+            emissiveIntensity: 1.25,
+            roughness: 0.34,
+            metalness: 0.06,
+          });
+          exitFaceMatCache.set(texKey, faceMat);
+          disposables.push(exitTex, faceMat);
+        }
+
+        // Solid aluminum lightbox: +Z (index 4) faces oncoming drivers with glowing green exit legend
+        const boxGeo = new THREE.BoxGeometry(es.width, es.height, 0.16);
+        const boxMats = [
+          exitFrameMat,
+          exitFrameMat,
+          exitFrameMat,
+          exitFrameMat,
+          faceMat,
+          exitFrameMat,
+        ];
+        const signBox = new THREE.Mesh(boxGeo, boxMats);
+        signBox.position.set(es.x, es.y, es.z);
+        signBox.rotation.y = es.yaw;
+        group.add(signBox);
+        disposables.push(boxGeo);
+
+        // Twin vertical steel hanger rods anchoring box top flush to tunnel ceiling slab (y1 = 7.80m)
+        const boxTopY = es.y + es.height * 0.5;
+        const rodH = Math.max(0.15, y1 - boxTopY);
+        const rodCenterY = boxTopY + rodH * 0.5;
+        const cosY = Math.cos(es.yaw);
+        const sinY = Math.sin(es.yaw);
+        const lateralOff = es.width * 0.34;
+        for (const side of [-1, 1]) {
+          const lx = lateralOff * side;
+          rodDummy.position.set(es.x + lx * cosY, rodCenterY, es.z - lx * sinY);
+          rodDummy.rotation.set(0, 0, 0);
+          rodDummy.scale.set(1, rodH, 1);
+          rodDummy.updateMatrix();
+          hangerInst.setMatrixAt(rodIdx++, rodDummy.matrix);
+        }
+      }
+      hangerInst.instanceMatrix.needsUpdate = true;
+      group.add(hangerInst);
+    }
+
+    if (tunnelGuidance.floorArrows.length > 0) {
+      const byArrow: Record<TunnelExitArrow, typeof tunnelGuidance.floorArrows> = {
+        '↖': [],
+        '↑': [],
+        '↗': [],
+      };
+      for (const fa of tunnelGuidance.floorArrows) {
+        byArrow[fa.arrow].push(fa);
+      }
+
+      const floorArrowGeo = new THREE.PlaneGeometry(2.65, 5.2);
+      floorArrowGeo.rotateX(-Math.PI / 2);
+      disposables.push(floorArrowGeo);
+
+      const dummy = new THREE.Object3D();
+      for (const arrowKey of ['↖', '↑', '↗'] as const) {
+        const list = byArrow[arrowKey];
+        if (list.length === 0) continue;
+        const arrowTex = createTunnelFloorExitArrowTexture(arrowKey, maxAniso);
+        const arrowMat = new THREE.MeshStandardMaterial({
+          map: arrowTex,
+          emissive: new THREE.Color(0xffffff),
+          emissiveMap: arrowTex,
+          emissiveIntensity: 0.95,
+          transparent: true,
+          opacity: 0.96,
+          roughness: 0.45,
+          metalness: 0.04,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+        });
+        const inst = new THREE.InstancedMesh(floorArrowGeo, arrowMat, list.length);
+        for (let i = 0; i < list.length; i++) {
+          const fa = list[i];
+          dummy.position.set(fa.x, fa.y, fa.z);
+          dummy.rotation.set(0, fa.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          inst.setMatrixAt(i, dummy.matrix);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        group.add(inst);
+        disposables.push(arrowTex, arrowMat);
+      }
+    }
+
+    if (tunnelGuidance.portalDaylights.length > 0) {
+      const daylightTex = createTunnelDaylightSpillTexture(maxAniso);
+      tunnelDaylightMat = new THREE.MeshBasicMaterial({
+        map: daylightTex,
+        color: initialMode === 'day' ? 0xfff8e6 : initialMode === 'dusk' ? 0xffcb8c : 0x7aa8dc,
+        transparent: true,
+        opacity: initialMode === 'day' ? 0.68 : initialMode === 'dusk' ? 0.34 : 0.14,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      disposables.push(daylightTex, tunnelDaylightMat);
+
+      const spillLen = 18.0;
+      const floorSpillGeo = new THREE.PlaneGeometry(1.0, spillLen);
+      floorSpillGeo.rotateX(-Math.PI / 2);
+      disposables.push(floorSpillGeo);
+
+      const spillInst = new THREE.InstancedMesh(
+        floorSpillGeo,
+        tunnelDaylightMat,
+        tunnelGuidance.portalDaylights.length
+      );
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < tunnelGuidance.portalDaylights.length; i++) {
+        const pd = tunnelGuidance.portalDaylights[i];
+        // Extend 18m inward from the portal mouth: top of canvas (bright) sits at portal mouth (+out),
+        // fading smoothly inward (-out) onto the tunnel road deck.
+        const roadY = map.roads[pd.roadIdx]?.yOffset ?? 0.24;
+        const cx = pd.x - pd.outX * (spillLen * 0.5 - 1.0);
+        const cz = pd.z - pd.outZ * (spillLen * 0.5 - 1.0);
+        // PlaneGeometry rotated -PI/2 has canvas top (v=1) at local -Z; rotateY(atan2(-outX, -outZ)) maps -Z -> +out!
+        const spillYaw = Math.atan2(-pd.outX, -pd.outZ);
+        dummy.position.set(cx, roadY + 0.04, cz);
+        dummy.rotation.set(0, spillYaw, 0);
+        dummy.scale.set(pd.halfWidth * 1.9, 1, 1);
+        dummy.updateMatrix();
+        spillInst.setMatrixAt(i, dummy.matrix);
+      }
+      spillInst.instanceMatrix.needsUpdate = true;
+      group.add(spillInst);
     }
   };
   buildTunnels();
@@ -2717,6 +3117,22 @@ export function buildChongqingV2Environment(
       lampHaloMesh.visible = mode !== 'day';
       lampHaloMat.color.setHex(mode === 'night' ? 0xffcc62 : 0xffb14a);
       lampHaloMat.opacity = mode === 'night' ? 0.42 : 0.26;
+    }
+    if (lampGlowPoolMesh && lampGlowPoolMat) {
+      lampGlowPoolMesh.visible = mode !== 'day';
+      lampGlowPoolMat.color.setHex(mode === 'night' ? 0xffd278 : 0xffbc5e);
+      lampGlowPoolMat.opacity = mode === 'night' ? 0.78 : mode === 'dusk' ? 0.30 : 0.0;
+    }
+    if (parkingBayLineMat) {
+      parkingBayLineMat.color.setHex(mode === 'day' ? 0xf2f5f8 : mode === 'dusk' ? 0xcfd4dc : 0x9fa8b6);
+      parkingBayLineMat.emissiveIntensity = mode === 'night' ? 0.34 : mode === 'dusk' ? 0.16 : 0.04;
+    }
+    if (parkingBayPadMat) {
+      parkingBayPadMat.color.setHex(mode === 'day' ? 0x3b4048 : mode === 'dusk' ? 0x2a2e36 : 0x1e222b);
+    }
+    if (tunnelDaylightMat) {
+      tunnelDaylightMat.color.setHex(mode === 'day' ? 0xfff8e6 : mode === 'dusk' ? 0xffcb8c : 0x7aa8dc);
+      tunnelDaylightMat.opacity = mode === 'day' ? 0.68 : mode === 'dusk' ? 0.34 : 0.14;
     }
     if (busSignFaceMat) {
       busSignFaceMat.emissiveIntensity = mode === 'night' ? 0.65 : mode === 'dusk' ? 0.35 : 0.08;

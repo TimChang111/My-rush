@@ -2870,5 +2870,279 @@ export function createBusStopSignTexture(maxAniso: number): THREE.CanvasTexture 
   return tex;
 }
 
+/**
+ * High-contrast luminous highway-green underground tunnel exit lightbox texture (v1.1.2).
+ * Used as BOTH `map` and `emissiveMap` (`emissiveIntensity = 1.25`) so exit signs stay
+ * razor-sharp and readable inside dark Chongqing underground loop tunnels.
+ */
+export function createTunnelExitSignTexture(
+  arrow: '↖' | '↑' | '↗',
+  title: string,
+  subtitle: string,
+  secondaryLine: string | undefined,
+  maxAniso: number
+): THREE.CanvasTexture {
+  const w = 1024;
+  const h = secondaryLine ? 320 : 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  const fontFamily = '"Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
+
+  // Vibrant illuminated highway exit green background
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+  bgGrad.addColorStop(0.0, '#00a859');
+  bgGrad.addColorStop(0.5, '#00914c');
+  bgGrad.addColorStop(1.0, '#007a3f');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Crisp bright white border frame
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(12, 12, w - 24, h - 24);
+
+  // Inner subtle highlight rail
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(24, 24, w - 48, h - 48);
+
+  // Left or right oversized luminous arrow badge
+  const arrowOnRight = arrow === '↗';
+  const arrowBoxW = 160;
+  const arrowX = arrowOnRight ? w - 34 - arrowBoxW * 0.5 : 34 + arrowBoxW * 0.5;
+  const primaryCenterY = secondaryLine ? 104 : h * 0.5;
+
+  // Draw bold high-contrast arrow symbol
+  ctx.fillStyle = '#ffe853';
+  ctx.font = `900 132px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = 'rgba(0, 50, 24, 0.55)';
+  ctx.strokeText(arrow, arrowX, primaryCenterY);
+  ctx.fillText(arrow, arrowX, primaryCenterY);
+
+  // Text block region
+  const textLeft = arrowOnRight ? 46 : 46 + arrowBoxW + 14;
+  const textMaxW = w - arrowBoxW - 104;
+  const textCenterX = textLeft + textMaxW * 0.5;
+
+  // Primary bold white Chinese exit title (e.g. "鳳凰門出口 EXIT")
+  let titleSize = 72;
+  ctx.font = `900 ${titleSize}px ${fontFamily}`;
+  while (titleSize > 42 && ctx.measureText(title).width > textMaxW) {
+    titleSize -= 2;
+    ctx.font = `900 ${titleSize}px ${fontFamily}`;
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(0, 48, 22, 0.5)';
+  const titleY = secondaryLine ? 78 : 96;
+  ctx.strokeText(title, textCenterX, titleY);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(title, textCenterX, titleY);
+
+  // Road subtitle (e.g. "長江濱江路")
+  let subSize = 46;
+  ctx.font = `800 ${subSize}px ${fontFamily}`;
+  while (subSize > 28 && ctx.measureText(subtitle).width > textMaxW) {
+    subSize -= 2;
+    ctx.font = `800 ${subSize}px ${fontFamily}`;
+  }
+  const subY = secondaryLine ? 152 : 182;
+  ctx.fillStyle = '#e2ffe8';
+  ctx.fillText(subtitle, textCenterX, subY);
+
+  // Optional secondary exit line (e.g. at Linjiangmen T-fork showing both major exits)
+  if (secondaryLine) {
+    ctx.fillStyle = 'rgba(0, 46, 22, 0.45)';
+    ctx.fillRect(28, 200, w - 56, 94);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(34, 200);
+    ctx.lineTo(w - 34, 200);
+    ctx.stroke();
+
+    let secSize = 44;
+    ctx.font = `900 ${secSize}px ${fontFamily}`;
+    while (secSize > 28 && ctx.measureText(secondaryLine).width > w - 96) {
+      secSize -= 2;
+      ctx.font = `900 ${secSize}px ${fontFamily}`;
+    }
+    ctx.fillStyle = '#fff185';
+    ctx.fillText(secondaryLine, w * 0.5, 248);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Luminous green & yellow road-surface tunnel exit guidance arrow ("出口 ↗ / ↖ / ↑") (v1.1.2).
+ * Top of canvas aligns with local -Z (forward driving direction) after `-Math.PI / 2` X-rotation.
+ */
+export function createTunnelFloorExitArrowTexture(
+  arrow: '↖' | '↑' | '↗',
+  maxAniso: number
+): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  const fontFamily = '"Noto Sans TC", "PingFang SC", "Microsoft YaHei", sans-serif';
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Subtle glowing emerald road-paint pad halo
+  ctx.fillStyle = 'rgba(0, 178, 88, 0.88)';
+  ctx.beginPath();
+  ctx.roundRect(18, 20, w - 36, h - 40, 26);
+  ctx.fill();
+  ctx.strokeStyle = '#d4ff8c';
+  ctx.lineWidth = 8;
+  ctx.stroke();
+
+  // Crisp bright-yellow directional arrow in upper two-thirds (points toward -Z forward)
+  ctx.save();
+  ctx.translate(w * 0.5, 196);
+  if (arrow === '↗') ctx.rotate(0.56);
+  else if (arrow === '↖') ctx.rotate(-0.56);
+
+  ctx.fillStyle = '#fff056';
+  ctx.beginPath();
+  ctx.moveTo(0, -138); // Arrow tip (forward)
+  ctx.lineTo(74, -34);
+  ctx.lineTo(28, -34);
+  ctx.lineTo(28, 114);
+  ctx.lineTo(-28, 114);
+  ctx.lineTo(-28, -34);
+  ctx.lineTo(-74, -34);
+  ctx.closePath();
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.restore();
+
+  // Bold white "出口" label at bottom
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `900 84px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('出口', w * 0.5, 422);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Soft daylight spill decal gradient pouring inward from open-air tunnel exit portals (v1.1.2).
+ * Bright warm sunlit sky glow at portal mouth (top edge v=1), fading cleanly to transparent inside.
+ */
+export function createTunnelDaylightSpillTexture(maxAniso: number): THREE.CanvasTexture {
+  const w = 128;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  ctx.clearRect(0, 0, w, h);
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, 'rgba(255, 250, 232, 0.85)');
+  grad.addColorStop(0.22, 'rgba(255, 246, 214, 0.52)');
+  grad.addColorStop(0.55, 'rgba(240, 242, 236, 0.20)');
+  grad.addColorStop(1.0, 'rgba(220, 234, 248, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft lateral vignette so edges blend invisibly into tunnel walls
+  ctx.globalCompositeOperation = 'destination-in';
+  const sideGrad = ctx.createLinearGradient(0, 0, w, 0);
+  sideGrad.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+  sideGrad.addColorStop(0.14, 'rgba(255,255,255,1.0)');
+  sideGrad.addColorStop(0.86, 'rgba(255,255,255,1.0)');
+  sideGrad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Lightweight 128x128 radial warm-amber glow pool decal placed on road asphalt directly below
+ * lit streetlamps in night/dusk mode (additive InstancedMesh quad, zero dynamic light cost).
+ */
+export function createStreetLampGlowPoolTexture(maxAniso: number): THREE.CanvasTexture {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const half = s * 0.5;
+
+  ctx.clearRect(0, 0, s, s);
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255, 214, 130, 0.44)');
+  grad.addColorStop(0.28, 'rgba(255, 198, 104, 0.26)');
+  grad.addColorStop(0.62, 'rgba(255, 178, 82, 0.09)');
+  grad.addColorStop(1.0, 'rgba(255, 166, 68, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, s, s);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Vertical warm-gold uplight wall-wash emissive gradient for the Jiefangbei Monument Tower (v1.1.2):
+ * bright warm gold (#ffcf70 .. #ffb84d) strongest at the base & mid-shaft, tapering softly toward crown.
+ */
+export function createJiefangbeiWashGradientTexture(maxAniso: number): THREE.CanvasTexture {
+  const w = 64;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  // Note: canvas y=0 maps to UV v=1 (top of cylinder), canvas y=h maps to UV v=0 (bottom of cylinder)
+  const grad = ctx.createLinearGradient(0, h, 0, 0);
+  grad.addColorStop(0.0, '#ffcf70');
+  grad.addColorStop(0.32, '#ffc35a');
+  grad.addColorStop(0.62, '#ffb84d');
+  grad.addColorStop(0.86, '#d99138');
+  grad.addColorStop(1.0, '#b57428');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle vertical ashlar stone sheen variation across the 8 facets
+  ctx.fillStyle = 'rgba(255, 240, 195, 0.08)';
+  for (let y = 0; y < h; y += 24) {
+    ctx.fillRect(0, y, w, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
 
 

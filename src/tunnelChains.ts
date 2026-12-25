@@ -1706,3 +1706,802 @@ export function getMapTunnelPortalPillars(
   }
   return cached;
 }
+
+export type TunnelExitArrow = '↖' | '↑' | '↗';
+
+export interface TunnelExitSignSpec {
+  id: string;
+  chainId: number;
+  roadIdx: number;
+  x: number;
+  /** Bottom clearance height (m) — strictly >= 5.40m so cars & camera pass underneath unobstructed */
+  bottomY: number;
+  /** Center Y of the sign box */
+  y: number;
+  z: number;
+  /** Three.js Y rotation aligning front luminous face (+Z) toward oncoming drivers */
+  yaw: number;
+  /** Driving approach unit vector pointing toward the fork / portal */
+  dirX: number;
+  dirZ: number;
+  /** Box width (m), clamped strictly inside tunnel bore */
+  width: number;
+  /** Box height (m) */
+  height: number;
+  arrow: TunnelExitArrow;
+  /** Primary bold exit title, e.g. "鳳凰門出口 EXIT" */
+  title: string;
+  /** Street subtitle, e.g. "長江濱江路" */
+  subtitle: string;
+  /** Optional secondary direction line at major T-forks (e.g. Linjiangmen entry fork) */
+  secondaryLine?: string;
+  /** Shortest graph distance (m) from this sign to the open-air exit portal */
+  distanceMeters: number;
+  /** Target portal name */
+  portalName: string;
+  /** Whether this sign sits approaching a fork or directly approaching an open-air exit portal */
+  kind: 'fork' | 'portal_approach';
+}
+
+export interface TunnelFloorArrowSpec {
+  id: string;
+  chainId: number;
+  roadIdx: number;
+  x: number;
+  y: number;
+  z: number;
+  /** Three.js Y rotation aligning local -Z (arrow forward tip) along driving direction (dirX, dirZ) */
+  yaw: number;
+  dirX: number;
+  dirZ: number;
+  arrow: TunnelExitArrow;
+  portalName: string;
+}
+
+export interface TunnelPortalDaylightSpec {
+  chainId: number;
+  roadIdx: number;
+  end: 0 | 1;
+  x: number;
+  z: number;
+  outX: number;
+  outZ: number;
+  yaw: number;
+  halfWidth: number;
+  exitName: string;
+  streetName: string;
+}
+
+export interface TunnelGuidancePlan {
+  exitSigns: TunnelExitSignSpec[];
+  floorArrows: TunnelFloorArrowSpec[];
+  portalDaylights: TunnelPortalDaylightSpec[];
+  /** Distinct named exits reachable from the Jiefangbei / Linjiangmen underground ring */
+  namedExits: string[];
+}
+
+interface PortalExitMeta {
+  exitName: string;
+  streetName: string;
+  priority: number;
+}
+
+function resolvePortalExitMeta(
+  portal: TunnelPortal,
+  allRoads: NormalizedRoad[]
+): PortalExitMeta {
+  const probeX = portal.x + portal.outX * 24;
+  const probeZ = portal.z + portal.outZ * 24;
+  let nearestStreet = '';
+  let bestDistSq = 65 * 65;
+  for (const r of allRoads) {
+    if (r.isTunnel || r.isBridge || !r.n) continue;
+    for (let i = 0; i < r.p.length - 1; i++) {
+      const cp = closestPointOnSeg2D(
+        probeX,
+        probeZ,
+        r.p[i][0],
+        r.p[i][1],
+        r.p[i + 1][0],
+        r.p[i + 1][1]
+      );
+      if (cp.distSq < bestDistSq) {
+        bestDistSq = cp.distSq;
+        nearestStreet = r.n;
+      }
+    }
+  }
+
+  const pName = portal.name || '';
+  if (pName.includes('凤凰门') || nearestStreet.includes('凤凰门')) {
+    return { exitName: '鳳凰門出口', streetName: '長江濱江路', priority: 1 };
+  }
+  if (pName.includes('洪崖洞') || nearestStreet.includes('洪崖洞')) {
+    return { exitName: '洪崖洞出口', streetName: '嘉陵江濱江路', priority: 1 };
+  }
+  if (pName.includes('太平门') || nearestStreet.includes('西大街') || nearestStreet.includes('西四街')) {
+    return { exitName: '太平門出口', streetName: '解放東路', priority: 1 };
+  }
+  if (pName.includes('临江门') || nearestStreet.includes('北区路')) {
+    return { exitName: '臨江門出口', streetName: '北區路', priority: 1 };
+  }
+  if (pName.includes('储奇门') || nearestStreet.includes('储奇门')) {
+    return { exitName: '儲奇門出口', streetName: '長江濱江路', priority: 2 };
+  }
+  if (pName.includes('千厮门')) {
+    if (portal.x > 600 || nearestStreet.includes('陕西路')) {
+      return { exitName: '朝天門出口', streetName: '陝西路 / 來福士', priority: 2 };
+    }
+    return { exitName: '千廝門出口', streetName: '滄白路 / 千廝門大橋', priority: 2 };
+  }
+  if (nearestStreet.includes('解放东路')) {
+    return { exitName: '東水門出口', streetName: '解放東路', priority: 2 };
+  }
+  if (nearestStreet.includes('沧白路')) {
+    return { exitName: '滄白路出口', streetName: '滄白路', priority: 3 };
+  }
+
+  const cleanStreet = nearestStreet
+    .replace(/入口|出口/g, '')
+    .replace(/长江滨江路/g, '長江濱江路')
+    .replace(/嘉陵江滨江路/g, '嘉陵江濱江路')
+    .replace(/北区路/g, '北區路')
+    .replace(/和平路/g, '和平路')
+    .replace(/陕西路/g, '陝西路')
+    .replace(/北滨二路/g, '北濱二路')
+    .replace(/解放东路/g, '解放東路')
+    .trim();
+
+  const cleanPortal = pName
+    .replace(/地下道|隧道/g, '')
+    .replace(/朝天门/g, '朝天門')
+    .replace(/石黄/g, '石黃')
+    .replace(/东水门/g, '東水門')
+    .trim();
+
+  return {
+    exitName: cleanPortal.length > 0 ? `${cleanPortal}出口` : '前方出口',
+    streetName: cleanStreet.length > 0 ? cleanStreet : '露天街道',
+    priority: 3,
+  };
+}
+
+function samplePolylineAtDist(
+  pts: Vec2Tuple[],
+  targetDistFromStart: number,
+  fromEnd: boolean
+): { x: number; z: number; ux: number; uz: number; totalLen: number } | null {
+  if (pts.length < 2) return null;
+  let totalLen = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    totalLen += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  }
+  if (totalLen < 1.0) return null;
+
+  const target = fromEnd
+    ? Math.max(0, Math.min(totalLen, totalLen - targetDistFromStart))
+    : Math.max(0, Math.min(totalLen, targetDistFromStart));
+
+  let acc = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const segLen = Math.hypot(bx - ax, bz - az);
+    if (segLen < 1e-4) continue;
+    if (acc + segLen >= target - 1e-4 || i === pts.length - 2) {
+      const t = Math.max(0, Math.min(1, (target - acc) / segLen));
+      const ux = (bx - ax) / segLen;
+      const uz = (bz - az) / segLen;
+      return {
+        x: ax + (bx - ax) * t,
+        z: az + (bz - az) * t,
+        ux: fromEnd ? ux : -ux,
+        uz: fromEnd ? uz : -uz,
+        totalLen,
+      };
+    }
+    acc += segLen;
+  }
+  return null;
+}
+
+/**
+ * Computes the complete underground tunnel exit guidance plan (v1.1.2) directly from the
+ * `tu === 1` tunnel network topology via reverse shortest-path Dijkstra from all open-air
+ * exit portals:
+ * - Hanging high-contrast glowing green exit signs (`bottomY = 5.40m`, zero vehicle/camera
+ *   occlusion) placed ~35m and ~12m before every exit fork and along exit ramps.
+ * - Matching luminous green/yellow road-surface exit arrows (`出口 ↗ / ↖ / ↑`).
+ * - Bright open-air daylight transition markers at every exposed tunnel exit portal.
+ */
+export function buildTunnelGuidancePlan(
+  map: Pick<CityMapData, 'roads'>,
+  existingNetwork?: TunnelNetwork
+): TunnelGuidancePlan {
+  const net = existingNetwork ?? getMapTunnelNetwork(map);
+  const exitSigns: TunnelExitSignSpec[] = [];
+  const floorArrows: TunnelFloorArrowSpec[] = [];
+  const portalDaylights: TunnelPortalDaylightSpec[] = [];
+
+  if (net.roads.length === 0) {
+    return { exitSigns, floorArrows, portalDaylights, namedExits: [] };
+  }
+
+  const allRoads = map.roads;
+  const portalMetaMap = new Map<TunnelPortal, PortalExitMeta>();
+  for (const p of net.portals) {
+    const meta = resolvePortalExitMeta(p, allRoads);
+    portalMetaMap.set(p, meta);
+    portalDaylights.push({
+      chainId: p.chainId,
+      roadIdx: p.roadIdx,
+      end: p.end,
+      x: p.x,
+      z: p.z,
+      outX: p.outX,
+      outZ: p.outZ,
+      yaw: p.yaw,
+      halfWidth: p.halfWidth,
+      exitName: meta.exitName,
+      streetName: meta.streetName,
+    });
+  }
+
+  const signDedup: Array<{ roadIdx: number; x: number; z: number; dirX: number; dirZ: number }> = [];
+  const arrowDedup: Array<{ roadIdx: number; x: number; z: number; dirX: number; dirZ: number }> = [];
+  let signSeq = 0;
+  let arrowSeq = 0;
+
+  const isTooCloseToSameDir = (
+    list: Array<{ roadIdx: number; x: number; z: number; dirX: number; dirZ: number }>,
+    roadIdx: number,
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    sameRoadDist = 14.0
+  ): boolean => {
+    for (const o of list) {
+      const minDist = o.roadIdx === roadIdx ? sameRoadDist : 4.0;
+      const dx = o.x - x;
+      const dz = o.z - z;
+      if (dx * dx + dz * dz < minDist * minDist && o.dirX * dirX + o.dirZ * dirZ > 0.55) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const getLocalHalfWidth = (roadIdx: number, x: number, z: number): number => {
+    const r = allRoads[roadIdx];
+    const vhw = net.roadVertexHalfWidths.get(roadIdx);
+    const fallback = getTunnelInnerHalfWidth(r);
+    if (!vhw) return fallback;
+    let bestD = Infinity;
+    let bestHw = fallback;
+    for (let i = 0; i < r.p.length - 1; i++) {
+      const cp = closestPointOnSeg2D(x, z, r.p[i][0], r.p[i][1], r.p[i + 1][0], r.p[i + 1][1]);
+      if (cp.distSq < bestD) {
+        bestD = cp.distSq;
+        bestHw = vhw[i] + (vhw[i + 1] - vhw[i]) * cp.t;
+      }
+    }
+    return bestHw;
+  };
+
+  const emitGuidancePair = (params: {
+    chainId: number;
+    roadIdx: number;
+    x: number;
+    z: number;
+    dirX: number;
+    dirZ: number;
+    arrow: TunnelExitArrow;
+    title: string;
+    subtitle: string;
+    secondaryLine?: string;
+    distanceMeters: number;
+    portalName: string;
+    kind: 'fork' | 'portal_approach';
+  }) => {
+    const {
+      chainId,
+      roadIdx,
+      x,
+      z,
+      dirX,
+      dirZ,
+      arrow,
+      title,
+      subtitle,
+      secondaryLine,
+      distanceMeters,
+      portalName,
+      kind,
+    } = params;
+
+    if (!isTooCloseToSameDir(signDedup, roadIdx, x, z, dirX, dirZ, 13.5)) {
+      const hw = getLocalHalfWidth(roadIdx, x, z);
+      const signW = Math.min(5.6, Math.max(4.4, hw * 0.92));
+      const signH = secondaryLine ? 1.48 : 1.18;
+      const bottomY = 5.4; // Strictly >= 5.4m clear height above ground road (y=0.24)
+      // Front face (+Z) points opposite driving direction (-dirX, -dirZ) toward oncoming drivers
+      const signYaw = Math.atan2(-dirX, -dirZ);
+      exitSigns.push({
+        id: `tun-exit-sign-${signSeq++}`,
+        chainId,
+        roadIdx,
+        x,
+        bottomY,
+        y: bottomY + signH * 0.5,
+        z,
+        yaw: signYaw,
+        dirX,
+        dirZ,
+        width: signW,
+        height: signH,
+        arrow,
+        title,
+        subtitle,
+        secondaryLine,
+        distanceMeters: Math.max(10, Math.round(distanceMeters / 10) * 10),
+        portalName,
+        kind,
+      });
+      signDedup.push({ roadIdx, x, z, dirX, dirZ });
+    }
+
+    if (!isTooCloseToSameDir(arrowDedup, roadIdx, x, z, dirX, dirZ, 13.5)) {
+      const roadY = allRoads[roadIdx]?.yOffset ?? 0.24;
+      // Local -Z arrow tip aligns along driving direction (dirX, dirZ)
+      const arrowYaw = Math.atan2(-dirX, -dirZ);
+      floorArrows.push({
+        id: `tun-exit-arrow-${arrowSeq++}`,
+        chainId,
+        roadIdx,
+        x,
+        y: roadY + 0.046,
+        z,
+        yaw: arrowYaw,
+        dirX,
+        dirZ,
+        arrow,
+        portalName,
+      });
+      arrowDedup.push({ roadIdx, x, z, dirX, dirZ });
+    }
+  };
+
+  // --- Per-chain tunnel graph + reverse Dijkstra from all open-air exit portals ---
+  interface GraphEdge {
+    to: number;
+    weight: number;
+    roadIdx: number;
+    /** Unit vector leaving the source node along this edge */
+    dirX: number;
+    dirZ: number;
+  }
+  interface GraphNode {
+    id: number;
+    x: number;
+    z: number;
+    edges: GraphEdge[];
+    portal?: { portal: TunnelPortal; meta: PortalExitMeta };
+  }
+
+  for (const chain of net.chains) {
+    if (chain.portals.length === 0) continue;
+
+    // 1. Build split polylines per road so interior T-junction endpoints attach at exact split points
+    const splitTsByRoad = new Map<number, number[]>();
+    for (const rIdx of chain.roadIndices) splitTsByRoad.set(rIdx, []);
+
+    const roadArcLens = new Map<number, Float64Array>();
+    for (const rIdx of chain.roadIndices) {
+      const r = allRoads[rIdx];
+      const arc = new Float64Array(r.p.length);
+      for (let i = 1; i < r.p.length; i++) {
+        arc[i] = arc[i - 1] + Math.hypot(r.p[i][0] - r.p[i - 1][0], r.p[i][1] - r.p[i - 1][1]);
+      }
+      roadArcLens.set(rIdx, arc);
+    }
+
+    // Detect interior T-junction projections onto each road
+    for (const rIdxA of chain.roadIndices) {
+      const rA = allRoads[rIdxA];
+      for (const endA of [0, 1] as const) {
+        const ptA = endA === 0 ? rA.p[0] : rA.p[rA.p.length - 1];
+        for (const rIdxB of chain.roadIndices) {
+          if (rIdxB === rIdxA) continue;
+          const rB = allRoads[rIdxB];
+          const dStart = Math.hypot(ptA[0] - rB.p[0][0], ptA[1] - rB.p[0][1]);
+          const dEnd = Math.hypot(
+            ptA[0] - rB.p[rB.p.length - 1][0],
+            ptA[1] - rB.p[rB.p.length - 1][1]
+          );
+          if (dStart <= 4.5 || dEnd <= 4.5) continue;
+          const thresh = Math.max(4.0, getTunnelInnerHalfWidth(rB) * 0.85);
+          const arcB = roadArcLens.get(rIdxB)!;
+          let bestD = thresh;
+          let bestS = -1;
+          for (let i = 0; i < rB.p.length - 1; i++) {
+            const cp = closestPointOnSeg2D(
+              ptA[0],
+              ptA[1],
+              rB.p[i][0],
+              rB.p[i][1],
+              rB.p[i + 1][0],
+              rB.p[i + 1][1]
+            );
+            const d = Math.sqrt(cp.distSq);
+            if (d <= bestD) {
+              bestD = d;
+              bestS = arcB[i] + cp.t * (arcB[i + 1] - arcB[i]);
+            }
+          }
+          if (bestS > 3.0 && bestS < arcB[arcB.length - 1] - 3.0) {
+            splitTsByRoad.get(rIdxB)!.push(bestS);
+          }
+        }
+      }
+    }
+
+    // 2. Construct merged spatial graph nodes & polyline sub-segments
+    const nodes: GraphNode[] = [];
+    const findOrCreateNode = (x: number, z: number, snapDist = 3.0): number => {
+      let bestId = -1;
+      let bestSq = snapDist * snapDist;
+      for (const nd of nodes) {
+        const dx = nd.x - x;
+        const dz = nd.z - z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestSq) {
+          bestSq = dSq;
+          bestId = nd.id;
+        }
+      }
+      if (bestId >= 0) return bestId;
+      const id = nodes.length;
+      nodes.push({ id, x, z, edges: [] });
+      return id;
+    };
+
+    interface SubRoadPoly {
+      roadIdx: number;
+      startNode: number;
+      endNode: number;
+      pts: Vec2Tuple[];
+      length: number;
+    }
+    const subPolys: SubRoadPoly[] = [];
+
+    for (const rIdx of chain.roadIndices) {
+      const r = allRoads[rIdx];
+      const arc = roadArcLens.get(rIdx)!;
+      const totalLen = arc[arc.length - 1];
+      if (totalLen < 0.5) continue;
+
+      const rawSplits = splitTsByRoad.get(rIdx)!.sort((a, b) => a - b);
+      const splits: number[] = [0];
+      for (const s of rawSplits) {
+        if (s - splits[splits.length - 1] > 4.0 && totalLen - s > 4.0) {
+          splits.push(s);
+        }
+      }
+      splits.push(totalLen);
+
+      const sampleAtArc = (sVal: number): Vec2Tuple => {
+        if (sVal <= 0) return [r.p[0][0], r.p[0][1]];
+        if (sVal >= totalLen) return [r.p[r.p.length - 1][0], r.p[r.p.length - 1][1]];
+        for (let i = 0; i < r.p.length - 1; i++) {
+          if (arc[i + 1] >= sVal - 1e-4) {
+            const span = Math.max(1e-5, arc[i + 1] - arc[i]);
+            const t = Math.max(0, Math.min(1, (sVal - arc[i]) / span));
+            return [
+              r.p[i][0] + (r.p[i + 1][0] - r.p[i][0]) * t,
+              r.p[i][1] + (r.p[i + 1][1] - r.p[i][1]) * t,
+            ];
+          }
+        }
+        return [r.p[r.p.length - 1][0], r.p[r.p.length - 1][1]];
+      };
+
+      for (let si = 0; si < splits.length - 1; si++) {
+        const s0 = splits[si];
+        const s1 = splits[si + 1];
+        const pts: Vec2Tuple[] = [sampleAtArc(s0)];
+        for (let vi = 1; vi < r.p.length - 1; vi++) {
+          if (arc[vi] > s0 + 0.3 && arc[vi] < s1 - 0.3) {
+            pts.push([r.p[vi][0], r.p[vi][1]]);
+          }
+        }
+        pts.push(sampleAtArc(s1));
+
+        const startNode = findOrCreateNode(pts[0][0], pts[0][1]);
+        const endNode = findOrCreateNode(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+        if (startNode === endNode) continue;
+
+        const segLen = s1 - s0;
+        const d0x = pts[1][0] - pts[0][0];
+        const d0z = pts[1][1] - pts[0][1];
+        const l0 = Math.hypot(d0x, d0z) || 1;
+        const d1x = pts[pts.length - 2][0] - pts[pts.length - 1][0];
+        const d1z = pts[pts.length - 2][1] - pts[pts.length - 1][1];
+        const l1 = Math.hypot(d1x, d1z) || 1;
+
+        nodes[startNode].edges.push({
+          to: endNode,
+          weight: segLen,
+          roadIdx: rIdx,
+          dirX: d0x / l0,
+          dirZ: d0z / l0,
+        });
+        nodes[endNode].edges.push({
+          to: startNode,
+          weight: segLen,
+          roadIdx: rIdx,
+          dirX: d1x / l1,
+          dirZ: d1z / l1,
+        });
+
+        subPolys.push({ roadIdx: rIdx, startNode, endNode, pts, length: segLen });
+      }
+    }
+
+    // Link gap connectors if any
+    for (const conn of chain.connectors) {
+      const nA = findOrCreateNode(conn.ax, conn.az);
+      const nB = findOrCreateNode(conn.bx, conn.bz);
+      if (nA !== nB) {
+        const dx = conn.bx - conn.ax;
+        const dz = conn.bz - conn.az;
+        const len = Math.hypot(dx, dz) || 1;
+        nodes[nA].edges.push({ to: nB, weight: len, roadIdx: conn.roadIdxA, dirX: dx / len, dirZ: dz / len });
+        nodes[nB].edges.push({ to: nA, weight: len, roadIdx: conn.roadIdxB, dirX: -dx / len, dirZ: -dz / len });
+      }
+    }
+
+    // Attach open-air portals to their exact graph nodes (3.0m snap preserves parallel twin-bore portals like R230/R431!)
+    const portalNodeIds: number[] = [];
+    for (const portal of chain.portals) {
+      const nid = findOrCreateNode(portal.x, portal.z, 3.0);
+      const meta = portalMetaMap.get(portal)!;
+      if (!nodes[nid].portal || meta.priority < nodes[nid].portal!.meta.priority) {
+        nodes[nid].portal = { portal, meta };
+      }
+      if (!portalNodeIds.includes(nid)) portalNodeIds.push(nid);
+    }
+
+    // Helper: shortest path from `startNode` to ANY open-air portal without immediately returning to `forbidFirstNode`
+    const shortestExitFromBranch = (
+      startNode: number,
+      forbidFirstNode: number,
+      initialWeight: number
+    ): { dist: number; portal: TunnelPortal; meta: PortalExitMeta } | null => {
+      const dist = new Float64Array(nodes.length).fill(Infinity);
+      const visited = new Uint8Array(nodes.length);
+      dist[startNode] = initialWeight;
+
+      for (let iter = 0; iter < nodes.length; iter++) {
+        let u = -1;
+        let best = Infinity;
+        for (let i = 0; i < nodes.length; i++) {
+          if (!visited[i] && dist[i] < best) {
+            best = dist[i];
+            u = i;
+          }
+        }
+        if (u < 0 || !Number.isFinite(best)) break;
+        visited[u] = 1;
+        if (nodes[u].portal) {
+          return {
+            dist: best,
+            portal: nodes[u].portal!.portal,
+            meta: nodes[u].portal!.meta,
+          };
+        }
+        for (const e of nodes[u].edges) {
+          if (u === startNode && e.to === forbidFirstNode) continue;
+          const nd = best + e.weight;
+          if (nd < dist[e.to]) {
+            dist[e.to] = nd;
+          }
+        }
+      }
+      return null;
+    };
+
+    // 3. Place hanging glowing green exit signs & ground arrows BEFORE every underground fork (degree >= 3)
+    for (const jNode of nodes) {
+      if (jNode.edges.length < 3) continue;
+
+      // For each sub-polyline incident to this fork, generate guidance for drivers approaching jNode
+      for (const sp of subPolys) {
+        const arrivesAtEnd = sp.endNode === jNode.id;
+        const arrivesAtStart = sp.startNode === jNode.id;
+        if (!arrivesAtEnd && !arrivesAtStart) continue;
+        if (sp.length < 16.0) continue;
+
+        // Direction pointing INTO jNode along this approaching sub-polyline
+        const pLast = arrivesAtEnd ? sp.pts[sp.pts.length - 1] : sp.pts[0];
+        const pPrev = arrivesAtEnd ? sp.pts[sp.pts.length - 2] : sp.pts[1];
+        const appRawX = pLast[0] - pPrev[0];
+        const appRawZ = pLast[1] - pPrev[1];
+        const appLen = Math.hypot(appRawX, appRawZ) || 1;
+        const appX = appRawX / appLen;
+        const appZ = appRawZ / appLen;
+
+        // Evaluate EVERY forward/side outgoing branch leaving jNode (excluding going straight back down incoming arm)
+        const otherNodeId = arrivesAtEnd ? sp.startNode : sp.endNode;
+        interface BranchOption {
+          edge: GraphEdge;
+          arrow: TunnelExitArrow;
+          sideDot: number;
+          exitDist: number;
+          portal: TunnelPortal;
+          meta: PortalExitMeta;
+          isDirectExitBranch: boolean;
+        }
+        const options: BranchOption[] = [];
+        const rightX = -appZ;
+        const rightZ = appX;
+
+        for (const outEdge of jNode.edges) {
+          if (outEdge.to === otherNodeId && outEdge.roadIdx === sp.roadIdx) continue;
+          const fwdDot = outEdge.dirX * appX + outEdge.dirZ * appZ;
+          if (fwdDot < -0.58) continue; // Ignore near-180 U-turn back the way we came
+
+          const res = shortestExitFromBranch(outEdge.to, jNode.id, outEdge.weight);
+          if (!res) continue;
+
+          const sideDot = outEdge.dirX * rightX + outEdge.dirZ * rightZ;
+          const arrow: TunnelExitArrow =
+            sideDot > 0.22 ? '↗' : sideDot < -0.22 ? '↖' : '↑';
+          const outRoadName = allRoads[outEdge.roadIdx]?.n || '';
+          const isDirectExitBranch =
+            outRoadName.includes('凤凰门') ||
+            outRoadName.includes('洪崖洞') ||
+            outRoadName.includes('太平门') ||
+            outRoadName.includes('临江门') ||
+            outRoadName.includes('储奇门') ||
+            outRoadName.includes('千厮门') ||
+            outRoadName.includes('东水门') ||
+            res.dist < 520;
+
+          options.push({
+            edge: outEdge,
+            arrow,
+            sideDot,
+            exitDist: res.dist,
+            portal: res.portal,
+            meta: res.meta,
+            isDirectExitBranch,
+          });
+        }
+
+        if (options.length === 0) continue;
+
+        // Sort: prefer shortest distance to open-air exit, with slight preference for direct named exits
+        options.sort((a, b) => {
+          const scoreA = a.exitDist + (a.meta.priority - 1) * 45 - (a.isDirectExitBranch ? 60 : 0);
+          const scoreB = b.exitDist + (b.meta.priority - 1) * 45 - (b.isDirectExitBranch ? 60 : 0);
+          return scoreA - scoreB;
+        });
+
+        const best = options[0];
+        // Optional second distinct named exit at major T-junctions (e.g. Linjiangmen entry T-fork!)
+        const alt = options.find(
+          (o) => o.meta.exitName !== best.meta.exitName && o.arrow !== best.arrow
+        );
+        const secondaryLine =
+          alt && allRoads[sp.roadIdx]?.n?.includes('临江门')
+            ? `${alt.arrow} ${alt.meta.exitName} · ${alt.meta.streetName}`
+            : undefined;
+
+        // Place overhead green exit lightbox + floor exit arrow at 35m and 12m before the fork!
+        const offsets = sp.length >= 44 ? [35.0, 12.0] : sp.length >= 26 ? [24.0, 11.0] : [12.0];
+        for (const distBefore of offsets) {
+          if (distBefore >= sp.length - 4.0) continue;
+          // Walk backward from jNode along sp.pts
+          const sample = samplePolylineAtDist(sp.pts, distBefore, arrivesAtEnd);
+          if (!sample) continue;
+          // samplePolylineAtDist returns tangent pointing TOWARD jNode when fromEnd=arrivesAtEnd?
+          // Verify: if arrivesAtEnd=true, fromEnd=true -> returns +ux (toward end = jNode).
+          // If arrivesAtEnd=false, fromEnd=false -> returns -ux (toward start = jNode).
+          emitGuidancePair({
+            chainId: chain.id,
+            roadIdx: sp.roadIdx,
+            x: sample.x,
+            z: sample.z,
+            dirX: sample.ux,
+            dirZ: sample.uz,
+            arrow: best.arrow,
+            title: `${best.meta.exitName} EXIT`,
+            subtitle: best.meta.streetName,
+            secondaryLine,
+            distanceMeters: best.exitDist + distBefore,
+            portalName: best.meta.exitName,
+            kind: 'fork',
+          });
+        }
+      }
+    }
+
+    // 4. Place direct portal-approach signs (`↑ <ExitName> EXIT 80m / 35m / 12m`) along every exit bore
+    for (const portal of chain.portals) {
+      const meta = portalMetaMap.get(portal)!;
+      const pNodeId = findOrCreateNode(portal.x, portal.z, 3.0);
+      // Find sub-polyline touching this portal node
+      for (const sp of subPolys) {
+        const exitsAtEnd = sp.endNode === pNodeId;
+        const exitsAtStart = sp.startNode === pNodeId;
+        if (!exitsAtEnd && !exitsAtStart) continue;
+        if (sp.length < 22.0) continue;
+
+        const offsets: number[] = [];
+        if (sp.length >= 105.0) offsets.push(80.0);
+        if (sp.length >= 46.0) offsets.push(35.0);
+        offsets.push(12.0);
+
+        for (const distBefore of offsets) {
+          if (distBefore >= sp.length - 6.0) continue;
+          const sample = samplePolylineAtDist(sp.pts, distBefore, exitsAtEnd);
+          if (!sample) continue;
+          const title =
+            distBefore >= 70
+              ? `前方出口 EXIT ${Math.round(distBefore)}m`
+              : `${meta.exitName} EXIT`;
+          const subtitle =
+            distBefore >= 70
+              ? `${meta.exitName} · ${meta.streetName}`
+              : `${meta.streetName} · ${Math.round(distBefore)}m`;
+          emitGuidancePair({
+            chainId: chain.id,
+            roadIdx: sp.roadIdx,
+            x: sample.x,
+            z: sample.z,
+            dirX: sample.ux,
+            dirZ: sample.uz,
+            arrow: '↑',
+            title,
+            subtitle,
+            distanceMeters: distBefore,
+            portalName: meta.exitName,
+            kind: 'portal_approach',
+          });
+        }
+      }
+    }
+  }
+
+  // Collect distinct named exits across the main Jiefangbei / Linjiangmen underground ring chain
+  const mainRingChain = net.chains.find((c) => c.roads.length >= 15);
+  const namedExitSet = new Set<string>();
+  if (mainRingChain) {
+    for (const p of mainRingChain.portals) {
+      const meta = portalMetaMap.get(p);
+      if (meta) namedExitSet.add(`${meta.exitName}（${meta.streetName}）`);
+    }
+  }
+
+  return {
+    exitSigns,
+    floorArrows,
+    portalDaylights,
+    namedExits: Array.from(namedExitSet),
+  };
+}
+
+const tunnelGuidanceCache = new WeakMap<Pick<CityMapData, 'roads'>, TunnelGuidancePlan>();
+
+export function getMapTunnelGuidancePlan(
+  map: Pick<CityMapData, 'roads'>
+): TunnelGuidancePlan {
+  let cached = tunnelGuidanceCache.get(map);
+  if (!cached) {
+    cached = buildTunnelGuidancePlan(map, getMapTunnelNetwork(map));
+    tunnelGuidanceCache.set(map, cached);
+  }
+  return cached;
+}
+

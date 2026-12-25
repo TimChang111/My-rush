@@ -44,6 +44,8 @@ export const CAR_RADIUS = 1.65;
 export const SCOOTER_RADIUS = 0.9;
 export const CAR_HALF_WIDTH = 1.0;
 export const SCOOTER_HALF_WIDTH = 0.55;
+/** Extra push-out separation clearance (m) on all wall / guardrail collisions to prevent 0 km/h reverse lock */
+export const WALL_COLLISION_SAFETY_GAP = 0.12;
 
 export function getVehicleCollisionRadius(type: VehicleType): number {
   return type === 'scooter' ? SCOOTER_RADIUS : CAR_RADIUS;
@@ -478,7 +480,8 @@ export function queryRoadElevation(
 function resolveBuildingCollisions(
   state: CarState,
   grid: BuildingSpatialGrid,
-  radius: number
+  radius: number,
+  isReversing = false
 ): boolean {
   let hit = false;
   const radiusSq = radius * radius;
@@ -553,22 +556,28 @@ function resolveBuildingCollisions(
           if (inside) {
             nx = -nx;
             nz = -nz;
-            const push = dist + radius + 0.05;
+            const push = dist + radius + WALL_COLLISION_SAFETY_GAP;
             state.x += nx * push;
             state.z += nz * push;
           } else {
-            const push = radius - dist + 0.02;
+            const push = radius - dist + WALL_COLLISION_SAFETY_GAP;
             state.x += nx * push;
             state.z += nz * push;
           }
 
-          // Slide smoothly along wall tangent with moderate damping
+          // Strictly eliminate ONLY the inward normal component (dot(vel, wallNormal) < 0);
+          // NEVER cancel or damp velocity moving away from the wall (dot(vel, wallNormal) >= 0)!
           const vn = state.vx * nx + state.vz * nz;
           if (vn < 0) {
-            state.vx -= nx * vn * 1.18;
-            state.vz -= nz * vn * 1.18;
-            state.vx *= 0.86;
-            state.vz *= 0.86;
+            if (isReversing) {
+              state.vx -= nx * vn;
+              state.vz -= nz * vn;
+            } else {
+              state.vx -= nx * vn * 1.18;
+              state.vz -= nz * vn * 1.18;
+              state.vx *= 0.86;
+              state.vz *= 0.86;
+            }
           }
         }
       }
@@ -686,10 +695,10 @@ export function enforceWaterBankCollision(
     nz = -nz;
   }
 
-  state.x = bestEx + nx * (bankMargin + 0.05);
-  state.z = bestEz + nz * (bankMargin + 0.05);
+  state.x = bestEx + nx * (bankMargin + WALL_COLLISION_SAFETY_GAP);
+  state.z = bestEz + nz * (bankMargin + WALL_COLLISION_SAFETY_GAP);
 
-  // Tangent slide + damped bounce away from river embankment
+  // Tangent slide + damped bounce ONLY when heading into water (vn < 0); never cancel away-from-bank motion
   const vn = state.vx * nx + state.vz * nz;
   if (vn < 0) {
     const tx = -nz;
@@ -719,7 +728,8 @@ export function enforceElevatedGuardrails(
   map: CityMapData,
   _radius: number,
   prevX?: number,
-  prevZ?: number
+  prevZ?: number,
+  isReversing = false
 ): { hit: boolean; intensity: number } {
   // Only enforce when meaningfully above ground (not at grounded ramp tips)
   if (state.y <= 0.65) {
@@ -815,40 +825,52 @@ export function enforceElevatedGuardrails(
             }
           }
 
-          state.x = baseX + nx * (hitRadius + 0.006);
-          state.z = baseZ + nz * (hitRadius + 0.006);
-          passMoved = true;
-
-          // Velocity tangent slide: nx,nz points AWAY from rail back into lane, so vn < 0 is into rail
+          // Velocity tangent slide: nx,nz points AWAY from rail back into lane (wallNormal),
+          // so strictly eliminate ONLY dot(vel, wallNormal) < 0; NEVER cancel dot(vel, wallNormal) >= 0!
           const vn = state.vx * nx + state.vz * nz;
           const outSpeed = -vn;
-          if (outSpeed > 0.05) {
-            const tx = -nz;
-            const tz = nx;
-            const tangentVel = state.vx * tx + state.vz * tz;
-            const origSpeed = Math.hypot(state.vx, state.vz);
-            const tangentSign = tangentVel >= 0 ? 1 : -1;
-            const isHardImpact = outSpeed > 2.5;
-            const retainedFactor = isHardImpact ? 0.85 : 0.985;
-            const slideSpeed = Math.max(
-              Math.abs(tangentVel) * retainedFactor,
-              origSpeed * (isHardImpact ? 0.82 : 0.96)
-            );
-            state.vx = tx * tangentSign * slideSpeed;
-            state.vz = tz * tangentSign * slideSpeed;
+          const origSpeedPre = Math.hypot(state.vx, state.vz);
+          const pushGap =
+            origSpeedPre < 6.0 || isReversing || outSpeed > origSpeedPre * 0.45
+              ? WALL_COLLISION_SAFETY_GAP
+              : 0.006;
 
-            const tFx = tx * tangentSign;
-            const tFz = tz * tangentSign;
-            const tangentYaw = Math.atan2(-tFx, -tFz);
-            let dyaw = tangentYaw - state.yaw;
-            while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-            while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-            if (Math.abs(dyaw) < Math.PI * 0.45) {
-              state.yaw += dyaw * 0.14;
+          state.x = baseX + nx * (hitRadius + pushGap);
+          state.z = baseZ + nz * (hitRadius + pushGap);
+          passMoved = true;
+
+          if (vn < 0) {
+            if (isReversing || outSpeed <= 0.05) {
+              state.vx -= nx * vn;
+              state.vz -= nz * vn;
+            } else {
+              const tx = -nz;
+              const tz = nx;
+              const tangentVel = state.vx * tx + state.vz * tz;
+              const origSpeed = Math.hypot(state.vx, state.vz);
+              const tangentSign = tangentVel >= 0 ? 1 : -1;
+              const isHardImpact = outSpeed > 2.5;
+              const retainedFactor = isHardImpact ? 0.85 : 0.985;
+              const slideSpeed = Math.max(
+                Math.abs(tangentVel) * retainedFactor,
+                origSpeed * (isHardImpact ? 0.82 : 0.96)
+              );
+              state.vx = tx * tangentSign * slideSpeed;
+              state.vz = tz * tangentSign * slideSpeed;
+
+              const tFx = tx * tangentSign;
+              const tFz = tz * tangentSign;
+              const tangentYaw = Math.atan2(-tFx, -tFz);
+              let dyaw = tangentYaw - state.yaw;
+              while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+              while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+              if (Math.abs(dyaw) < Math.PI * 0.45) {
+                state.yaw += dyaw * 0.14;
+              }
+
+              anyHit = true;
+              maxIntensity = Math.max(maxIntensity, Math.min(1, outSpeed / 12 + 0.18));
             }
-
-            anyHit = true;
-            maxIntensity = Math.max(maxIntensity, Math.min(1, outSpeed / 12 + 0.18));
           }
         }
       }
@@ -955,42 +977,50 @@ export function enforceElevatedGuardrails(
     return { hit: anyHit, intensity: maxIntensity };
   }
 
-  // Smoothly clamp back to the exact capsule boundary (overflow = 0)
-  state.x = bestCx + bestNx * bestBoundaryDist;
-  state.z = bestCz + bestNz * bestBoundaryDist;
-
-  // Tangent vector perpendicular to the outward capsule normal (works seamlessly on curves & end-caps)
+  // Inward wall normal is (-bestNx, -bestNz), so outSpeed > 0 <=> dot(vel, wallNormal) < 0
   const tx = -bestNz;
   const tz = bestNx;
   const outSpeed = state.vx * bestNx + state.vz * bestNz;
+  const origSpeedPre = Math.hypot(state.vx, state.vz);
+  const extraGap = origSpeedPre < 6.0 || isReversing ? WALL_COLLISION_SAFETY_GAP : 0.0;
 
-  if (outSpeed > 0.05) {
-    const tangentVel = state.vx * tx + state.vz * tz;
-    const origSpeed = Math.hypot(state.vx, state.vz);
-    const tangentSign = tangentVel >= 0 ? 1 : -1;
-    // Retain ~85% speed (-15% scrape loss) while sliding cleanly along boundary tangent
-    const isHardImpact = outSpeed > 2.5;
-    const retainedFactor = isHardImpact ? 0.85 : 0.985;
-    const slideSpeed = Math.max(
-      Math.abs(tangentVel) * retainedFactor,
-      origSpeed * (isHardImpact ? 0.82 : 0.96)
-    );
-    state.vx = tx * tangentSign * slideSpeed;
-    state.vz = tz * tangentSign * slideSpeed;
+  // Clamp strictly inside the capsule boundary (adding 0.12m safety gap when slow/reversing to prevent wall sticking)
+  const safeDist = Math.max(0.5, bestBoundaryDist - extraGap);
+  state.x = bestCx + bestNx * safeDist;
+  state.z = bestCz + bestNz * safeDist;
 
-    // Gently nudge nose yaw toward the slide tangent so player never digs into rail
-    const tFx = tx * tangentSign;
-    const tFz = tz * tangentSign;
-    const tangentYaw = Math.atan2(-tFx, -tFz);
-    let dyaw = tangentYaw - state.yaw;
-    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    if (Math.abs(dyaw) < Math.PI * 0.45) {
-      state.yaw += dyaw * 0.14;
+  if (outSpeed > 0) {
+    if (isReversing || outSpeed <= 0.05) {
+      state.vx -= bestNx * outSpeed;
+      state.vz -= bestNz * outSpeed;
+    } else {
+      const tangentVel = state.vx * tx + state.vz * tz;
+      const origSpeed = Math.hypot(state.vx, state.vz);
+      const tangentSign = tangentVel >= 0 ? 1 : -1;
+      // Retain ~85% speed (-15% scrape loss) while sliding cleanly along boundary tangent
+      const isHardImpact = outSpeed > 2.5;
+      const retainedFactor = isHardImpact ? 0.85 : 0.985;
+      const slideSpeed = Math.max(
+        Math.abs(tangentVel) * retainedFactor,
+        origSpeed * (isHardImpact ? 0.82 : 0.96)
+      );
+      state.vx = tx * tangentSign * slideSpeed;
+      state.vz = tz * tangentSign * slideSpeed;
+
+      // Gently nudge nose yaw toward the slide tangent so player never digs into rail
+      const tFx = tx * tangentSign;
+      const tFz = tz * tangentSign;
+      const tangentYaw = Math.atan2(-tFx, -tFz);
+      let dyaw = tangentYaw - state.yaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      if (Math.abs(dyaw) < Math.PI * 0.45) {
+        state.yaw += dyaw * 0.14;
+      }
+
+      const intensity = Math.min(1, outSpeed / 12 + 0.18);
+      return { hit: true, intensity: Math.max(maxIntensity, intensity) };
     }
-
-    const intensity = Math.min(1, outSpeed / 12 + 0.18);
-    return { hit: true, intensity: Math.max(maxIntensity, intensity) };
   }
 
   return { hit: anyHit, intensity: maxIntensity };
@@ -1010,7 +1040,8 @@ export function enforceTunnelWallCollisions(
   state: CarState,
   map: CityMapData,
   prevX?: number,
-  prevZ?: number
+  prevZ?: number,
+  isReversing = false
 ): { hit: boolean; intensity: number } {
   // Never affect elevated bridges/viaducts passing overhead above tunnels
   if (state.y > 1.5) {
@@ -1131,44 +1162,58 @@ export function enforceTunnelWallCollisions(
             }
           }
 
-          state.x = cp.x + nx * (wallHitRadius + 0.006);
-          state.z = cp.z + nz * (wallHitRadius + 0.006);
+          // Strictly eliminate ONLY the velocity component heading INTO the wall (dot(vel, wallNormal) < 0);
+          // NEVER cancel or damp velocity moving AWAY from the wall (dot(vel, wallNormal) >= 0)!
+          const vn = state.vx * nx + state.vz * nz;
+          const intoWallSpeed = -vn;
+          const origSpeedPre = Math.hypot(state.vx, state.vz);
+          // Push out with full 0.12m safety gap on steep >45° impacts or slow/reverse recovery
+          // so the car can NEVER stay wedged at 0 km/h; keep gentle 0.008m rail glide on sweeping high-speed bends.
+          const pushGap =
+            origSpeedPre < 6.0 || isReversing || intoWallSpeed > origSpeedPre * 0.7
+              ? WALL_COLLISION_SAFETY_GAP
+              : 0.008;
+
+          state.x = cp.x + nx * (wallHitRadius + pushGap);
+          state.z = cp.z + nz * (wallHitRadius + pushGap);
           passMoved = true;
           phase1Hits.push({ nx, nz, seg });
 
-          // Project velocity onto wall tangent and deduct 12% speed (retain 88%)
-          const vn = state.vx * nx + state.vz * nz;
-          const intoWallSpeed = -vn;
-          if (intoWallSpeed > 0.05) {
-            const tx = -nz;
-            const tz = nx;
-            const tangentVel = state.vx * tx + state.vz * tz;
-            const origSpeed = Math.hypot(state.vx, state.vz);
-            const tangentSign = tangentVel >= 0 ? 1 : -1;
-            const isHardImpact = intoWallSpeed > 1.8;
-            const retainedFactor = isHardImpact ? 0.88 : 0.985;
-            const slideSpeed = Math.max(
-              Math.abs(tangentVel) * retainedFactor,
-              origSpeed * (isHardImpact ? 0.85 : 0.96)
-            );
-            state.vx = tx * tangentSign * slideSpeed;
-            state.vz = tz * tangentSign * slideSpeed;
+          if (vn < 0) {
+            if (isReversing || intoWallSpeed <= 0.05) {
+              state.vx -= nx * vn;
+              state.vz -= nz * vn;
+            } else {
+              const tx = -nz;
+              const tz = nx;
+              const tangentVel = state.vx * tx + state.vz * tz;
+              const origSpeed = Math.hypot(state.vx, state.vz);
+              const tangentSign = tangentVel >= 0 ? 1 : -1;
+              const isHardImpact = intoWallSpeed > 1.8;
+              const retainedFactor = isHardImpact ? 0.88 : 0.985;
+              const slideSpeed = Math.max(
+                Math.abs(tangentVel) * retainedFactor,
+                origSpeed * (isHardImpact ? 0.85 : 0.96)
+              );
+              state.vx = tx * tangentSign * slideSpeed;
+              state.vz = tz * tangentSign * slideSpeed;
 
-            const tFx = tx * tangentSign;
-            const tFz = tz * tangentSign;
-            const tangentYaw = Math.atan2(-tFx, -tFz);
-            let dyaw = tangentYaw - state.yaw;
-            while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-            while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-            if (Math.abs(dyaw) < Math.PI * 0.45) {
-              state.yaw += dyaw * 0.16;
+              const tFx = tx * tangentSign;
+              const tFz = tz * tangentSign;
+              const tangentYaw = Math.atan2(-tFx, -tFz);
+              let dyaw = tangentYaw - state.yaw;
+              while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+              while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+              if (Math.abs(dyaw) < Math.PI * 0.45) {
+                state.yaw += dyaw * 0.16;
+              }
+
+              anyHit = true;
+              maxIntensity = Math.max(
+                maxIntensity,
+                Math.min(1, intoWallSpeed / 12 + 0.18)
+              );
             }
-
-            anyHit = true;
-            maxIntensity = Math.max(
-              maxIntensity,
-              Math.min(1, intoWallSpeed / 12 + 0.18)
-            );
           }
         }
       }
@@ -1178,8 +1223,8 @@ export function enforceTunnelWallCollisions(
   }
 
   // Acute V-corner rounded-fillet anti-wedge glide (e.g. narrow Daijiaxiang / Hongyadong branch V-tips):
-  // Only triggers when two colliding tunnel wall normals oppose each other (dot < -0.15).
-  // Normal single-wall or smooth-bend sliding (dot >= -0.15) is left 100% untouched.
+  // Only triggers when two colliding tunnel wall normals oppose each other (dot < -0.15) AND the
+  // vehicle is actively driving forward into the V-corner — NEVER overrides reversing or moving away!
   if (phase1Hits.length >= 2) {
     let worstDot = 1;
     let pairA: { nx: number; nz: number; seg: TunnelWallSegment } | null = null;
@@ -1197,7 +1242,7 @@ export function enforceTunnelWallCollisions(
         }
       }
     }
-    if (pairA && pairB && worstDot < -0.15) {
+    if (pairA && pairB && worstDot < -0.15 && !isReversing) {
       // Compute open-bisector vector pointing cleanly out of the narrow V-tip into the wider bore:
       // for each wall, pick the direction toward the endpoint farther from the opposing wall.
       const sA = pairA.seg;
@@ -1347,43 +1392,58 @@ export function enforceTunnelWallCollisions(
     return { hit: anyHit, intensity: maxIntensity };
   }
 
-  // Clamp strictly inside `innerHalfWidth - carHalfWidth - 0.15`
-  state.x = bestCx + bestNx * bestBoundaryDist;
-  state.z = bestCz + bestNz * bestBoundaryDist;
-
+  // Inward wall normal is (-bestNx, -bestNz), so outSpeed > 0 <=> dot(vel, wallNormal) < 0;
+  // NEVER cancel away-from-wall velocity (outSpeed <= 0)!
   const tx = -bestNz;
   const tz = bestNx;
   const outSpeed = state.vx * bestNx + state.vz * bestNz;
+  const origSpeedPre = Math.hypot(state.vx, state.vz);
+  const extraGap =
+    origSpeedPre < 6.0 || isReversing || outSpeed > origSpeedPre * 0.7
+      ? WALL_COLLISION_SAFETY_GAP
+      : 0.0;
 
-  if (outSpeed > 0.05) {
-    const tangentVel = state.vx * tx + state.vz * tz;
-    const origSpeed = Math.hypot(state.vx, state.vz);
-    const tangentSign = tangentVel >= 0 ? 1 : -1;
-    const isHardImpact = outSpeed > 1.8;
-    const retainedFactor = isHardImpact ? 0.88 : 0.985;
-    const slideSpeed = Math.max(
-      Math.abs(tangentVel) * retainedFactor,
-      origSpeed * (isHardImpact ? 0.85 : 0.96)
-    );
-    state.vx = tx * tangentSign * slideSpeed;
-    state.vz = tz * tangentSign * slideSpeed;
+  // Clamp strictly inside `innerHalfWidth - carHalfWidth - 0.15` (+ 0.12m extra inward separation on impacts/slow/reverse)
+  const safeDist = Math.max(0.5, bestBoundaryDist - extraGap);
+  state.x = bestCx + bestNx * safeDist;
+  state.z = bestCz + bestNz * safeDist;
 
-    const tFx = tx * tangentSign;
-    const tFz = tz * tangentSign;
-    const tangentYaw = Math.atan2(-tFx, -tFz);
-    let dyaw = tangentYaw - state.yaw;
-    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    if (Math.abs(dyaw) < Math.PI * 0.45) {
-      state.yaw += dyaw * 0.16;
+  if (outSpeed > 0) {
+    if (isReversing || outSpeed <= 0.05) {
+      state.vx -= bestNx * outSpeed;
+      state.vz -= bestNz * outSpeed;
+    } else {
+      const tangentVel = state.vx * tx + state.vz * tz;
+      const origSpeed = Math.hypot(state.vx, state.vz);
+      const tangentSign = tangentVel >= 0 ? 1 : -1;
+      const isHardImpact = outSpeed > 1.8;
+      const retainedFactor = isHardImpact ? 0.88 : 0.985;
+      const slideSpeed = Math.max(
+        Math.abs(tangentVel) * retainedFactor,
+        origSpeed * (isHardImpact ? 0.85 : 0.96)
+      );
+      state.vx = tx * tangentSign * slideSpeed;
+      state.vz = tz * tangentSign * slideSpeed;
+
+      const tFx = tx * tangentSign;
+      const tFz = tz * tangentSign;
+      const tangentYaw = Math.atan2(-tFx, -tFz);
+      let dyaw = tangentYaw - state.yaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      if (Math.abs(dyaw) < Math.PI * 0.45) {
+        state.yaw += dyaw * 0.16;
+      }
+
+      const intensity = Math.min(1, outSpeed / 12 + 0.18);
+      return { hit: true, intensity: Math.max(maxIntensity, intensity) };
     }
-
-    const intensity = Math.min(1, outSpeed / 12 + 0.18);
-    return { hit: true, intensity: Math.max(maxIntensity, intensity) };
   }
 
   return { hit: anyHit, intensity: maxIntensity };
 }
+
+export const resolveTunnelWallCollision = enforceTunnelWallCollisions;
 
 export function stepCarPhysics(
   state: CarState,
@@ -1580,16 +1640,16 @@ export function stepCarPhysics(
     Math.abs(state.z) >= limit - 10;
 
   // Building collision push-out & slide (narrower radius for scooter)
-  const buildingHit = resolveBuildingCollisions(state, grid, radius);
+  const buildingHit = resolveBuildingCollisions(state, grid, radius, isReversing);
 
   // Hard riverbank anti-water collision (ground level y < 1.0 only; bridges cross above)
   const waterHit = enforceWaterBankCollision(state, map, radius);
 
   // Elevated bridge/ramp solid physical guardrail containment & tangent slide
-  const guardResult = enforceElevatedGuardrails(state, map, radius, prevX, prevZ);
+  const guardResult = enforceElevatedGuardrails(state, map, radius, prevX, prevZ, isReversing);
 
   // Tunnel inner wall solid physical containment & tangent slide (Single Source of Truth)
-  const tunnelWallResult = enforceTunnelWallCollisions(state, map, prevX, prevZ);
+  const tunnelWallResult = enforceTunnelWallCollisions(state, map, prevX, prevZ, isReversing);
 
   // Single-source-of-truth elevation tracking along sloped bridge decks and ramps
   const elev = querySurfaceHeight(map, state.x, state.z, state.y, 3.0);

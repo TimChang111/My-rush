@@ -13,10 +13,12 @@ import {
   getVehicleHalfWidth,
   isPointInsideAnyBuilding,
   resetCarToNearestRoad,
+  resolveTunnelWallCollision,
   SCOOTER_HALF_WIDTH,
   speedToKmh,
   stepCarPhysics,
   teleportCarToPreset,
+  WALL_COLLISION_SAFETY_GAP,
 } from './carPhysics';
 import {
   buildTrafficRoutes,
@@ -61,6 +63,7 @@ import { querySurfaceHeight } from './surfaceHeight';
 import {
   applyBuildingTunnelClearance,
   buildTunnelChains,
+  getMapTunnelGuidancePlan,
   getMapTunnelNetwork,
   getMapTunnelPortalPillars,
   getMapTunnelWallSegments,
@@ -1339,3 +1342,173 @@ test('v0.9.3 AI traffic forbids buses from tu===1 tunnels while keeping tunnel s
     assert.equal(isRouteAllowedForArchetype(r, 'bus'), true);
   }
 });
+
+test('v1.1.2 tunnel exit guidance installs luminous green overhead signs, floor arrows, and portal daylights for Linjiangmen ring exits', () => {
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const plan = getMapTunnelGuidancePlan(map);
+
+  assert.ok(plan.exitSigns.length >= 150, `Expected >= 150 tunnel exit signs, got ${plan.exitSigns.length}`);
+  assert.equal(
+    plan.floorArrows.length,
+    plan.exitSigns.length,
+    'Every overhead exit sign must have a matching luminous floor arrow'
+  );
+  assert.ok(
+    plan.portalDaylights.length >= 40,
+    `Expected >= 40 open-air portal daylight spills, got ${plan.portalDaylights.length}`
+  );
+
+  for (const s of plan.exitSigns) {
+    assert.ok(s.bottomY >= 5.4 - 1e-6, `Sign ${s.id} bottom clearance ${s.bottomY}m must be >= 5.40m`);
+    assert.ok(Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.z), `Sign ${s.id} must have finite coordinates`);
+    assert.ok(s.title.length > 0 && s.subtitle.length > 0, `Sign ${s.id} must have non-empty title & subtitle`);
+  }
+
+  // Verify the main Jiefangbei/Linjiangmen ring (largest chain) has explicit signs and daylight portals
+  // for all 4 requested named exits: 鳳凰門出口, 洪崖洞出口, 太平門出口, 臨江門出口
+  const net = getMapTunnelNetwork(map);
+  const mainChain = [...net.chains].sort((a, b) => b.roadIndices.length - a.roadIndices.length)[0];
+  assert.ok(mainChain, 'Expected main Jiefangbei/Linjiangmen underground ring chain');
+
+  const ringSigns = plan.exitSigns.filter((s) => s.chainId === mainChain.id);
+  const ringPortals = plan.portalDaylights.filter((p) => p.chainId === mainChain.id);
+  assert.ok(ringSigns.length >= 60, `Expected >= 60 exit signs inside main underground ring, got ${ringSigns.length}`);
+
+  const requiredExits = ['鳳凰門出口', '洪崖洞出口', '太平門出口', '臨江門出口'];
+  for (const exitLabel of requiredExits) {
+    const hasSign = ringSigns.some(
+      (s) => s.portalName.includes(exitLabel) || s.title.includes(exitLabel) || (s.secondaryLine?.includes(exitLabel) ?? false)
+    );
+    const hasPortal = ringPortals.some((p) => p.exitName.includes(exitLabel));
+    assert.ok(hasSign, `Main underground ring must have glowing green exit signs guiding to ${exitLabel}`);
+    assert.ok(hasPortal, `Main underground ring must have an open-air daylight exit portal for ${exitLabel}`);
+  }
+});
+
+test('v1.1.2 resolveTunnelWallCollision preserves away-from-wall reverse velocity with 0.12m gap and never stalls at 0 km/h after 84 km/h curved wall crashes', () => {
+  assert.equal(WALL_COLLISION_SAFETY_GAP, 0.12);
+
+  const diskRaw = JSON.parse(fs.readFileSync('public/map_data_v2.json', 'utf8'));
+  const map = parseAndNormalizeMapData(diskRaw);
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  const net = getMapTunnelNetwork(map);
+  const walls = getMapTunnelWallSegments(map);
+
+  // 1. Direct unit check: a car overlapping a tunnel wall while moving AWAY from the wall
+  // must retain 100% of its outward normal speed and receive the 0.12m safety clearance gap.
+  const mainChain = [...net.chains].sort((a, b) => b.roadIndices.length - a.roadIndices.length)[0];
+  assert.ok(mainChain, 'Expected main tunnel chain');
+  const sampleWall = walls.find(
+    (w) =>
+      mainChain.roadIndices.includes(w.roadIdx) &&
+      Math.hypot(w.bx - w.ax, w.bz - w.az) >= 12
+  );
+  assert.ok(sampleWall, 'Expected >= 12m wall segment inside main tunnel ring');
+
+  const midX = (sampleWall.ax + sampleWall.bx) * 0.5;
+  const midZ = (sampleWall.az + sampleWall.bz) * 0.5;
+  const wallHitRadius = getVehicleHalfWidth('car') + 0.15;
+  // Place car slightly penetrating the wall (0.05m inside tunnel wallHitRadius), moving outward along wall normal
+  const startDist = wallHitRadius - 0.05;
+  const carX = midX + sampleWall.inNx * startDist;
+  const carZ = midZ + sampleWall.inNz * startDist;
+  const outwardSpeed = 4.2;
+  const directState = createInitialCarState({
+    x: carX,
+    y: 0.24,
+    z: carZ,
+    yaw: Math.atan2(sampleWall.inNx, sampleWall.inNz), // nose faces into wall so reversing moves along +inNormal
+    onBridge: false,
+  });
+  directState.vx = sampleWall.inNx * outwardSpeed;
+  directState.vz = sampleWall.inNz * outwardSpeed;
+  directState.speed = -outwardSpeed;
+
+  const prevX = midX + sampleWall.inNx * (wallHitRadius + 0.5);
+  const prevZ = midZ + sampleWall.inNz * (wallHitRadius + 0.5);
+  resolveTunnelWallCollision(directState, map, prevX, prevZ, true);
+
+  const dotOutAfter = directState.vx * sampleWall.inNx + directState.vz * sampleWall.inNz;
+  assert.ok(
+    dotOutAfter >= outwardSpeed - 1e-4,
+    `Away-from-wall velocity must NEVER be damped or canceled (expected >= ${outwardSpeed}, got ${dotOutAfter.toFixed(4)})`
+  );
+  const distFromWallAfter =
+    (directState.x - midX) * sampleWall.inNx + (directState.z - midZ) * sampleWall.inNz;
+  assert.ok(
+    distFromWallAfter >= wallHitRadius + WALL_COLLISION_SAFETY_GAP - 0.02,
+    `Expected >= ${(wallHitRadius + WALL_COLLISION_SAFETY_GAP).toFixed(3)}m separation from wall, got ${distFromWallAfter.toFixed(3)}m`
+  );
+
+  // 2. End-to-end 84 km/h (23.33 m/s) angled wall crash + S-key reverse recovery across main underground ring curves
+  const ringRoadIndices = mainChain.roadIndices.slice(0, 14);
+  let testedCrashes = 0;
+  let stalls = 0;
+
+  for (const rIdx of ringRoadIndices) {
+    const road = map.roads[rIdx];
+    if (!road || road.p.length < 3) continue;
+    const midIdx = Math.floor(road.p.length / 2);
+    const [ax, az] = road.p[midIdx - 1];
+    const [bx, bz] = road.p[midIdx];
+    const segLen = Math.hypot(bx - ax, bz - az);
+    if (segLen < 6) continue;
+    const tx = (bx - ax) / segLen;
+    const tz = (bz - az) / segLen;
+    const baseYaw = Math.atan2(-tx, -tz);
+
+    // Crash steeply (~55 deg) into both left and right walls at 84 km/h, then hold S (reverse)
+    for (const sideSign of [-1, 1]) {
+      const crashYaw = baseYaw + sideSign * (55 * Math.PI) / 180;
+      const fwdX = -Math.sin(crashYaw);
+      const fwdZ = -Math.cos(crashYaw);
+      const impactSpeed = 84 / 3.6; // 23.33 m/s
+      const st = createInitialCarState({
+        x: (ax + bx) * 0.5,
+        y: 0.24,
+        z: (az + bz) * 0.5,
+        yaw: crashYaw,
+        onBridge: false,
+      });
+      st.vx = fwdX * impactSpeed;
+      st.vz = fwdZ * impactSpeed;
+      st.speed = impactSpeed;
+
+      // Drive into the wall for 25 frames
+      for (let f = 0; f < 25; f++) {
+        stepCarPhysics(
+          st,
+          { throttle: true, brake: false, left: sideSign > 0, right: sideSign < 0, drift: false, boost: false },
+          1 / 60,
+          map,
+          grid
+        );
+      }
+
+      // Now hold S (brake/reverse) for 120 frames (2.0s) and verify smooth reverse escape
+      const crashX = st.x;
+      const crashZ = st.z;
+      let maxReverseSpeed = 0;
+      for (let f = 0; f < 120; f++) {
+        stepCarPhysics(
+          st,
+          { throttle: false, brake: true, left: false, right: false, drift: false, boost: false },
+          1 / 60,
+          map,
+          grid
+        );
+        maxReverseSpeed = Math.max(maxReverseSpeed, Math.hypot(st.vx, st.vz));
+      }
+      const reverseDist = Math.hypot(st.x - crashX, st.z - crashZ);
+      testedCrashes++;
+      if (reverseDist < 2.0 || maxReverseSpeed < 2.0) {
+        stalls++;
+      }
+    }
+  }
+
+  assert.ok(testedCrashes >= 10, `Expected >= 10 curved tunnel crash trials, got ${testedCrashes}`);
+  assert.equal(stalls, 0, `Expected 0 reverse stalls after 84 km/h tunnel wall crashes, got ${stalls}/${testedCrashes}`);
+});
+
