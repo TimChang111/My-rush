@@ -186,6 +186,34 @@ export function buildBuildingSpatialGrid(
   return { cellSize, cells };
 }
 
+/**
+ * Inserts low-height static street obstacles (such as curbside parked vehicles) into the
+ * building spatial grid without modifying map.buildings or vehicle driving physics.
+ */
+export function addStaticObstaclesToGrid(
+  grid: BuildingSpatialGrid,
+  obstacles: NormalizedBuilding[]
+): void {
+  const { cellSize, cells } = grid;
+  for (const b of obstacles) {
+    const x0 = Math.floor((b.minX - CAR_RADIUS) / cellSize);
+    const x1 = Math.floor((b.maxX + CAR_RADIUS) / cellSize);
+    const z0 = Math.floor((b.minZ - CAR_RADIUS) / cellSize);
+    const z1 = Math.floor((b.maxZ + CAR_RADIUS) / cellSize);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const key = cellKey(cx, cz);
+        let bucket = cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          cells.set(key, bucket);
+        }
+        bucket.push(b);
+      }
+    }
+  }
+}
+
 export function pointInPolygon(
   px: number,
   pz: number,
@@ -298,6 +326,7 @@ export function isPointInsideAnyBuilding(
 
   for (const b of candidates) {
     if (b.tunnelClearance === 'portal_removed') continue;
+    if (b.height < 2.2 && queryY > b.height + 0.4) continue;
     if (
       (b.tunnelClearance === 'elevated' ||
         (b.baseY ?? 0) >= TUNNEL_BUILDING_COLLISION_CUTOFF_Y) &&
@@ -470,6 +499,7 @@ function resolveBuildingCollisions(
           if (seen.has(b)) continue;
           seen.add(b);
           if (b.tunnelClearance === 'portal_removed') continue;
+          if (b.height < 2.2 && state.y > b.height + 0.4) continue;
           if (
             (b.tunnelClearance === 'elevated' ||
               (b.baseY ?? 0) >= TUNNEL_BUILDING_COLLISION_CUTOFF_Y) &&

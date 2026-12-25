@@ -407,7 +407,7 @@ export default function App() {
               data-testid="version-badge"
               className="font-speed tabular-nums rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
             >
-              v1.0.3 · {telemetry.fps} FPS
+              v1.1.0 · {telemetry.fps} FPS
             </span>
           </div>
 
@@ -542,7 +542,7 @@ export default function App() {
       {/* Active Playing HUD (minimal perimeter clusters, >=85% clear center) */}
       {phase === 'playing' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-10">
-          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v1.0.3 badge */}
+          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v1.1.0 badge */}
           <div
             className="fixed left-3 top-3 z-20 flex max-w-[52vw] items-center gap-1.5 sm:left-1/2 sm:top-4 sm:max-w-none sm:-translate-x-1/2"
           >
@@ -577,7 +577,7 @@ export default function App() {
                   : 'border-white/18 bg-[#12111d]/84 text-white/85'
               }`}
             >
-              v1.0.3 · {telemetry.fps} FPS
+              v1.1.0 · {telemetry.fps} FPS
             </span>
           </div>
 

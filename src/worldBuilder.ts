@@ -2,6 +2,21 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { buildChongqingV2Environment } from './chongqingV2';
 import {
+  buildCityDetailsPlan,
+  COM_MECH_FLOOR_INTERVAL_METERS,
+  ensureClockwiseXZ,
+  FACADE_FLOOR_HEIGHT,
+  FACADE_TILE_METERS,
+  isJiefangbeiMonumentBuilding,
+  JiefangbeiMonumentAnchor,
+  RETAIL_GROUND_FLOOR_HEIGHT,
+  SHOP_SIGN_ATLAS_H_COLS,
+  SHOP_SIGN_ATLAS_H_ROWS,
+  SHOP_SIGN_ATLAS_V_COLS,
+  SHOP_SIGN_ATLAS_V_ROWS,
+  ShopSignSpec,
+} from './cityDetails';
+import {
   BRIDGE_BOX_GIRDER_BOTTOM_OFFSET,
   BRIDGE_BOX_GIRDER_TOP_OFFSET,
   BRIDGE_BOX_GIRDER_WIDTH_RATIO,
@@ -25,12 +40,16 @@ import {
   createDestinationSignTexture,
   createFacadeTextureLibrary,
   createGraniteCurbAndSidewalkTextures,
+  createJiefangbeiClockTexture,
+  createJiefangbeiPlaqueTexture,
   createLaneArrowTextures,
+  createShopSignAtlases,
   createSignBackplateTexture,
   createSpeedLimitSignTexture,
   createStreetNameSignTexture,
   createWornAsphaltTextures,
 } from './envTextures';
+import { pointInRing2D } from './geoHelpers';
 import {
   buildRoadDetailsPlan,
   CurbSidewalkSegment,
@@ -1474,9 +1493,14 @@ function buildRoadSignageGroup(
   };
 }
 
-type FacadeBucketKey = Exclude<BuildingCategory, 'hot'> | 'raffles' | 'theatre';
+export type FacadeBucketKey =
+  | Exclude<BuildingCategory, 'hot'>
+  | 'retGround'
+  | 'comMech'
+  | 'raffles'
+  | 'theatre';
 
-interface RooftopPropCoord {
+export interface RooftopPropCoord {
   x: number;
   y: number;
   z: number;
@@ -1485,73 +1509,177 @@ interface RooftopPropCoord {
   sz: number;
 }
 
-/**
- * Builds merged skyscraper wall geometries grouped into 5 architectural categories
- * plus dedicated Raffles City Chongqing (incl. floating 水晶连廊 skybridge) and Grand Theatre.
- */
-function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
+export interface BuildingGeometryBundle {
   wallBuckets: Record<FacadeBucketKey, THREE.BufferGeometry | null>;
-  skybridgeGeo: THREE.BufferGeometry | null;
   roofsGeo: THREE.BufferGeometry | null;
-  rooftopBoxes: RooftopPropCoord[];
+  parapetsGeo: THREE.BufferGeometry | null;
+  rooftopPenthouses: RooftopPropCoord[];
+  rooftopWaterTanks: Array<{ x: number; y: number; z: number; r: number; h: number }>;
+  rooftopHvacUnits: RooftopPropCoord[];
   beacons: Array<[number, number, number]>;
-} {
-  const bucketArrays: Record<FacadeBucketKey, THREE.BufferGeometry[]> = {
-    com: [],
-    ret: [],
-    res: [],
-    pub: [],
-    ind: [],
-    raffles: [],
-    theatre: [],
+  stats: {
+    elevatedTunnelBuildingCount: number;
+    elevatedWithRetGroundCount: number;
+    regularWallQuadCount: number;
+    parapetBuildingCount: number;
   };
-  const roofGeos: THREE.BufferGeometry[] = [];
-  const skybridgeGeos: THREE.BufferGeometry[] = [];
-  const rooftopBoxes: RooftopPropCoord[] = [];
+}
+
+interface RawColorMeshAccum {
+  pos: number[];
+  norm: number[];
+  uv: number[];
+  col: number[];
+}
+
+function createColorAccum(): RawColorMeshAccum {
+  return { pos: [], norm: [], uv: [], col: [] };
+}
+
+function finalizeColorAccum(acc: RawColorMeshAccum): THREE.BufferGeometry | null {
+  if (acc.pos.length === 0) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(acc.norm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  return g;
+}
+
+/**
+ * Pushes a vertical outward-facing wall quad along CW-XZ edge (ax,az)->(bx,bz)
+ * with STRICT real-world meter UV scaling:
+ *   u in [0, edgeLen / tileW], v in [vStart, vStart + (yTop - yBot) / tileH].
+ */
+function pushRealScaleWallQuad(
+  acc: RawColorMeshAccum,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  yBot: number,
+  yTop: number,
+  outNx: number,
+  outNz: number,
+  edgeLen: number,
+  tileW: number,
+  tileH: number,
+  vStart: number,
+  tint: THREE.Color
+): void {
+  const h = yTop - yBot;
+  if (h <= 0.02 || edgeLen <= 0.02) return;
+  const u0 = 0;
+  const u1 = edgeLen / tileW;
+  const v0 = vStart;
+  const v1 = vStart + h / tileH;
+
+  // Outward-facing CCW triangles for CW-XZ edge A->B (normal = (outNx, 0, outNz)):
+  // Tri 1: aBot, aTop, bTop; Tri 2: aBot, bTop, bBot
+  acc.pos.push(
+    ax, yBot, az,
+    ax, yTop, az,
+    bx, yTop, bz,
+    ax, yBot, az,
+    bx, yTop, bz,
+    bx, yBot, bz
+  );
+  for (let i = 0; i < 6; i++) {
+    acc.norm.push(outNx, 0, outNz);
+    acc.col.push(tint.r, tint.g, tint.b);
+  }
+  acc.uv.push(
+    u0, v0,
+    u0, v1,
+    u1, v1,
+    u0, v0,
+    u1, v1,
+    u1, v0
+  );
+}
+
+/**
+ * Finds a guaranteed interior point inside building polygon `b.p` (never floats outside L/U shapes).
+ */
+function findSafeRoofPoint(
+  b: NormalizedBuilding,
+  offsetX = 0,
+  offsetZ = 0
+): [number, number] | null {
+  const tx = b.cx + offsetX;
+  const tz = b.cz + offsetZ;
+  if (pointInRing2D(tx, tz, b.p)) return [tx, tz];
+  if (offsetX === 0 && offsetZ === 0) {
+    // Fallback probe grid inside bbox for concave L/U-shaped footprints
+    for (const fx of [0.5, 0.32, 0.68, 0.22, 0.78]) {
+      for (const fz of [0.5, 0.32, 0.68, 0.22, 0.78]) {
+        const px = b.minX + (b.maxX - b.minX) * fx;
+        const pz = b.minZ + (b.maxZ - b.minZ) * fz;
+        if (pointInRing2D(px, pz, b.p)) return [px, pz];
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds merged skyscraper wall geometries with STRICT 16m x 16m (3.2m/floor) real-world meter UVs:
+ * - Every building wall quad uses exact `edgeLen / 16.0` and `height / 16.0` (zero stretching on diagonal/tall walls).
+ * - Non-elevated `ret` buildings get an independent 0..4.2m ground storefront band (`retGround`), while
+ *   the 67 elevated "tunnel-through-building" structures (`baseY >= 7.6m`) strictly omit `retGround`.
+ * - Tall `com`/`hot` skyscrapers insert a 3.2m dark mechanical louver floor every 12 floors (`38.4m`).
+ * - Roofs receive perimeter parapet rim walls + 3 InstancedMesh prop sets (penthouses, water tanks, HVAC units).
+ */
+export function buildCategorizedBuildingGeometries(
+  buildings: NormalizedBuilding[]
+): BuildingGeometryBundle {
+  const wallAccums: Record<FacadeBucketKey, RawColorMeshAccum> = {
+    com: createColorAccum(),
+    comMech: createColorAccum(),
+    ret: createColorAccum(),
+    retGround: createColorAccum(),
+    res: createColorAccum(),
+    pub: createColorAccum(),
+    ind: createColorAccum(),
+    raffles: createColorAccum(),
+    theatre: createColorAccum(),
+  };
+  const roofAccum = createColorAccum();
+  const parapetAccum = createColorAccum();
+  const rooftopPenthouses: RooftopPropCoord[] = [];
+  const rooftopWaterTanks: Array<{ x: number; y: number; z: number; r: number; h: number }> = [];
+  const rooftopHvacUnits: RooftopPropCoord[] = [];
   const beacons: Array<[number, number, number]> = [];
 
-  const palettes: Record<FacadeBucketKey, number[]> = {
-    com: [0xd4dfec, 0xc3d2e4, 0xd8d2c6, 0xb2c3d8],
-    ret: [0xf6efe6, 0xeae5df, 0xf2e4d8, 0xe2e8ee],
-    res: [0xe6dcd0, 0xdad5cd, 0xdfc4b2, 0xd1d6dc, 0xebe3d5],
-    pub: [0xded8ce, 0xcdd6de],
-    ind: [0xc0c4cc, 0xb4b8be, 0xc8c2ba],
-    raffles: [0xeef6ff],
-    theatre: [0xdaf8f2],
+  // 4-5 subtle natural Chongqing facade color variations per category so adjacent buildings never look identical
+  const palettes: Record<Exclude<FacadeBucketKey, 'retGround' | 'comMech'>, number[]> = {
+    com: [0xd2dfee, 0xc4d4e6, 0xe2d8c6, 0xb6c8dc, 0xd8d3cc],
+    ret: [0xf4ede3, 0xe8e2d9, 0xeee1d3, 0xe2e7ee, 0xece6dc],
+    res: [0xebe4d8, 0xd8dde3, 0xe3cbb9, 0xded5c8, 0xdad0c9],
+    pub: [0xe2e4e8, 0xd6dce2, 0xe4dfd7, 0xd2dadf],
+    ind: [0xc6c3bc, 0xb8bcc2, 0xcdc4b8, 0xbab7b0],
+    raffles: [0xf2f8ff],
+    theatre: [0xe6fbfb],
   };
+  const retGroundPal = [0xf2f2f2, 0xe8eaee, 0xf0ece6, 0xe4e8ec];
+  const comMechTint = new THREE.Color(0xc8d0da);
+  const roofTint = new THREE.Color(0x464c58);
+  const soffitTint = new THREE.Color(0x3a404c);
 
-  const roofColor = new THREE.Color(0x3a3f4a);
+  let elevatedTunnelBuildingCount = 0;
+  let elevatedWithRetGroundCount = 0;
+  let regularWallQuadCount = 0;
+  let parapetBuildingCount = 0;
 
   for (let idx = 0; idx < buildings.length; idx++) {
     const b = buildings[idx];
     if (b.p.length < 3) continue;
     // Skip buildings obstructing an open tunnel portal's 22m outward clearance corridor
     if (b.tunnelClearance === 'portal_removed') continue;
+    // Crystal skybridge and Jiefangbei Monument Tower are built as dedicated architectural landmarks
+    if (b.isFloatingSkybridge || isJiefangbeiMonumentBuilding(b)) continue;
 
-    const shape = new THREE.Shape();
-    shape.moveTo(b.p[0][0], -b.p[0][1]);
-    for (let i = 1; i < b.p.length; i++) {
-      shape.lineTo(b.p[i][0], -b.p[i][1]);
-    }
-    shape.closePath();
-
-    // Special floating crystal skybridge (水晶连廊) across Raffles City towers
-    if (b.isFloatingSkybridge) {
-      const bridgeDepth = 22;
-      const bridgeBaseY = Math.max(180, b.height - bridgeDepth);
-      const sbGeo = new THREE.ExtrudeGeometry(shape, {
-        depth: bridgeDepth,
-        bevelEnabled: false,
-        steps: 1,
-      });
-      sbGeo.rotateX(-Math.PI / 2);
-      sbGeo.translate(0, bridgeBaseY, 0);
-      skybridgeGeos.push(normalizeGeo(sbGeo, false));
-      sbGeo.dispose();
-      continue;
-    }
-
-    // Tunnel-through-building ("隧道穿樓"): lift building bottom cleanly atop tunnel roof slab
+    // Tunnel-through-building ("隧道穿樓"): preserve exact raised baseY >= 7.6m (or 8.55m)
     const isElevatedOverTunnel = b.tunnelClearance === 'elevated';
     const renderBaseY = isElevatedOverTunnel
       ? Math.max(b.baseY ?? TUNNEL_BUILDING_BASE_Y, TUNNEL_INNER_HEIGHT + 0.75)
@@ -1559,149 +1687,1137 @@ function buildCategorizedBuildingGeometries(buildings: NormalizedBuilding[]): {
     const extrudeDepth = b.height - renderBaseY;
     // Low single-story sheds entirely submerged beneath tunnel roof height are omitted
     if (isElevatedOverTunnel && extrudeDepth < 1.5) continue;
+    if (isElevatedOverTunnel) elevatedTunnelBuildingCount++;
 
-    const extruded = new THREE.ExtrudeGeometry(shape, {
-      depth: Math.max(1.5, extrudeDepth),
-      bevelEnabled: false,
-      steps: 1,
-    });
+    const poly = ensureClockwiseXZ(b.p);
 
-    // Align ExtrudeGeometry: (x, -z, extrudeY) -> rotateX(-PI/2) -> (x, extrudeY, z)
-    extruded.rotateX(-Math.PI / 2);
-    if (renderBaseY > 0) {
-      extruded.translate(0, renderBaseY, 0);
-    }
+    let primaryBucket: Exclude<FacadeBucketKey, 'retGround' | 'comMech'>;
+    if (b.isRafflesTower) primaryBucket = 'raffles';
+    else if (b.isGrandTheatre) primaryBucket = 'theatre';
+    else if (b.category === 'hot') primaryBucket = 'com';
+    else primaryBucket = b.category;
 
-    const nonIdx = extruded.index ? extruded.toNonIndexed() : extruded;
-    const pos = nonIdx.attributes.position as THREE.BufferAttribute;
-    const norm = nonIdx.attributes.normal as THREE.BufferAttribute;
-    const uv = nonIdx.attributes.uv as THREE.BufferAttribute;
+    const pal = palettes[primaryBucket];
+    const tintSeed = Math.floor(Math.abs(b.cx * 7.13 + b.cz * 13.37 + idx * 3));
+    const tint = new THREE.Color(pal[tintSeed % pal.length]);
+    const retGroundTint = new THREE.Color(retGroundPal[tintSeed % retGroundPal.length]);
+    const parapetTint = tint.clone().multiplyScalar(0.84);
 
-    let bucketKey: FacadeBucketKey;
-    if (b.isRafflesTower) bucketKey = 'raffles';
-    else if (b.isGrandTheatre) bucketKey = 'theatre';
-    else if (b.category === 'hot') bucketKey = 'com';
-    else bucketKey = b.category;
+    // 1. SIDE WALLS with STRICT 16m x 16m (5 floors x 3.2m) world-meter UVs along every polygon edge
+    const hasParapet =
+      b.height >= 12 &&
+      !b.isGrandTheatre &&
+      !(b.isRafflesTower && b.height < 40);
+    if (hasParapet) parapetBuildingCount++;
+    const parapetH = b.isRafflesTower ? 3.8 : b.height >= 40 ? 1.1 : 0.72;
+    const parapetThick = b.isRafflesTower ? 0.55 : 0.42;
 
-    const pal = palettes[bucketKey];
-    const tint = new THREE.Color(
-      pal[Math.floor(Math.abs(b.cx * 7 + b.cz * 13 + idx)) % pal.length]
-    );
+    for (let ei = 0; ei < poly.length; ei++) {
+      const [ax, az] = poly[ei];
+      const [bx, bz] = poly[(ei + 1) % poly.length];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const edgeLen = Math.hypot(dx, dz);
+      if (edgeLen < 0.08) continue;
 
-    const wPos: number[] = [];
-    const wNorm: number[] = [];
-    const wUv: number[] = [];
-    const wCol: number[] = [];
+      const ux = dx / edgeLen;
+      const uz = dz / edgeLen;
+      const outNx = uz;
+      const outNz = -ux;
 
-    const rPos: number[] = [];
-    const rNorm: number[] = [];
-    const rUv: number[] = [];
-    const rCol: number[] = [];
-
-    const tileW = bucketKey === 'ret' ? 32 : bucketKey === 'res' ? 42 : 48;
-    const tileH = bucketKey === 'ret' ? 36 : bucketKey === 'res' ? 58 : 64;
-    const midY = renderBaseY + extrudeDepth * 0.5;
-
-    for (let i = 0; i < pos.count; i += 3) {
-      const ny = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
-      const py = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
-
-      if (ny > 0.72 && py > midY) {
-        for (let k = 0; k < 3; k++) {
-          const vi = i + k;
-          rPos.push(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
-          rNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
-          rUv.push(uv.getX(vi) * 0.05, uv.getY(vi) * 0.05);
-          rCol.push(roofColor.r, roofColor.g, roofColor.b);
+      if (primaryBucket === 'ret') {
+        if (!isElevatedOverTunnel && renderBaseY < 0.1) {
+          // Ground-floor retail storefront (0m .. 4.2m) ONLY on ground-anchored retail buildings
+          const gfTop = Math.min(b.height, RETAIL_GROUND_FLOOR_HEIGHT);
+          pushRealScaleWallQuad(
+            wallAccums.retGround,
+            ax, az, bx, bz,
+            0, gfTop,
+            outNx, outNz, edgeLen,
+            FACADE_TILE_METERS, RETAIL_GROUND_FLOOR_HEIGHT,
+            0, retGroundTint
+          );
+          if (b.height > RETAIL_GROUND_FLOOR_HEIGHT + 0.05) {
+            pushRealScaleWallQuad(
+              wallAccums.ret,
+              ax, az, bx, bz,
+              RETAIL_GROUND_FLOOR_HEIGHT, b.height,
+              outNx, outNz, edgeLen,
+              FACADE_TILE_METERS, FACADE_TILE_METERS,
+              0, tint
+            );
+            regularWallQuadCount++;
+          }
+        } else {
+          // Elevated tunnel-through retail building: NEVER emit ground storefront or awning
+          pushRealScaleWallQuad(
+            wallAccums.ret,
+            ax, az, bx, bz,
+            renderBaseY, b.height,
+            outNx, outNz, edgeLen,
+            FACADE_TILE_METERS, FACADE_TILE_METERS,
+            0, tint
+          );
+          regularWallQuadCount++;
         }
-      } else if (ny < -0.72) {
-        if (renderBaseY > 0.1) {
-          // Solid concrete underside soffit for lifted "tunnel-through-building" structures
-          for (let k = 0; k < 3; k++) {
-            const vi = i + k;
-            rPos.push(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
-            rNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
-            rUv.push(uv.getX(vi) * 0.05, uv.getY(vi) * 0.05);
-            rCol.push(roofColor.r, roofColor.g, roofColor.b);
+      } else if (primaryBucket === 'com' && extrudeDepth >= COM_MECH_FLOOR_INTERVAL_METERS + 4.0) {
+        // Tall commercial/hotel towers: insert a crisp 3.2m dark mechanical refuge louver band every 12 floors (38.4m)
+        let curY = renderBaseY;
+        let nextMechY =
+          Math.ceil((renderBaseY + 12.0) / COM_MECH_FLOOR_INTERVAL_METERS) *
+          COM_MECH_FLOOR_INTERVAL_METERS;
+        while (curY < b.height - 0.05) {
+          const mechTop = nextMechY + FACADE_FLOOR_HEIGHT;
+          if (nextMechY > curY + 0.5 && mechTop < b.height - 2.4) {
+            pushRealScaleWallQuad(
+              wallAccums.com,
+              ax, az, bx, bz,
+              curY, nextMechY,
+              outNx, outNz, edgeLen,
+              FACADE_TILE_METERS, FACADE_TILE_METERS,
+              (curY - renderBaseY) / FACADE_TILE_METERS,
+              tint
+            );
+            regularWallQuadCount++;
+            pushRealScaleWallQuad(
+              wallAccums.comMech,
+              ax, az, bx, bz,
+              nextMechY, mechTop,
+              outNx, outNz, edgeLen,
+              FACADE_TILE_METERS, FACADE_FLOOR_HEIGHT,
+              0,
+              comMechTint
+            );
+            curY = mechTop;
+            nextMechY += COM_MECH_FLOOR_INTERVAL_METERS;
+          } else {
+            pushRealScaleWallQuad(
+              wallAccums.com,
+              ax, az, bx, bz,
+              curY, b.height,
+              outNx, outNz, edgeLen,
+              FACADE_TILE_METERS, FACADE_TILE_METERS,
+              (curY - renderBaseY) / FACADE_TILE_METERS,
+              tint
+            );
+            regularWallQuadCount++;
+            break;
           }
         }
-        continue;
       } else {
-        const nx = Math.abs(norm.getX(i));
+        // Strict 16m x 16m real-meter scale (5 floors x 3.2m) for res, pub, ind, com (<42m), raffles, theatre
+        pushRealScaleWallQuad(
+          wallAccums[primaryBucket],
+          ax, az, bx, bz,
+          renderBaseY, b.height,
+          outNx, outNz, edgeLen,
+          FACADE_TILE_METERS, FACADE_TILE_METERS,
+          0,
+          tint
+        );
+        regularWallQuadCount++;
+      }
+
+      // 2. ROOF PARAPET RIM WALL (女兒牆收邊) inset strictly INSIDE building footprint
+      if (hasParapet && edgeLen >= 1.2) {
+        const inNx = -outNx;
+        const inNz = -outNz;
+        const iAx = ax + inNx * parapetThick;
+        const iAz = az + inNz * parapetThick;
+        const iBx = bx + inNx * parapetThick;
+        const iBz = bz + inNz * parapetThick;
+        const pBot = b.height;
+        const pTop = b.height + parapetH;
+
+        // Outer parapet vertical face
+        pushRealScaleWallQuad(
+          parapetAccum,
+          ax, az, bx, bz,
+          pBot, pTop,
+          outNx, outNz, edgeLen,
+          8.0, 2.0, 0, parapetTint
+        );
+        // Inner parapet vertical face (reversed edge for inward normal)
+        pushRealScaleWallQuad(
+          parapetAccum,
+          iBx, iBz, iAx, iAz,
+          pBot, pTop,
+          inNx, inNz, edgeLen,
+          8.0, 2.0, 0, roofTint
+        );
+        // Parapet top coping cap (+Y upward)
+        const copTint = tint.clone().multiplyScalar(0.95);
+        parapetAccum.pos.push(
+          ax, pTop, az,
+          iAx, pTop, iAz,
+          iBx, pTop, iBz,
+          ax, pTop, az,
+          iBx, pTop, iBz,
+          bx, pTop, bz
+        );
+        for (let k = 0; k < 6; k++) {
+          parapetAccum.norm.push(0, 1, 0);
+          parapetAccum.col.push(copTint.r, copTint.g, copTint.b);
+        }
+        parapetAccum.uv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
+      }
+    }
+
+    // 3. ROOF CAP (+Y) & SOLID UNDERSIDE SOFFIT (-Y for the 67 elevated tunnel-through buildings)
+    const shape = new THREE.Shape();
+    shape.moveTo(poly[0][0], -poly[0][1]);
+    for (let i = 1; i < poly.length; i++) {
+      shape.lineTo(poly[i][0], -poly[i][1]);
+    }
+    shape.closePath();
+
+    const capGeo = new THREE.ShapeGeometry(shape, 1);
+    capGeo.rotateX(-Math.PI / 2);
+    const capPos = capGeo.attributes.position as THREE.BufferAttribute;
+    const capIdx = capGeo.index;
+    const triCount = capIdx ? Math.floor(capIdx.count / 3) : Math.floor(capPos.count / 3);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = capIdx ? capIdx.getX(t * 3) : t * 3;
+      const i1 = capIdx ? capIdx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = capIdx ? capIdx.getX(t * 3 + 2) : t * 3 + 2;
+      const x0 = capPos.getX(i0), z0 = capPos.getZ(i0);
+      const x1 = capPos.getX(i1), z1 = capPos.getZ(i1);
+      const x2 = capPos.getX(i2), z2 = capPos.getZ(i2);
+      const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+
+      // Guaranteed +Y upward roof cap at y = b.height
+      if (crossY < 0) {
+        roofAccum.pos.push(x0, b.height, z0, x1, b.height, z1, x2, b.height, z2);
+      } else {
+        roofAccum.pos.push(x0, b.height, z0, x2, b.height, z2, x1, b.height, z1);
+      }
+      for (let k = 0; k < 3; k++) {
+        roofAccum.norm.push(0, 1, 0);
+        roofAccum.col.push(roofTint.r, roofTint.g, roofTint.b);
+      }
+      roofAccum.uv.push(x0 * 0.05, z0 * 0.05, x1 * 0.05, z1 * 0.05, x2 * 0.05, z2 * 0.05);
+
+      // Guaranteed -Y downward concrete underside soffit for lifted tunnel-through buildings
+      if (renderBaseY > 0.1) {
+        if (crossY >= 0) {
+          roofAccum.pos.push(x0, renderBaseY, z0, x1, renderBaseY, z1, x2, renderBaseY, z2);
+        } else {
+          roofAccum.pos.push(x0, renderBaseY, z0, x2, renderBaseY, z2, x1, renderBaseY, z1);
+        }
         for (let k = 0; k < 3; k++) {
-          const vi = i + k;
-          const vx = pos.getX(vi);
-          const vy = pos.getY(vi);
-          const vz = pos.getZ(vi);
-          wPos.push(vx, vy, vz);
-          wNorm.push(norm.getX(vi), norm.getY(vi), norm.getZ(vi));
-          const uCoord = (nx > 0.5 ? vz : vx) / tileW;
-          const relY = vy - renderBaseY;
-          // Anchor ground-floor retail shopfront & awnings cleanly at base
-          const vCoord =
-            bucketKey === 'ret'
-              ? Math.min(0.99, relY / Math.max(24, extrudeDepth > 36 ? 36 : extrudeDepth))
-              : vy / tileH;
-          wUv.push(uCoord, vCoord);
-          wCol.push(tint.r, tint.g, tint.b);
+          roofAccum.norm.push(0, -1, 0);
+          roofAccum.col.push(soffitTint.r, soffitTint.g, soffitTint.b);
+        }
+        roofAccum.uv.push(x0 * 0.05, z0 * 0.05, x1 * 0.05, z1 * 0.05, x2 * 0.05, z2 * 0.05);
+      }
+    }
+    capGeo.dispose();
+
+    // 4. INSTANCED ROOFTOP PROPS (penthouses, cylindrical water tanks, HVAC units) — strictly inside roof polygon
+    if (b.height >= 14 && !b.isGrandTheatre && b.area >= 90) {
+      const bw = b.maxX - b.minX;
+      const bd = b.maxZ - b.minZ;
+      const mainPt = findSafeRoofPoint(b, 0, 0);
+
+      if (mainPt) {
+        const [mx, mz] = mainPt;
+        if (b.height >= 20 && !b.isRafflesTower) {
+          const capW = Math.min(11.5, Math.max(3.2, bw * 0.24));
+          const capD = Math.min(11.5, Math.max(3.2, bd * 0.24));
+          const capH = b.height > 90 ? 4.4 + (idx % 3) * 1.1 : 2.4 + (idx % 3) * 0.65;
+          rooftopPenthouses.push({
+            x: mx,
+            y: b.height + capH * 0.5,
+            z: mz,
+            sx: capW,
+            sy: capH,
+            sz: capD,
+          });
+          if (b.height > 36) {
+            beacons.push([mx, b.height + capH + 1.15, mz]);
+          }
+        } else if (b.isRafflesTower && b.height >= 240) {
+          beacons.push([mx, b.height + 5.2, mz]);
+        }
+
+        // Cylindrical rooftop water tank on residential / retail / low-mid buildings
+        if (
+          (b.category === 'res' || b.category === 'ret' || b.category === 'ind') &&
+          b.height <= 145 &&
+          bw >= 10 &&
+          bd >= 10
+        ) {
+          const offX = (idx % 2 === 0 ? 1 : -1) * Math.min(4.2, bw * 0.18);
+          const offZ = (idx % 3 === 0 ? 1 : -1) * Math.min(4.2, bd * 0.18);
+          const wtPt = findSafeRoofPoint(b, offX, offZ);
+          if (wtPt) {
+            const wtR = 1.05 + (idx % 3) * 0.28;
+            const wtH = 2.2 + (idx % 3) * 0.55;
+            rooftopWaterTanks.push({
+              x: wtPt[0],
+              y: b.height + wtH * 0.5,
+              z: wtPt[1],
+              r: wtR,
+              h: wtH,
+            });
+          }
+        }
+
+        // Compact HVAC chiller units on commercial, hotel, retail, public, and taller residential roofs
+        if (!b.isRafflesTower && bw >= 11 && bd >= 11) {
+          const hOffX = (idx % 2 === 0 ? -1 : 1) * Math.min(5.2, bw * 0.2);
+          const hOffZ = (idx % 3 === 1 ? -1 : 1) * Math.min(4.6, bd * 0.18);
+          const hPt = findSafeRoofPoint(b, hOffX, hOffZ);
+          if (hPt) {
+            const hH = 1.35 + (idx % 2) * 0.35;
+            rooftopHvacUnits.push({
+              x: hPt[0],
+              y: b.height + hH * 0.5,
+              z: hPt[1],
+              sx: 2.3,
+              sy: hH,
+              sz: 1.55,
+            });
+            const hPt2 = findSafeRoofPoint(b, hOffX + 2.8, hOffZ);
+            if (hPt2 && b.area >= 320) {
+              rooftopHvacUnits.push({
+                x: hPt2[0],
+                y: b.height + hH * 0.5,
+                z: hPt2[1],
+                sx: 2.1,
+                sy: hH,
+                sz: 1.45,
+              });
+            }
+          }
         }
       }
     }
-
-    if (wPos.length > 0) {
-      const wg = new THREE.BufferGeometry();
-      wg.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
-      wg.setAttribute('normal', new THREE.Float32BufferAttribute(wNorm, 3));
-      wg.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
-      wg.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
-      bucketArrays[bucketKey].push(wg);
-    }
-
-    if (rPos.length > 0) {
-      const rg = new THREE.BufferGeometry();
-      rg.setAttribute('position', new THREE.Float32BufferAttribute(rPos, 3));
-      rg.setAttribute('normal', new THREE.Float32BufferAttribute(rNorm, 3));
-      rg.setAttribute('uv', new THREE.Float32BufferAttribute(rUv, 2));
-      rg.setAttribute('color', new THREE.Float32BufferAttribute(rCol, 3));
-      roofGeos.push(rg);
-
-      // Rooftop mechanical parapet boxes & red aviation warning beacons (h > 25m)
-      if (b.height > 25 && !b.isGrandTheatre) {
-        const capW = Math.min(14, Math.max(3.6, (b.maxX - b.minX) * 0.28));
-        const capD = Math.min(14, Math.max(3.6, (b.maxZ - b.minZ) * 0.28));
-        const capH = b.height > 90 ? 5.5 + (idx % 4) * 1.4 : 2.6 + (idx % 3) * 0.8;
-        rooftopBoxes.push({
-          x: b.cx,
-          y: b.height + capH * 0.5,
-          z: b.cz,
-          sx: capW,
-          sy: capH,
-          sz: capD,
-        });
-        if (b.height > 32) {
-          beacons.push([b.cx, b.height + capH + 1.1, b.cz]);
-        }
-      }
-    }
-
-    extruded.dispose();
-    if (nonIdx !== extruded) nonIdx.dispose();
   }
 
   return {
     wallBuckets: {
-      com: safeMerge(bucketArrays.com),
-      ret: safeMerge(bucketArrays.ret),
-      res: safeMerge(bucketArrays.res),
-      pub: safeMerge(bucketArrays.pub),
-      ind: safeMerge(bucketArrays.ind),
-      raffles: safeMerge(bucketArrays.raffles),
-      theatre: safeMerge(bucketArrays.theatre),
+      com: finalizeColorAccum(wallAccums.com),
+      comMech: finalizeColorAccum(wallAccums.comMech),
+      ret: finalizeColorAccum(wallAccums.ret),
+      retGround: finalizeColorAccum(wallAccums.retGround),
+      res: finalizeColorAccum(wallAccums.res),
+      pub: finalizeColorAccum(wallAccums.pub),
+      ind: finalizeColorAccum(wallAccums.ind),
+      raffles: finalizeColorAccum(wallAccums.raffles),
+      theatre: finalizeColorAccum(wallAccums.theatre),
     },
-    skybridgeGeo: safeMerge(skybridgeGeos),
-    roofsGeo: safeMerge(roofGeos),
-    rooftopBoxes,
+    roofsGeo: finalizeColorAccum(roofAccum),
+    parapetsGeo: finalizeColorAccum(parapetAccum),
+    rooftopPenthouses,
+    rooftopWaterTanks,
+    rooftopHvacUnits,
     beacons,
+    stats: {
+      elevatedTunnelBuildingCount,
+      elevatedWithRetGroundCount,
+      regularWallQuadCount,
+      parapetBuildingCount,
+    },
+  };
+}
+
+/**
+ * Builds ALL wall-mounted Chinese Chongqing shop signs (horizontal fascia + vertical neon blades)
+ * into just 3 draw calls using 2 shared 1024x1024 Texture Atlases (ZERO blank color blocks!).
+ */
+function buildWallShopSignsGroup(
+  shopSigns: ShopSignSpec[],
+  maxAniso: number,
+  initialMode: LightingMode
+): {
+  group: THREE.Group;
+  applyLighting: (mode: LightingMode) => void;
+  disposables: Array<{ dispose: () => void }>;
+} {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  if (shopSigns.length === 0) {
+    return { group, applyLighting: () => {}, disposables };
+  }
+
+  const atlases = createShopSignAtlases(maxAniso);
+  disposables.push(atlases);
+
+  const getEm = (mode: LightingMode) =>
+    mode === 'night' ? 0.96 : mode === 'dusk' ? 0.48 : 0.06;
+
+  const hFaceMat = new THREE.MeshStandardMaterial({
+    map: atlases.horizontalMap,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: atlases.horizontalEmissive,
+    emissiveIntensity: getEm(initialMode),
+    roughness: 0.36,
+    metalness: 0.08,
+  });
+  const vFaceMat = new THREE.MeshStandardMaterial({
+    map: atlases.verticalMap,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: atlases.verticalEmissive,
+    emissiveIntensity: getEm(initialMode) * 1.08,
+    roughness: 0.32,
+    metalness: 0.1,
+  });
+  const housingMat = new THREE.MeshStandardMaterial({
+    color: 0x222730,
+    roughness: 0.56,
+    metalness: 0.45,
+  });
+  disposables.push(hFaceMat, vFaceMat, housingMat);
+
+  const hPos: number[] = [];
+  const hNorm: number[] = [];
+  const hUv: number[] = [];
+
+  const vPos: number[] = [];
+  const vNorm: number[] = [];
+  const vUv: number[] = [];
+
+  const bPos: number[] = [];
+  const bNorm: number[] = [];
+  const bUv: number[] = [];
+
+  const pushTexturedQuad = (
+    pos: number[],
+    norm: number[],
+    uv: number[],
+    bl: [number, number, number],
+    br: [number, number, number],
+    tr: [number, number, number],
+    tl: [number, number, number],
+    nx: number,
+    ny: number,
+    nz: number,
+    u0: number,
+    vBot: number,
+    u1: number,
+    vTop: number
+  ) => {
+    pos.push(...bl, ...br, ...tr, ...bl, ...tr, ...tl);
+    for (let i = 0; i < 6; i++) norm.push(nx, ny, nz);
+    uv.push(u0, vBot, u1, vBot, u1, vTop, u0, vBot, u1, vTop, u0, vTop);
+  };
+
+  for (const s of shopSigns) {
+    if (s.kind === 'horizontal') {
+      const col = s.slotIndex % SHOP_SIGN_ATLAS_H_COLS;
+      const row = Math.floor(s.slotIndex / SHOP_SIGN_ATLAS_H_COLS);
+      const padU = 6 / 1024;
+      const padV = 6 / 1024;
+      const u0 = col / SHOP_SIGN_ATLAS_H_COLS + padU;
+      const u1 = (col + 1) / SHOP_SIGN_ATLAS_H_COLS - padU;
+      const vTop = 1 - (row / SHOP_SIGN_ATLAS_H_ROWS + padV);
+      const vBot = 1 - ((row + 1) / SHOP_SIGN_ATLAS_H_ROWS - padV);
+
+      const hw = s.width * 0.5;
+      const halfThick = 0.07;
+      // Front face sits cleanly proud of the 0.14m aluminum sign box housing
+      const fx = s.x + s.outNx * (halfThick + 0.012);
+      const fz = s.z + s.outNz * (halfThick + 0.012);
+
+      // Left-to-right un-mirrored text from outside viewer looking at wall:
+      // Left edge (u=0) is +u tangent (toward B), Right edge (u=1) is -u tangent (toward A)
+      const bl: [number, number, number] = [fx + s.ux * hw, s.bottomY, fz + s.uz * hw];
+      const br: [number, number, number] = [fx - s.ux * hw, s.bottomY, fz - s.uz * hw];
+      const tr: [number, number, number] = [fx - s.ux * hw, s.topY, fz - s.uz * hw];
+      const tl: [number, number, number] = [fx + s.ux * hw, s.topY, fz + s.uz * hw];
+
+      pushTexturedQuad(
+        hPos, hNorm, hUv,
+        bl, br, tr, tl,
+        s.outNx, 0, s.outNz,
+        u0, vBot, u1, vTop
+      );
+
+      // Solid 0.14m dark aluminum housing box flush against the building wall
+      const yaw = Math.atan2(s.outNx, s.outNz);
+      pushBox(bPos, bNorm, bUv, s.x, s.y, s.z, s.width + 0.06, s.height + 0.06, halfThick * 2, yaw);
+    } else {
+      const col = s.slotIndex % SHOP_SIGN_ATLAS_V_COLS;
+      const row = Math.floor(s.slotIndex / SHOP_SIGN_ATLAS_V_COLS);
+      const padU = 6 / 1024;
+      const padV = 6 / 1024;
+      const u0 = col / SHOP_SIGN_ATLAS_V_COLS + padU;
+      const u1 = (col + 1) / SHOP_SIGN_ATLAS_V_COLS - padU;
+      const vTop = 1 - (row / SHOP_SIGN_ATLAS_V_ROWS + padV);
+      const vBot = 1 - ((row + 1) / SHOP_SIGN_ATLAS_V_ROWS - padV);
+
+      const hProj = s.width * 0.5;
+      const halfThick = 0.06;
+      const innerX = s.x - s.outNx * hProj;
+      const innerZ = s.z - s.outNz * hProj;
+      const outerX = s.x + s.outNx * hProj;
+      const outerZ = s.z + s.outNz * hProj;
+
+      // Side +u (facing drivers along -u): viewer right = +outN (inner -> outer)
+      const off1 = halfThick + 0.01;
+      pushTexturedQuad(
+        vPos, vNorm, vUv,
+        [innerX + s.ux * off1, s.bottomY, innerZ + s.uz * off1],
+        [outerX + s.ux * off1, s.bottomY, outerZ + s.uz * off1],
+        [outerX + s.ux * off1, s.topY, outerZ + s.uz * off1],
+        [innerX + s.ux * off1, s.topY, innerZ + s.uz * off1],
+        s.ux, 0, s.uz,
+        u0, vBot, u1, vTop
+      );
+
+      // Side -u (facing drivers along +u): viewer right = -outN (outer -> inner)
+      pushTexturedQuad(
+        vPos, vNorm, vUv,
+        [outerX - s.ux * off1, s.bottomY, outerZ - s.uz * off1],
+        [innerX - s.ux * off1, s.bottomY, innerZ - s.uz * off1],
+        [innerX - s.ux * off1, s.topY, innerZ - s.uz * off1],
+        [outerX - s.ux * off1, s.topY, outerZ - s.uz * off1],
+        -s.ux, 0, -s.uz,
+        u0, vBot, u1, vTop
+      );
+
+      // Dark metallic blade frame + twin mounting brackets anchored solidly into building wall
+      const yaw = Math.atan2(s.outNx, s.outNz);
+      pushBox(bPos, bNorm, bUv, s.x, s.y, s.z, halfThick * 2, s.height + 0.06, s.width + 0.04, yaw);
+      const brkX = innerX - s.outNx * 0.08;
+      const brkZ = innerZ - s.outNz * 0.08;
+      pushBox(bPos, bNorm, bUv, brkX, s.topY - 0.28, brkZ, 0.08, 0.08, 0.24, yaw);
+      pushBox(bPos, bNorm, bUv, brkX, s.bottomY + 0.28, brkZ, 0.08, 0.08, 0.24, yaw);
+    }
+  }
+
+  const makeGeo = (p: number[], n: number[], u: number[]) => {
+    if (p.length === 0) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
+    return g;
+  };
+
+  const hGeo = makeGeo(hPos, hNorm, hUv);
+  if (hGeo) {
+    group.add(new THREE.Mesh(hGeo, hFaceMat));
+    disposables.push(hGeo);
+  }
+  const vGeo = makeGeo(vPos, vNorm, vUv);
+  if (vGeo) {
+    group.add(new THREE.Mesh(vGeo, vFaceMat));
+    disposables.push(vGeo);
+  }
+  const bGeo = makeGeo(bPos, bNorm, bUv);
+  if (bGeo) {
+    group.add(new THREE.Mesh(bGeo, housingMat));
+    disposables.push(bGeo);
+  }
+
+  return {
+    group,
+    applyLighting: (mode: LightingMode) => {
+      const em = getEm(mode);
+      hFaceMat.emissiveIntensity = em;
+      vFaceMat.emissiveIntensity = em * 1.08;
+    },
+    disposables,
+  };
+}
+
+/**
+ * Landmark 1: Raffles City Chongqing "The Crystal" Curved Skybridge (水晶連廊) +
+ * elevated glass connector bridges to T3N & T4N + warm-white & cyan tech light bands.
+ */
+function buildRafflesCrystalLandmark(
+  buildings: NormalizedBuilding[],
+  crystalMat: THREE.MeshStandardMaterial,
+  initialMode: LightingMode
+): {
+  group: THREE.Group;
+  applyLighting: (mode: LightingMode) => void;
+  disposables: Array<{ dispose: () => void }>;
+  connectorCount: number;
+} {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const sb = buildings.find((b) => b.isFloatingSkybridge);
+  if (!sb || sb.p.length < 3) {
+    return { group, applyLighting: () => {}, disposables, connectorCount: 0 };
+  }
+
+  const yBase = 250.0; // Sits squarely atop the four 250m towers (T2, T3S, T4S, T5)
+  const yTop = 274.0;
+  const poly = ensureClockwiseXZ(sb.p);
+
+  const wallPos: number[] = [];
+  const wallNorm: number[] = [];
+  const wallUv: number[] = [];
+
+  const cyanBandPos: number[] = [];
+  const cyanBandNorm: number[] = [];
+  const cyanBandUv: number[] = [];
+
+  const warmBandPos: number[] = [];
+  const warmBandNorm: number[] = [];
+  const warmBandUv: number[] = [];
+
+  const silverCapPos: number[] = [];
+  const silverCapNorm: number[] = [];
+  const silverCapUv: number[] = [];
+
+  // 1. Curved glass diagrid side walls + upper cyan & lower warm-white glowing LED ribbons
+  let distAccum = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [ax, az] = poly[i];
+    const [bx, bz] = poly[(i + 1) % poly.length];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.2) continue;
+    const outNx = dz / len;
+    const outNz = -dx / len;
+    const u0 = distAccum / FACADE_TILE_METERS;
+    const u1 = (distAccum + len) / FACADE_TILE_METERS;
+    distAccum += len;
+    const v1 = (yTop - yBase) / FACADE_TILE_METERS;
+
+    // Main curved conservatory crystal glass wall
+    wallPos.push(
+      ax, yBase, az,
+      ax, yTop, az,
+      bx, yTop, bz,
+      ax, yBase, az,
+      bx, yTop, bz,
+      bx, yBase, bz
+    );
+    for (let k = 0; k < 6; k++) wallNorm.push(outNx, 0, outNz);
+    wallUv.push(u0, 0, u0, v1, u1, v1, u0, 0, u1, v1, u1, 0);
+
+    // Proud upper cyan-blue tech cornice LED ribbon (y = 272.2 .. 274.2)
+    const off = 0.28;
+    const cAx = ax + outNx * off, cAz = az + outNz * off;
+    const cBx = bx + outNx * off, cBz = bz + outNz * off;
+    cyanBandPos.push(
+      cAx, yTop - 1.8, cAz,
+      cAx, yTop + 0.2, cAz,
+      cBx, yTop + 0.2, cBz,
+      cAx, yTop - 1.8, cAz,
+      cBx, yTop + 0.2, cBz,
+      cBx, yTop - 1.8, cBz
+    );
+    for (let k = 0; k < 6; k++) cyanBandNorm.push(outNx, 0, outNz);
+    cyanBandUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
+
+    // Proud lower warm-white architectural soffit light band (y = 250.2 .. 252.2)
+    warmBandPos.push(
+      cAx, yBase + 0.2, cAz,
+      cAx, yBase + 2.2, cAz,
+      cBx, yBase + 2.2, cBz,
+      cAx, yBase + 0.2, cAz,
+      cBx, yBase + 2.2, cBz,
+      cBx, yBase + 0.2, cBz
+    );
+    for (let k = 0; k < 6; k++) warmBandNorm.push(outNx, 0, outNz);
+    warmBandUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
+  }
+
+  // 2. Curved top skylight canopy & bottom closed metallic soffit of the Crystal
+  const sbShape = new THREE.Shape();
+  sbShape.moveTo(poly[0][0], -poly[0][1]);
+  for (let i = 1; i < poly.length; i++) sbShape.lineTo(poly[i][0], -poly[i][1]);
+  sbShape.closePath();
+
+  const capGeo = new THREE.ShapeGeometry(sbShape, 1);
+  capGeo.rotateX(-Math.PI / 2);
+  const capPos = capGeo.attributes.position as THREE.BufferAttribute;
+  const capIdx = capGeo.index;
+  const triCount = capIdx ? Math.floor(capIdx.count / 3) : Math.floor(capPos.count / 3);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = capIdx ? capIdx.getX(t * 3) : t * 3;
+    const i1 = capIdx ? capIdx.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = capIdx ? capIdx.getX(t * 3 + 2) : t * 3 + 2;
+    const x0 = capPos.getX(i0), z0 = capPos.getZ(i0);
+    const x1 = capPos.getX(i1), z1 = capPos.getZ(i1);
+    const x2 = capPos.getX(i2), z2 = capPos.getZ(i2);
+    const crossY = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+
+    // Top skylight roof (+Y)
+    if (crossY < 0) silverCapPos.push(x0, yTop, z0, x1, yTop, z1, x2, yTop, z2);
+    else silverCapPos.push(x0, yTop, z0, x2, yTop, z2, x1, yTop, z1);
+    for (let k = 0; k < 3; k++) silverCapNorm.push(0, 1, 0);
+    silverCapUv.push(x0 / 16, z0 / 16, x1 / 16, z1 / 16, x2 / 16, z2 / 16);
+
+    // Bottom closed metallic belly (-Y, visible looking up from Qiansimen Bridge & Chaotianmen)
+    if (crossY >= 0) silverCapPos.push(x0, yBase, z0, x1, yBase, z1, x2, yBase, z2);
+    else silverCapPos.push(x0, yBase, z0, x2, yBase, z2, x1, yBase, z1);
+    for (let k = 0; k < 3; k++) silverCapNorm.push(0, -1, 0);
+    silverCapUv.push(x0 / 16, z0 / 16, x1 / 16, z1 / 16, x2 / 16, z2 / 16);
+  }
+  capGeo.dispose();
+
+  // 3. Two elevated sky-connector glass bridges linking T3S->T3N and T4S->T4N (real Raffles Chongqing layout!)
+  const findTower = (prefix: string) =>
+    buildings.find((b) => b.isRafflesTower && b.name && b.name.startsWith(prefix));
+  const pairs: Array<[NormalizedBuilding | undefined, NormalizedBuilding | undefined]> = [
+    [findTower('T3S'), findTower('T3N')],
+    [findTower('T4S'), findTower('T4N')],
+  ];
+  let connectorCount = 0;
+  for (const [fromT, toT] of pairs) {
+    if (!fromT || !toT) continue;
+    const dx = toT.cx - fromT.cx;
+    const dz = toT.cz - fromT.cz;
+    const len = Math.hypot(dx, dz);
+    if (len < 10) continue;
+    const midX = (fromT.cx + toT.cx) * 0.5;
+    const midZ = (fromT.cz + toT.cz) * 0.5;
+    const yaw = Math.atan2(dx, dz);
+    const connW = 13.5;
+    const connH = 12.5;
+    const connY = 259.5;
+    // Closed crystal connector tube
+    pushBox(wallPos, wallNorm, wallUv, midX, connY, midZ, connW, connH, len, yaw);
+    // Glowing cyan upper & warm lower light bands along connector flanks
+    pushBox(cyanBandPos, cyanBandNorm, cyanBandUv, midX, connY + connH * 0.5 - 0.6, midZ, connW + 0.5, 1.3, len * 0.92, yaw);
+    pushBox(warmBandPos, warmBandNorm, warmBandUv, midX, connY - connH * 0.5 + 0.6, midZ, connW + 0.5, 1.3, len * 0.92, yaw);
+    connectorCount++;
+  }
+
+  // 4. Sculpted curved silver-glass skylight crown spine running across T2 -> T3S -> T4S -> T5
+  const arcTowers = ['T2', 'T3S', 'T4S', 'T5']
+    .map(findTower)
+    .filter((t): t is NormalizedBuilding => Boolean(t));
+  for (let i = 0; i < arcTowers.length - 1; i++) {
+    const a = arcTowers[i];
+    const b = arcTowers[i + 1];
+    const dx = b.cx - a.cx;
+    const dz = b.cz - a.cz;
+    const len = Math.hypot(dx, dz);
+    if (len < 8) continue;
+    const mx = (a.cx + b.cx) * 0.5;
+    const mz = (a.cz + b.cz) * 0.5;
+    const yaw = Math.atan2(dx, dz);
+    // Gently arched glass conservatory roof ridge atop the Crystal
+    pushBox(silverCapPos, silverCapNorm, silverCapUv, mx, yTop + 2.4, mz, 16.5, 4.8, len + 18, yaw);
+    pushBox(cyanBandPos, cyanBandNorm, cyanBandUv, mx, yTop + 4.9, mz, 2.2, 0.9, len + 16, yaw);
+  }
+
+  const cyanLedMat = new THREE.MeshStandardMaterial({
+    color: 0xb6f6ff,
+    emissive: new THREE.Color(0x4beeff),
+    emissiveIntensity: initialMode === 'night' ? 1.85 : initialMode === 'dusk' ? 0.95 : 0.14,
+    roughness: 0.25,
+    metalness: 0.3,
+  });
+  const warmLedMat = new THREE.MeshStandardMaterial({
+    color: 0xfff4d6,
+    emissive: new THREE.Color(0xffdfa0),
+    emissiveIntensity: initialMode === 'night' ? 1.65 : initialMode === 'dusk' ? 0.85 : 0.12,
+    roughness: 0.28,
+    metalness: 0.25,
+  });
+  const silverCapMat = new THREE.MeshStandardMaterial({
+    color: 0xcbe0f2,
+    emissive: new THREE.Color(0x528db8),
+    emissiveIntensity: initialMode === 'night' ? 0.35 : initialMode === 'dusk' ? 0.18 : 0.02,
+    roughness: 0.3,
+    metalness: 0.72,
+    envMapIntensity: 0.85,
+  });
+  disposables.push(cyanLedMat, warmLedMat, silverCapMat);
+
+  const addBuf = (p: number[], n: number[], u: number[], mat: THREE.Material) => {
+    if (p.length === 0) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
+    group.add(new THREE.Mesh(g, mat));
+    disposables.push(g);
+  };
+
+  addBuf(wallPos, wallNorm, wallUv, crystalMat);
+  addBuf(silverCapPos, silverCapNorm, silverCapUv, silverCapMat);
+  addBuf(cyanBandPos, cyanBandNorm, cyanBandUv, cyanLedMat);
+  addBuf(warmBandPos, warmBandNorm, warmBandUv, warmLedMat);
+
+  return {
+    group,
+    applyLighting: (mode: LightingMode) => {
+      cyanLedMat.emissiveIntensity = mode === 'night' ? 1.9 : mode === 'dusk' ? 0.95 : 0.14;
+      warmLedMat.emissiveIntensity = mode === 'night' ? 1.7 : mode === 'dusk' ? 0.85 : 0.12;
+      silverCapMat.emissiveIntensity = mode === 'night' ? 0.35 : mode === 'dusk' ? 0.18 : 0.02;
+    },
+    disposables,
+    connectorCount,
+  };
+}
+
+/**
+ * Landmark 2: Chongqing Grand Theatre (重慶大劇院) cantilevered crystalline sculptural upper shell
+ * rising atop its Jiangbeizui footprint with faceted pale cyan-gray glass planes & glowing night ribs.
+ */
+function buildGrandTheatreSculpture(
+  buildings: NormalizedBuilding[],
+  theatreMat: THREE.MeshStandardMaterial,
+  initialMode: LightingMode
+): {
+  group: THREE.Group;
+  applyLighting: (mode: LightingMode) => void;
+  disposables: Array<{ dispose: () => void }>;
+  built: boolean;
+} {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  const gt = buildings.find((b) => b.isGrandTheatre);
+  if (!gt) {
+    return { group, applyLighting: () => {}, disposables, built: false };
+  }
+
+  const baseY = gt.height; // 25m
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const col: number[] = [];
+
+  const ribPos: number[] = [];
+  const ribNorm: number[] = [];
+  const ribUv: number[] = [];
+
+  // Push a crisp faceted sculptural triangle with real-meter UVs and outward normal
+  const pushFacetTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    tintHex: number
+  ) => {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    const clr = new THREE.Color(tintHex);
+    pos.push(...a, ...b, ...c);
+    norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    col.push(clr.r, clr.g, clr.b, clr.r, clr.g, clr.b, clr.r, clr.g, clr.b);
+    // Planar real-meter UVs so faceted glass modules stay crisp & unstretched
+    const useX = Math.abs(nx) < 0.7;
+    uv.push(
+      (useX ? a[0] : a[2]) / FACADE_TILE_METERS, a[1] / FACADE_TILE_METERS,
+      (useX ? b[0] : b[2]) / FACADE_TILE_METERS, b[1] / FACADE_TILE_METERS,
+      (useX ? c[0] : c[2]) / FACADE_TILE_METERS, c[1] / FACADE_TILE_METERS
+    );
+  };
+
+  // Helper: build an angular, slanted faceted "crystalline ark" prism volume cleanly above y = baseY
+  const addCrystallineArk = (
+    cx: number,
+    cz: number,
+    halfLenX: number,
+    halfWidZ: number,
+    hWest: number,
+    hEast: number,
+    prowOffsetX: number,
+    ridgeShiftZ: number
+  ) => {
+    const xW = cx - halfLenX;
+    const xE = cx + halfLenX;
+    const zN = cz - halfWidZ;
+    const zS = cz + halfWidZ;
+
+    // 4 base corners at y = baseY - 0.5 (embedded cleanly into base volume)
+    const y0 = baseY - 0.5;
+    const bWN: [number, number, number] = [xW, y0, zN];
+    const bWS: [number, number, number] = [xW, y0, zS];
+    const bEN: [number, number, number] = [xE, y0, zN];
+    const bES: [number, number, number] = [xE, y0, zS];
+
+    // 4 sculpted overhanging top ridge/shoulder vertices (angular asymmetrical crystalline ark silhouette!)
+    const tWN: [number, number, number] = [xW + prowOffsetX, baseY + hWest * 0.82, zN + halfWidZ * 0.28];
+    const tWS: [number, number, number] = [xW + prowOffsetX * 1.15, baseY + hWest, zS - halfWidZ * 0.22 + ridgeShiftZ];
+    const tEN: [number, number, number] = [xE - prowOffsetX * 0.4, baseY + hEast * 0.86, zN + halfWidZ * 0.24];
+    const tES: [number, number, number] = [xE + prowOffsetX * 0.3, baseY + hEast, zS - halfWidZ * 0.26 + ridgeShiftZ];
+
+    // South river-facing faceted glass slope (faces directly toward Qiansimen Bridge!)
+    pushFacetTri(bWS, bES, tES, 0xe8fcfc);
+    pushFacetTri(bWS, tES, tWS, 0xd8f5f6);
+    // North landward faceted slope
+    pushFacetTri(bEN, bWN, tWN, 0xc8ebeb);
+    pushFacetTri(bEN, tWN, tEN, 0xd6f3f4);
+    // West cantilevered crystalline prow (faces Qiansimen Bridge approach!)
+    pushFacetTri(bWN, bWS, tWS, 0xf0ffff);
+    pushFacetTri(bWN, tWS, tWN, 0xd4f0f2);
+    // East rear prow
+    pushFacetTri(bES, bEN, tEN, 0xcce8ea);
+    pushFacetTri(bES, tEN, tES, 0xe0f8f8);
+    // Faceted sloped crystalline roof deck
+    pushFacetTri(tWS, tES, tEN, 0xdff8fa);
+    pushFacetTri(tWS, tEN, tWN, 0xc6e9ec);
+
+    // Glowing architectural contour ribs hugging the exact 3D sloped crystalline roof ridges
+    const addEdgeRib = (p1: [number, number, number], p2: [number, number, number]) => {
+      const rdx = p2[0] - p1[0];
+      const rdz = p2[2] - p1[2];
+      const hLen = Math.hypot(rdx, rdz);
+      if (hLen < 1) return;
+      pushSlopedPrism(
+        ribPos,
+        ribNorm,
+        ribUv,
+        p1[0],
+        p1[1] - 0.12,
+        p1[1] + 0.85,
+        p1[2],
+        p2[0],
+        p2[1] - 0.12,
+        p2[1] + 0.85,
+        p2[2],
+        0.55,
+        rdx / hLen,
+        rdz / hLen
+      );
+    };
+    addEdgeRib(tWS, tES);
+    addEdgeRib(tWN, tEN);
+    addEdgeRib(tWS, tWN);
+    addEdgeRib(tES, tEN);
+  };
+
+  // Primary Grand Hall sculpted glass ark (rises to y = 55m, unmistakable from Qiansimen Bridge!)
+  addCrystallineArk(gt.cx + 18, gt.cz + 2, 74, 34, 21, 30, -10, 3.5);
+  // Secondary West Chamber Hall angled crystalline prow (rises to y = 42m, stepping down toward riverfront)
+  addCrystallineArk(gt.cx - 64, gt.cz + 4, 44, 26, 17, 13, -12, -2.5);
+
+  const sculptGeo = new THREE.BufferGeometry();
+  sculptGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  sculptGeo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  sculptGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  sculptGeo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  group.add(new THREE.Mesh(sculptGeo, theatreMat));
+  disposables.push(sculptGeo);
+
+  const ribMat = new THREE.MeshStandardMaterial({
+    color: 0xcdf7fa,
+    emissive: new THREE.Color(0x52e8ff),
+    emissiveIntensity: initialMode === 'night' ? 1.55 : initialMode === 'dusk' ? 0.78 : 0.12,
+    roughness: 0.24,
+    metalness: 0.5,
+  });
+  disposables.push(ribMat);
+
+  if (ribPos.length > 0) {
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.Float32BufferAttribute(ribPos, 3));
+    rGeo.setAttribute('normal', new THREE.Float32BufferAttribute(ribNorm, 3));
+    rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ribUv, 2));
+    group.add(new THREE.Mesh(rGeo, ribMat));
+    disposables.push(rGeo);
+  }
+
+  return {
+    group,
+    applyLighting: (mode: LightingMode) => {
+      ribMat.emissiveIntensity = mode === 'night' ? 1.6 : mode === 'dusk' ? 0.8 : 0.12;
+    },
+    disposables,
+    built: true,
+  };
+}
+
+/**
+ * Landmark 3: Jiefangbei Monument Tower (解放碑 · 人民解放紀念碑)
+ * Properly proportioned octagonal light-gray Chongqing stone monument in Jiefangbei center square,
+ * complete with stepped stone plaza terrace, inscribed plaque, 4 illuminated clock dials & finial spire.
+ */
+function buildJiefangbeiMonument(
+  anchor: JiefangbeiMonumentAnchor | null,
+  maxAniso: number,
+  initialMode: LightingMode
+): {
+  group: THREE.Group;
+  applyLighting: (mode: LightingMode) => void;
+  disposables: Array<{ dispose: () => void }>;
+  built: boolean;
+} {
+  const group = new THREE.Group();
+  const disposables: Array<{ dispose: () => void }> = [];
+  if (!anchor) {
+    return { group, applyLighting: () => {}, disposables, built: false };
+  }
+
+  const monument = new THREE.Group();
+  monument.position.set(anchor.x, 0, anchor.z);
+
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0xd9d5cb,
+    roughness: 0.78,
+    metalness: 0.06,
+    emissive: new THREE.Color(0x4a4234),
+    emissiveIntensity: initialMode === 'night' ? 0.28 : initialMode === 'dusk' ? 0.16 : 0.0,
+  });
+  const baseStoneMat = new THREE.MeshStandardMaterial({
+    color: 0xc2bcb0,
+    roughness: 0.84,
+    metalness: 0.05,
+    emissive: new THREE.Color(0x3a342a),
+    emissiveIntensity: initialMode === 'night' ? 0.2 : initialMode === 'dusk' ? 0.1 : 0.0,
+  });
+  const bronzeMat = new THREE.MeshStandardMaterial({
+    color: 0x6b5c43,
+    roughness: 0.42,
+    metalness: 0.72,
+  });
+  const clockTex = createJiefangbeiClockTexture(maxAniso);
+  const clockMat = new THREE.MeshStandardMaterial({
+    map: clockTex,
+    emissive: new THREE.Color(0xfff0c8),
+    emissiveMap: clockTex,
+    emissiveIntensity: initialMode === 'night' ? 1.15 : initialMode === 'dusk' ? 0.58 : 0.08,
+    roughness: 0.3,
+    metalness: 0.1,
+  });
+  const plaqueTex = createJiefangbeiPlaqueTexture(maxAniso);
+  const plaqueMat = new THREE.MeshStandardMaterial({
+    map: plaqueTex,
+    emissive: new THREE.Color(0xffe8c2),
+    emissiveMap: plaqueTex,
+    emissiveIntensity: initialMode === 'night' ? 0.42 : initialMode === 'dusk' ? 0.2 : 0.02,
+    roughness: 0.7,
+    metalness: 0.05,
+  });
+  const spireLightMat = new THREE.MeshBasicMaterial({
+    color: 0xffe494,
+  });
+  disposables.push(
+    stoneMat,
+    baseStoneMat,
+    bronzeMat,
+    clockTex,
+    clockMat,
+    plaqueTex,
+    plaqueMat,
+    spireLightMat
+  );
+
+  // 1. Stepped circular granite plaza terrace filling the monument footprint cleanly
+  const rOuter = anchor.pedestalRadius;
+  const stepSpecs: Array<[number, number, number]> = [
+    [rOuter, 0.48, 0.24],
+    [rOuter * 0.84, 0.46, 0.71],
+    [rOuter * 0.68, 0.56, 1.22],
+  ];
+  for (const [rad, h, cy] of stepSpecs) {
+    const geo = new THREE.CylinderGeometry(rad, rad + 0.18, h, 20);
+    const mesh = new THREE.Mesh(geo, baseStoneMat);
+    mesh.position.y = cy;
+    monument.add(mesh);
+    disposables.push(geo);
+  }
+
+  // 2. Monumental octagonal lower pedestal (y = 1.5 .. 6.2m)
+  const pedLowerGeo = new THREE.CylinderGeometry(4.2, 4.75, 2.7, 8);
+  const pedLower = new THREE.Mesh(pedLowerGeo, baseStoneMat);
+  pedLower.position.y = 2.85;
+  pedLower.rotation.y = Math.PI / 8;
+
+  const pedUpperGeo = new THREE.CylinderGeometry(3.25, 3.85, 2.2, 8);
+  const pedUpper = new THREE.Mesh(pedUpperGeo, stoneMat);
+  pedUpper.position.y = 5.3;
+  pedUpper.rotation.y = Math.PI / 8;
+
+  const pedCorniceGeo = new THREE.CylinderGeometry(3.55, 3.35, 0.45, 8);
+  const pedCornice = new THREE.Mesh(pedCorniceGeo, stoneMat);
+  pedCornice.position.y = 6.45;
+  pedCornice.rotation.y = Math.PI / 8;
+  monument.add(pedLower, pedUpper, pedCornice);
+  disposables.push(pedLowerGeo, pedUpperGeo, pedCorniceGeo);
+
+  // 3. Slender tapered octagonal light-gray stone tower shaft (y = 6.6 .. 23.2m)
+  const shaftGeo = new THREE.CylinderGeometry(2.05, 2.55, 16.6, 8);
+  const shaft = new THREE.Mesh(shaftGeo, stoneMat);
+  shaft.position.y = 14.9;
+  shaft.rotation.y = Math.PI / 8;
+  monument.add(shaft);
+  disposables.push(shaftGeo);
+
+  // Inscribed vertical stone plaque ("人民解放紀念碑") on south (+Z) & north (-Z) shaft faces
+  const plaqueGeo = new THREE.PlaneGeometry(1.18, 4.8);
+  for (const dir of [1, -1]) {
+    const pq = new THREE.Mesh(plaqueGeo, plaqueMat);
+    pq.position.set(0, 14.6, dir * 2.22);
+    if (dir === -1) pq.rotation.y = Math.PI;
+    monument.add(pq);
+  }
+  disposables.push(plaqueGeo);
+
+  // 4. Projecting octagonal observation cornice balcony (y = 23.2 .. 24.3m)
+  const balcGeo = new THREE.CylinderGeometry(2.95, 2.35, 0.72, 8);
+  const balc = new THREE.Mesh(balcGeo, stoneMat);
+  balc.position.y = 23.56;
+  balc.rotation.y = Math.PI / 8;
+  const balcRimGeo = new THREE.CylinderGeometry(3.05, 3.05, 0.34, 8);
+  const balcRim = new THREE.Mesh(balcRimGeo, baseStoneMat);
+  balcRim.position.y = 24.08;
+  balcRim.rotation.y = Math.PI / 8;
+  monument.add(balc, balcRim);
+  disposables.push(balcGeo, balcRimGeo);
+
+  // 5. Four-Sided Clock Chamber (y = 24.2 .. 27.6m) with 4 illuminated clock dials (N/S/E/W)
+  const clockChamberGeo = new THREE.CylinderGeometry(2.12, 2.18, 3.4, 8);
+  const clockChamber = new THREE.Mesh(clockChamberGeo, stoneMat);
+  clockChamber.position.y = 25.9;
+  clockChamber.rotation.y = Math.PI / 8;
+  monument.add(clockChamber);
+  disposables.push(clockChamberGeo);
+
+  const dialGeo = new THREE.CircleGeometry(1.06, 20);
+  const dialRingGeo = new THREE.CylinderGeometry(1.14, 1.14, 0.16, 20);
+  dialRingGeo.rotateX(Math.PI / 2);
+  const dialR = 2.02;
+  for (let i = 0; i < 4; i++) {
+    const angle = i * (Math.PI / 2);
+    const dialGroup = new THREE.Group();
+    dialGroup.position.set(Math.sin(angle) * dialR, 25.9, Math.cos(angle) * dialR);
+    dialGroup.rotation.y = angle;
+    const ring = new THREE.Mesh(dialRingGeo, bronzeMat);
+    const face = new THREE.Mesh(dialGeo, clockMat);
+    face.position.z = 0.09;
+    dialGroup.add(ring, face);
+    monument.add(dialGroup);
+  }
+  disposables.push(dialGeo, dialRingGeo);
+
+  // 6. Octagonal crown cap, bronze spire mast & soft warm finial glow (y = 27.6 .. 31.8m)
+  const capGeo = new THREE.CylinderGeometry(0.65, 2.25, 1.55, 8);
+  const cap = new THREE.Mesh(capGeo, baseStoneMat);
+  cap.position.y = 28.38;
+  cap.rotation.y = Math.PI / 8;
+  const mastGeo = new THREE.CylinderGeometry(0.08, 0.16, 2.7, 8);
+  const mast = new THREE.Mesh(mastGeo, bronzeMat);
+  mast.position.y = 30.25;
+  const orbGeo = new THREE.SphereGeometry(0.32, 10, 8);
+  const orb = new THREE.Mesh(orbGeo, spireLightMat);
+  orb.position.y = 31.7;
+  monument.add(cap, mast, orb);
+  disposables.push(capGeo, mastGeo, orbGeo);
+
+  group.add(monument);
+
+  return {
+    group,
+    applyLighting: (mode: LightingMode) => {
+      stoneMat.emissiveIntensity = mode === 'night' ? 0.28 : mode === 'dusk' ? 0.16 : 0.0;
+      baseStoneMat.emissiveIntensity = mode === 'night' ? 0.2 : mode === 'dusk' ? 0.1 : 0.0;
+      clockMat.emissiveIntensity = mode === 'night' ? 1.2 : mode === 'dusk' ? 0.6 : 0.08;
+      plaqueMat.emissiveIntensity = mode === 'night' ? 0.42 : mode === 'dusk' ? 0.2 : 0.02;
+      spireLightMat.color.setHex(mode === 'day' ? 0xe6d4a2 : 0xffe494);
+    },
+    disposables,
+    built: true,
   };
 }
 
@@ -2203,7 +3319,7 @@ export function buildCityWorld(
   root.add(signageRig.group);
   disposables.push(...signageRig.disposables);
 
-  // Categorized Buildings (5 facade sets + Raffles City + Grand Theatre) + rooftop boxes & aviation beacons
+  // Categorized Buildings (5 strict 16m x 16m facade sets + retGround + comMech + Raffles + Grand Theatre)
   const facadeLib = createFacadeTextureLibrary(maxAniso);
   disposables.push(facadeLib);
 
@@ -2216,9 +3332,18 @@ export function buildCityWorld(
       emissiveMap: facadeLib.byCategory.com.emissiveMap,
       emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity,
       roughnessMap: facadeLib.byCategory.com.roughnessMap,
-      roughness: 0.62,
-      metalness: 0.34,
-      envMapIntensity: 0.52,
+      roughness: 0.56,
+      metalness: 0.36,
+      envMapIntensity: 0.58,
+    }),
+    comMech: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.comMech.map,
+      roughnessMap: facadeLib.comMech.roughnessMap,
+      roughness: 0.82,
+      metalness: 0.28,
+      envMapIntensity: 0.24,
     }),
     ret: new THREE.MeshStandardMaterial({
       color: LIGHTING_PRESETS[initialMode].buildingTint,
@@ -2226,11 +3351,23 @@ export function buildCityWorld(
       map: facadeLib.byCategory.ret.map,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: facadeLib.byCategory.ret.emissiveMap,
-      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.15,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.05,
       roughnessMap: facadeLib.byCategory.ret.roughnessMap,
       roughness: 0.72,
       metalness: 0.14,
       envMapIntensity: 0.32,
+    }),
+    retGround: new THREE.MeshStandardMaterial({
+      color: LIGHTING_PRESETS[initialMode].buildingTint,
+      vertexColors: true,
+      map: facadeLib.retGround.map,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: facadeLib.retGround.emissiveMap,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.12,
+      roughnessMap: facadeLib.retGround.roughnessMap,
+      roughness: 0.62,
+      metalness: 0.18,
+      envMapIntensity: 0.42,
     }),
     res: new THREE.MeshStandardMaterial({
       color: LIGHTING_PRESETS[initialMode].buildingTint,
@@ -2238,7 +3375,7 @@ export function buildCityWorld(
       map: facadeLib.byCategory.res.map,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: facadeLib.byCategory.res.emissiveMap,
-      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.95,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.92,
       roughnessMap: facadeLib.byCategory.res.roughnessMap,
       roughness: 0.84,
       metalness: 0.08,
@@ -2250,7 +3387,7 @@ export function buildCityWorld(
       map: facadeLib.byCategory.pub.map,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: facadeLib.byCategory.pub.emissiveMap,
-      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.9,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.88,
       roughnessMap: facadeLib.byCategory.pub.roughnessMap,
       roughness: 0.7,
       metalness: 0.2,
@@ -2262,35 +3399,35 @@ export function buildCityWorld(
       map: facadeLib.byCategory.ind.map,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: facadeLib.byCategory.ind.emissiveMap,
-      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.6,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 0.58,
       roughnessMap: facadeLib.byCategory.ind.roughnessMap,
       roughness: 0.88,
-      metalness: 0.12,
+      metalness: 0.1,
       envMapIntensity: 0.16,
     }),
     raffles: new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       map: facadeLib.raffles.map,
-      emissive: new THREE.Color(0xbceeff),
+      emissive: new THREE.Color(0xd2f4ff),
       emissiveMap: facadeLib.raffles.emissiveMap,
-      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.1,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.12,
       roughnessMap: facadeLib.raffles.roughnessMap,
-      roughness: 0.24,
-      metalness: 0.65,
-      envMapIntensity: 0.9,
+      roughness: 0.22,
+      metalness: 0.68,
+      envMapIntensity: 0.92,
     }),
     theatre: new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       map: facadeLib.theatre.map,
-      emissive: new THREE.Color(0x98ffe8),
+      emissive: new THREE.Color(0x9efcf5),
       emissiveMap: facadeLib.theatre.emissiveMap,
-      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.0,
+      emissiveIntensity: LIGHTING_PRESETS[initialMode].windowEmissiveIntensity * 1.05,
       roughnessMap: facadeLib.theatre.roughnessMap,
       roughness: 0.22,
-      metalness: 0.58,
-      envMapIntensity: 0.85,
+      metalness: 0.54,
+      envMapIntensity: 0.88,
     }),
   };
   const buildingWallMat = facadeMaterials.com;
@@ -2301,18 +3438,29 @@ export function buildCityWorld(
     metalness: 0.04,
     envMapIntensity: 0.15,
   });
-  const skybridgeMat = new THREE.MeshStandardMaterial({
-    color: 0xdff6ff,
-    emissive: new THREE.Color(0x7be4ff),
-    emissiveIntensity: initialMode === 'night' ? 1.45 : initialMode === 'dusk' ? 0.72 : 0.15,
-    roughness: 0.18,
-    metalness: 0.75,
-    envMapIntensity: 1.0,
+  const parapetMat = new THREE.MeshStandardMaterial({
+    color: LIGHTING_PRESETS[initialMode].buildingTint,
+    vertexColors: true,
+    roughness: 0.84,
+    metalness: 0.1,
+    envMapIntensity: 0.2,
   });
-  disposables.push(...Object.values(facadeMaterials), buildingRoofMat, skybridgeMat);
+  const rafflesCrystalMat = new THREE.MeshStandardMaterial({
+    color: 0xeaf7ff,
+    map: facadeLib.rafflesCrystal.map,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: facadeLib.rafflesCrystal.emissiveMap,
+    emissiveIntensity: initialMode === 'night' ? 1.38 : initialMode === 'dusk' ? 0.68 : 0.12,
+    roughnessMap: facadeLib.rafflesCrystal.roughnessMap,
+    roughness: 0.2,
+    metalness: 0.62,
+    envMapIntensity: 0.95,
+  });
+  disposables.push(...Object.values(facadeMaterials), buildingRoofMat, parapetMat, rafflesCrystalMat);
 
-  // Ensure tunnel-avoidance classification (elevated tunnel-through buildings & 22m clear portal exits)
+  // Ensure tunnel-avoidance classification (67 elevated tunnel-through buildings & 22m clear portal exits)
   applyBuildingTunnelClearance(map.buildings, map.roads, getMapTunnelNetwork(map));
+  const cityDetails = buildCityDetailsPlan(map, roadDetails);
   const bGeos = buildCategorizedBuildingGeometries(map.buildings);
   for (const key of Object.keys(bGeos.wallBuckets) as FacadeBucketKey[]) {
     const geo = bGeos.wallBuckets[key];
@@ -2322,41 +3470,115 @@ export function buildCityWorld(
       disposables.push(geo);
     }
   }
-  if (bGeos.skybridgeGeo) {
-    const sbMesh = new THREE.Mesh(bGeos.skybridgeGeo, skybridgeMat);
-    root.add(sbMesh);
-    disposables.push(bGeos.skybridgeGeo);
-  }
   if (bGeos.roofsGeo) {
     const roofsMesh = new THREE.Mesh(bGeos.roofsGeo, buildingRoofMat);
     root.add(roofsMesh);
     disposables.push(bGeos.roofsGeo);
   }
+  if (bGeos.parapetsGeo) {
+    const parapetsMesh = new THREE.Mesh(bGeos.parapetsGeo, parapetMat);
+    root.add(parapetsMesh);
+    disposables.push(bGeos.parapetsGeo);
+  }
 
-  // Instanced rooftop equipment boxes
-  if (bGeos.rooftopBoxes.length > 0) {
+  // Iconic Chongqing Landmarks: Raffles Crystal Skybridge + Grand Theatre Sculpture + Jiefangbei Monument
+  const rafflesCrystalRig = buildRafflesCrystalLandmark(
+    map.buildings,
+    rafflesCrystalMat,
+    initialMode
+  );
+  root.add(rafflesCrystalRig.group);
+  disposables.push(...rafflesCrystalRig.disposables);
+
+  const grandTheatreRig = buildGrandTheatreSculpture(
+    map.buildings,
+    facadeMaterials.theatre,
+    initialMode
+  );
+  root.add(grandTheatreRig.group);
+  disposables.push(...grandTheatreRig.disposables);
+
+  const jiefangbeiRig = buildJiefangbeiMonument(
+    cityDetails.jiefangbeiMonument,
+    maxAniso,
+    initialMode
+  );
+  root.add(jiefangbeiRig.group);
+  disposables.push(...jiefangbeiRig.disposables);
+
+  // Wall-mounted authentic Chinese Chongqing shop signs (horizontal fascia + vertical hanging neon blades)
+  const wallShopSignsRig = buildWallShopSignsGroup(
+    cityDetails.shopSigns,
+    maxAniso,
+    initialMode
+  );
+  root.add(wallShopSignsRig.group);
+  disposables.push(...wallShopSignsRig.disposables);
+
+  // Instanced Rooftop Props: (1) Mechanical Penthouses, (2) Cylindrical Water Tanks, (3) HVAC Chiller Units
+  const dummyRoof = new THREE.Object3D();
+  if (bGeos.rooftopPenthouses.length > 0) {
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
     const boxMat = new THREE.MeshStandardMaterial({
-      color: 0x4b5260,
-      roughness: 0.85,
-      metalness: 0.18,
+      color: 0x67707e,
+      roughness: 0.84,
+      metalness: 0.16,
     });
-    const inst = new THREE.InstancedMesh(boxGeo, boxMat, bGeos.rooftopBoxes.length);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < bGeos.rooftopBoxes.length; i++) {
-      const rb = bGeos.rooftopBoxes[i];
-      dummy.position.set(rb.x, rb.y, rb.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(rb.sx, rb.sy, rb.sz);
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
+    const inst = new THREE.InstancedMesh(boxGeo, boxMat, bGeos.rooftopPenthouses.length);
+    for (let i = 0; i < bGeos.rooftopPenthouses.length; i++) {
+      const rb = bGeos.rooftopPenthouses[i];
+      dummyRoof.position.set(rb.x, rb.y, rb.z);
+      dummyRoof.rotation.set(0, 0, 0);
+      dummyRoof.scale.set(rb.sx, rb.sy, rb.sz);
+      dummyRoof.updateMatrix();
+      inst.setMatrixAt(i, dummyRoof.matrix);
     }
     inst.instanceMatrix.needsUpdate = true;
     root.add(inst);
     disposables.push(boxGeo, boxMat);
   }
+  if (bGeos.rooftopWaterTanks.length > 0) {
+    const tankGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+    const tankMat = new THREE.MeshStandardMaterial({
+      color: 0xa6b0bc,
+      roughness: 0.45,
+      metalness: 0.52,
+    });
+    const inst = new THREE.InstancedMesh(tankGeo, tankMat, bGeos.rooftopWaterTanks.length);
+    for (let i = 0; i < bGeos.rooftopWaterTanks.length; i++) {
+      const wt = bGeos.rooftopWaterTanks[i];
+      dummyRoof.position.set(wt.x, wt.y, wt.z);
+      dummyRoof.rotation.set(0, 0, 0);
+      dummyRoof.scale.set(wt.r, wt.h, wt.r);
+      dummyRoof.updateMatrix();
+      inst.setMatrixAt(i, dummyRoof.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    root.add(inst);
+    disposables.push(tankGeo, tankMat);
+  }
+  if (bGeos.rooftopHvacUnits.length > 0) {
+    const hvacGeo = new THREE.BoxGeometry(1, 1, 1);
+    const hvacMat = new THREE.MeshStandardMaterial({
+      color: 0x8a939e,
+      roughness: 0.62,
+      metalness: 0.38,
+    });
+    const inst = new THREE.InstancedMesh(hvacGeo, hvacMat, bGeos.rooftopHvacUnits.length);
+    for (let i = 0; i < bGeos.rooftopHvacUnits.length; i++) {
+      const hu = bGeos.rooftopHvacUnits[i];
+      dummyRoof.position.set(hu.x, hu.y, hu.z);
+      dummyRoof.rotation.set(0, 0, 0);
+      dummyRoof.scale.set(hu.sx, hu.sy, hu.sz);
+      dummyRoof.updateMatrix();
+      inst.setMatrixAt(i, dummyRoof.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    root.add(inst);
+    disposables.push(hvacGeo, hvacMat);
+  }
 
-  // Instanced red aviation warning beacons on tall buildings (h > 32m)
+  // Instanced red aviation warning beacons on tall buildings (h > 36m)
   const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2f24 });
   let beaconMesh: THREE.InstancedMesh | null = null;
   if (bGeos.beacons.length > 0) {
@@ -2442,18 +3664,27 @@ export function buildCityWorld(
 
     facadeMaterials.com.color.setHex(cfg.buildingTint);
     facadeMaterials.com.emissiveIntensity = cfg.windowEmissiveIntensity;
+    facadeMaterials.comMech.color.setHex(cfg.buildingTint);
     facadeMaterials.ret.color.setHex(cfg.buildingTint);
-    facadeMaterials.ret.emissiveIntensity = cfg.windowEmissiveIntensity * 1.15;
+    facadeMaterials.ret.emissiveIntensity = cfg.windowEmissiveIntensity * 1.05;
+    facadeMaterials.retGround.color.setHex(cfg.buildingTint);
+    facadeMaterials.retGround.emissiveIntensity = cfg.windowEmissiveIntensity * 1.15;
     facadeMaterials.res.color.setHex(cfg.buildingTint);
-    facadeMaterials.res.emissiveIntensity = cfg.windowEmissiveIntensity * 0.95;
+    facadeMaterials.res.emissiveIntensity = cfg.windowEmissiveIntensity * 0.92;
     facadeMaterials.pub.color.setHex(cfg.buildingTint);
-    facadeMaterials.pub.emissiveIntensity = cfg.windowEmissiveIntensity * 0.9;
+    facadeMaterials.pub.emissiveIntensity = cfg.windowEmissiveIntensity * 0.88;
     facadeMaterials.ind.color.setHex(cfg.buildingTint);
-    facadeMaterials.ind.emissiveIntensity = cfg.windowEmissiveIntensity * 0.6;
-    facadeMaterials.raffles.emissiveIntensity = cfg.windowEmissiveIntensity * 1.15;
-    facadeMaterials.theatre.emissiveIntensity = cfg.windowEmissiveIntensity * 1.05;
-    skybridgeMat.emissiveIntensity =
-      mode === 'night' ? 1.5 : mode === 'dusk' ? 0.78 : 0.14;
+    facadeMaterials.ind.emissiveIntensity = cfg.windowEmissiveIntensity * 0.58;
+    facadeMaterials.raffles.emissiveIntensity = cfg.windowEmissiveIntensity * 1.12;
+    facadeMaterials.theatre.emissiveIntensity = cfg.windowEmissiveIntensity * 1.08;
+    parapetMat.color.setHex(cfg.buildingTint);
+    rafflesCrystalMat.emissiveIntensity =
+      mode === 'night' ? 1.42 : mode === 'dusk' ? 0.72 : 0.12;
+
+    rafflesCrystalRig.applyLighting(mode);
+    grandTheatreRig.applyLighting(mode);
+    jiefangbeiRig.applyLighting(mode);
+    wallShopSignsRig.applyLighting(mode);
 
     if (beaconMesh) {
       beaconMesh.visible = mode !== 'day';

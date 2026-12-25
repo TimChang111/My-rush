@@ -10,8 +10,13 @@ import {
   WATER_Y,
 } from './elevatedGeometry';
 import {
+  buildCityDetailsPlan,
+  LandmarkPlaqueSpec,
+} from './cityDetails';
+import {
+  createBusStopSignTexture,
+  createCoreLandmarkPlaqueTexture,
   createHazardStripeTexture,
-  createPoiSignTexture,
   createRiverbankFloodwallTextures,
   createTunnelSignTexture,
   createTunnelWallTexture,
@@ -19,7 +24,6 @@ import {
   createZoneTextures,
 } from './envTextures';
 import {
-  findNearestRoadHeading,
   pointInRing2D,
   pointInWater,
 } from './geoHelpers';
@@ -830,18 +834,13 @@ function makeRng(seedStart: number) {
   };
 }
 
-interface PoiRuntimeEntry {
-  x: number;
-  y: number;
-  z: number;
-  category: string;
-  name: string;
+interface LandmarkPlaqueRuntimeEntry {
+  spec: LandmarkPlaqueSpec;
   sprite: THREE.Sprite | null;
   tex: THREE.CanvasTexture | null;
   mat: THREE.SpriteMaterial | null;
   builtMode: boolean | null; // isNightLike used when texture built
   aspect: number;
-  isVertical: boolean;
 }
 
 export interface ChongqingV2Handles {
@@ -857,11 +856,12 @@ export interface ChongqingV2Handles {
  * Builds Chongqing V2 environment layers:
  * - Two real rivers (water cutouts + islands + two-tier vertical stepped floodwalls + scrolling ripples at y = -4.2m)
  * - Zone grounds (park grass, granite plaza, commercial brick) & tunnel-safe pedestrian walkways
- * - InstancedMesh trees (parks + avenues) & tunnel-safe streetlamps
- * - Tunnel-safe bus shelters (73)
- * - Iconic red-orange cable-stayed bridges (千厮门大桥, 东水门大桥) with deep -8.5m foundations
+ * - InstancedMesh trees (parks + avenues) & curved-arm metallic streetlamps (curb + 0.85..1.15m)
+ * - 4-corner-audited bus shelters with legible Chinese "重慶公交" signs
+ * - Legal curbside static parked vehicles (InstancedMesh sedans + Chongqing yellow-teal taxis)
+ * - Iconic red-orange cable-stayed bridges (千厮门大桥, 东水门大桥) with deep -10.2m foundations
  * - 57 real tunnels with portal arches, Chinese nameplates, ceiling lights (>= 8.2m clearance)
- * - Distance-culled (<= 220m) Chinese POI neon/metro/tourist signs (216 entries)
+ * - Curated core landmark & metro plaques (replacing 216 cluttered floating bubbles)
  */
 export function buildChongqingV2Environment(
   map: CityMapData,
@@ -871,6 +871,7 @@ export function buildChongqingV2Environment(
 ): ChongqingV2Handles {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
+  const cityDetails = buildCityDetailsPlan(map);
 
   const groundSize = Math.max(8500, map.envHalfSize * 5.0);
   const groundMat = new THREE.MeshStandardMaterial({
@@ -1255,8 +1256,7 @@ export function buildChongqingV2Environment(
     }
   }
 
-  // Roadside avenue trees + streetlamp positions along main surface arterials
-  const lampPositions: Array<{ x: number; z: number; yaw: number }> = [];
+  // Roadside avenue trees along main surface arterials (streetlamps use deterministic cityDetails.streetLamps)
   for (const r of map.roads) {
     if (r.isBridge || r.isTunnel || r.priority < 3) continue;
     const offset = r.width * 0.5 + 2.2;
@@ -1269,24 +1269,12 @@ export function buildChongqingV2Environment(
       if (len < 18) continue;
       const ux = dx / len;
       const uz = dz / len;
-      const yaw = Math.atan2(ux, uz);
       const step = r.priority >= 4 ? 38 : 48;
       for (let d = 12; d < len - 10; d += step) {
         const cx = ax + ux * d;
         const cz = az + uz * d;
         const side = ((Math.floor(d / step) + i) % 2 === 0) ? 1 : -1;
-        const lx = cx - uz * offset * side;
-        const lz = cz + ux * offset * side;
-        if (
-          lampPositions.length < 340 &&
-          !pointInWater(lx, lz, map.water) &&
-          !isPointInTunnelExclusionZone(map, lx, lz) &&
-          !nearAnyBuilding(lx, lz, 1.2) &&
-          !onAnyRoadSurface(lx, lz, 0.9)
-        ) {
-          lampPositions.push({ x: lx, z: lz, yaw: yaw + (side === 1 ? Math.PI * 0.5 : -Math.PI * 0.5) });
-        }
-        // Avenue tree on opposite curb offset further out
+        // Avenue tree on outer sidewalk curb
         if (treePositions.length < 540 && rng() < 0.42) {
           const tx = cx + uz * (offset + 1.0) * side;
           const tz = cz - ux * (offset + 1.0) * side;
@@ -1364,156 +1352,361 @@ export function buildChongqingV2Environment(
     disposables.push(trunkGeo, crownLowGeo, crownTopGeo, trunkMat);
   }
 
-  // Build InstancedMesh streetlamp poles + warm glowing bulbs
+  // 3B. URBAN CURVED-ARM METALLIC STREETLAMPS (InstancedMesh, ~38m spacing on outer sidewalk curb + 0.85..1.15m)
   const lampBulbMat = new THREE.MeshBasicMaterial({
-    color: 0xffd27d,
+    color: 0xe6ecf4,
     transparent: true,
     opacity: 0.95,
   });
+  const lampHaloMat = new THREE.MeshBasicMaterial({
+    color: 0xffcf70,
+    transparent: true,
+    opacity: 0.38,
+    depthWrite: false,
+  });
   let lampBulbsMesh: THREE.InstancedMesh | null = null;
-  if (lampPositions.length > 0) {
-    const count = lampPositions.length;
-    const poleGeo = new THREE.CylinderGeometry(0.09, 0.13, 6.2, 6);
-    poleGeo.translate(0, 3.1, 0);
-    const armGeo = new THREE.BoxGeometry(0.12, 0.12, 1.8);
-    armGeo.translate(0, 6.15, 0.85);
-    const bulbGeo = new THREE.SphereGeometry(0.24, 6, 6);
-    bulbGeo.translate(0, 5.95, 1.65);
+  let lampHaloMesh: THREE.InstancedMesh | null = null;
+  let lampPoleMat: THREE.MeshStandardMaterial | null = null;
+  if (cityDetails.streetLamps.length > 0) {
+    const count = cityDetails.streetLamps.length;
+    // Sleek silver-gray metallic tapered mast + bolted base collar + curved gooseneck arm + cobra luminaire housing
+    const poleGeo = new THREE.CylinderGeometry(0.075, 0.14, 6.4, 8);
+    poleGeo.translate(0, 3.2, 0);
+    const baseGeo = new THREE.CylinderGeometry(0.17, 0.23, 0.62, 8);
+    baseGeo.translate(0, 0.31, 0);
 
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x3a414c,
-      roughness: 0.5,
-      metalness: 0.65,
+    const armCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(0, 6.18, 0),
+      new THREE.Vector3(0, 7.26, 0.48),
+      new THREE.Vector3(0, 7.12, 1.82)
+    );
+    const armGeo = new THREE.TubeGeometry(armCurve, 9, 0.052, 6, false);
+
+    const headGeo = new THREE.BoxGeometry(0.32, 0.11, 0.68);
+    headGeo.translate(0, 7.13, 1.86);
+
+    const bulbGeo = new THREE.BoxGeometry(0.24, 0.07, 0.50);
+    bulbGeo.translate(0, 7.05, 1.86);
+
+    const haloGeo = new THREE.SphereGeometry(0.42, 8, 6);
+    haloGeo.scale(1.0, 0.62, 1.3);
+    haloGeo.translate(0, 6.96, 1.86);
+
+    lampPoleMat = new THREE.MeshStandardMaterial({
+      color: 0xbcc6d2,
+      roughness: 0.34,
+      metalness: 0.72,
+      envMapIntensity: 0.55,
     });
-    const poles = new THREE.InstancedMesh(poleGeo, poleMat, count);
-    const arms = new THREE.InstancedMesh(armGeo, poleMat, count);
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0x6c7785,
+      roughness: 0.46,
+      metalness: 0.62,
+    });
+
+    const poles = new THREE.InstancedMesh(poleGeo, lampPoleMat, count);
+    const bases = new THREE.InstancedMesh(baseGeo, baseMat, count);
+    const arms = new THREE.InstancedMesh(armGeo, lampPoleMat, count);
+    const heads = new THREE.InstancedMesh(headGeo, lampPoleMat, count);
     lampBulbsMesh = new THREE.InstancedMesh(bulbGeo, lampBulbMat, count);
+    lampHaloMesh = new THREE.InstancedMesh(haloGeo, lampHaloMat, count);
 
     const dummy = new THREE.Object3D();
     for (let i = 0; i < count; i++) {
-      const lp = lampPositions[i];
+      const lp = cityDetails.streetLamps[i];
       dummy.position.set(lp.x, 0, lp.z);
       dummy.rotation.set(0, lp.yaw, 0);
       dummy.scale.setScalar(1);
       dummy.updateMatrix();
       poles.setMatrixAt(i, dummy.matrix);
+      bases.setMatrixAt(i, dummy.matrix);
       arms.setMatrixAt(i, dummy.matrix);
+      heads.setMatrixAt(i, dummy.matrix);
       lampBulbsMesh.setMatrixAt(i, dummy.matrix);
+      lampHaloMesh.setMatrixAt(i, dummy.matrix);
     }
     poles.instanceMatrix.needsUpdate = true;
+    bases.instanceMatrix.needsUpdate = true;
     arms.instanceMatrix.needsUpdate = true;
+    heads.instanceMatrix.needsUpdate = true;
     lampBulbsMesh.instanceMatrix.needsUpdate = true;
-    group.add(poles, arms, lampBulbsMesh);
-    disposables.push(poleGeo, armGeo, bulbGeo, poleMat, lampBulbMat);
+    lampHaloMesh.instanceMatrix.needsUpdate = true;
+    group.add(poles, bases, arms, heads, lampBulbsMesh, lampHaloMesh);
+    disposables.push(
+      poleGeo,
+      baseGeo,
+      armGeo,
+      headGeo,
+      bulbGeo,
+      haloGeo,
+      lampPoleMat,
+      baseMat,
+      lampBulbMat,
+      lampHaloMat
+    );
   } else {
-    disposables.push(lampBulbMat);
+    disposables.push(lampBulbMat, lampHaloMat);
   }
 
-  // 4. BUS SHELTERS (73) via InstancedMesh (zebra crossings & stop lines rendered unified in worldBuilder.ts)
-  if (map.busStops.length > 0) {
-    const insideAnyRoadOrBridge = (x: number, z: number): boolean => {
-      for (const r of map.roads) {
-        const hw = r.width * 0.5 + (r.isBridge ? 1.5 : 1.0);
-        const hwSq = hw * hw;
-        for (let i = 0; i < r.p.length - 1; i++) {
-          const [ax, az] = r.p[i];
-          const [bx, bz] = r.p[i + 1];
-          if (
-            x < Math.min(ax, bx) - hw ||
-            x > Math.max(ax, bx) + hw ||
-            z < Math.min(az, bz) - hw ||
-            z > Math.max(az, bz) + hw
-          ) continue;
-          const dx = bx - ax;
-          const dz = bz - az;
-          const lsq = dx * dx + dz * dz;
-          const t = lsq > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / lsq)) : 0;
-          const ox = x - (ax + dx * t);
-          const oz = z - (az + dz * t);
-          if (ox * ox + oz * oz <= hwSq) return true;
-        }
-      }
-      return false;
-    };
+  // 4. AUDITED BUS SHELTERS via InstancedMesh (ALL 4 corners verified off carriageways, crisp Chinese "重慶公交" sign)
+  let busSignFaceMat: THREE.MeshStandardMaterial | null = null;
+  if (cityDetails.busShelters.length > 0) {
+    const validBusStops = cityDetails.busShelters;
+    const count = validBusStops.length;
+    const roofGeo = new THREE.BoxGeometry(1.6, 0.12, 4.2);
+    roofGeo.translate(0, 2.55, 0);
+    const postGeo = new THREE.BoxGeometry(0.14, 2.55, 0.14);
+    const backGeo = new THREE.BoxGeometry(0.1, 1.9, 3.8);
+    backGeo.translate(-0.68, 1.45, 0);
+    const signGeo = new THREE.BoxGeometry(0.14, 0.85, 0.52);
+    signGeo.translate(0.55, 2.15, 2.35);
 
-    const validBusStops: Array<{ x: number; z: number; yaw: number }> = [];
-    for (const bs of map.busStops) {
-      const h = findNearestRoadHeading(map.roads, bs.x, bs.z, true);
-      if (!h) continue;
-      const nx = Math.cos(h.yaw);
-      const nz = -Math.sin(h.yaw);
-      const offsetDist = h.width * 0.5 + 2.5;
-      const sideDot = (bs.x - h.x) * nx + (bs.z - h.z) * nz;
-      const sideOrder = sideDot >= 0 ? [1, -1] : [-1, 1];
-      for (const side of sideOrder) {
-        const sx = h.x + nx * offsetDist * side;
-        const sz = h.z + nz * offsetDist * side;
-        if (
-          !pointInWater(sx, sz, map.water) &&
-          !isPointInTunnelExclusionZone(map, sx, sz) &&
-          !insideAnyRoadOrBridge(sx, sz) &&
-          !nearAnyBuilding(sx, sz, 0.9)
-        ) {
-          validBusStops.push({ x: sx, z: sz, yaw: h.yaw + (side === 1 ? 0 : Math.PI) });
-          break;
-        }
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.45, metalness: 0.7 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x9cd8f5,
+      transparent: true,
+      opacity: 0.48,
+      roughness: 0.12,
+      metalness: 0.25,
+    });
+    const busStopTex = createBusStopSignTexture(maxAniso);
+    busSignFaceMat = new THREE.MeshStandardMaterial({
+      map: busStopTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: busStopTex,
+      emissiveIntensity: initialMode === 'night' ? 0.62 : initialMode === 'dusk' ? 0.34 : 0.08,
+      roughness: 0.38,
+      metalness: 0.12,
+    });
+    const busSignEdgeMat = new THREE.MeshStandardMaterial({
+      color: 0x263140,
+      roughness: 0.48,
+      metalness: 0.65,
+    });
+    const busSignMaterials = [
+      busSignFaceMat,
+      busSignFaceMat,
+      busSignEdgeMat,
+      busSignEdgeMat,
+      busSignEdgeMat,
+      busSignEdgeMat,
+    ];
+
+    const roofs = new THREE.InstancedMesh(roofGeo, frameMat, count);
+    const backs = new THREE.InstancedMesh(backGeo, glassMat, count);
+    const posts = new THREE.InstancedMesh(postGeo, frameMat, count * 2);
+    const signs = new THREE.InstancedMesh(signGeo, busSignMaterials, count);
+
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < count; i++) {
+      const bs = validBusStops[i];
+      dummy.position.set(bs.x, 0, bs.z);
+      dummy.rotation.set(0, bs.yaw, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      roofs.setMatrixAt(i, dummy.matrix);
+      backs.setMatrixAt(i, dummy.matrix);
+      signs.setMatrixAt(i, dummy.matrix);
+
+      for (let p = 0; p < 2; p++) {
+        const zOff = p === 0 ? -1.8 : 1.8;
+        dummy.position.set(
+          bs.x - Math.cos(bs.yaw) * 0.65 + Math.sin(bs.yaw) * zOff,
+          1.275,
+          bs.z + Math.sin(bs.yaw) * 0.65 + Math.cos(bs.yaw) * zOff
+        );
+        dummy.rotation.set(0, bs.yaw, 0);
+        dummy.updateMatrix();
+        posts.setMatrixAt(i * 2 + p, dummy.matrix);
+      }
+    }
+    roofs.instanceMatrix.needsUpdate = true;
+    backs.instanceMatrix.needsUpdate = true;
+    posts.instanceMatrix.needsUpdate = true;
+    signs.instanceMatrix.needsUpdate = true;
+    group.add(roofs, backs, posts, signs);
+    disposables.push(
+      roofGeo,
+      postGeo,
+      backGeo,
+      signGeo,
+      frameMat,
+      glassMat,
+      busStopTex,
+      busSignFaceMat,
+      busSignEdgeMat
+    );
+  }
+
+  // 4B. LEGAL CURBSIDE STATIC PARKED VEHICLES (InstancedMesh, ~60..90 sedans + iconic Chongqing yellow-teal taxis)
+  let parkedTailMat: THREE.MeshStandardMaterial | null = null;
+  let parkedTaxiTopMat: THREE.MeshStandardMaterial | null = null;
+  if (cityDetails.parkedCars.length > 0) {
+    const parked = cityDetails.parkedCars;
+    const count = parked.length;
+
+    const lowerBodyGeo = new THREE.BoxGeometry(1.74, 0.34, 4.18);
+    lowerBodyGeo.translate(0, 0.42, 0);
+    const upperBodyGeo = new THREE.BoxGeometry(1.70, 0.34, 4.04);
+    upperBodyGeo.translate(0, 0.72, 0.02);
+    const cabinGeo = new THREE.BoxGeometry(1.48, 0.46, 2.02);
+    cabinGeo.translate(0, 1.09, 0.22);
+    const roofGeo = new THREE.BoxGeometry(1.40, 0.08, 1.72);
+    roofGeo.translate(0, 1.35, 0.24);
+    const wheelGeo = new THREE.CylinderGeometry(0.29, 0.29, 0.22, 10);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const headLampGeo = new THREE.BoxGeometry(1.42, 0.11, 0.06);
+    headLampGeo.translate(0, 0.70, -2.04);
+    const tailLampGeo = new THREE.BoxGeometry(1.46, 0.11, 0.06);
+    tailLampGeo.translate(0, 0.73, 2.05);
+
+    const paintMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.32,
+      metalness: 0.48,
+      envMapIntensity: 0.65,
+    });
+    const lowerMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.45,
+      metalness: 0.35,
+      envMapIntensity: 0.45,
+    });
+    const cabinGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2433,
+      roughness: 0.15,
+      metalness: 0.62,
+      envMapIntensity: 0.85,
+    });
+    const wheelMat = new THREE.MeshStandardMaterial({
+      color: 0x1d2026,
+      roughness: 0.88,
+      metalness: 0.1,
+    });
+    const headLampMat = new THREE.MeshStandardMaterial({
+      color: 0xd8e2ec,
+      roughness: 0.18,
+      metalness: 0.25,
+    });
+    parkedTailMat = new THREE.MeshStandardMaterial({
+      color: 0x99181c,
+      emissive: new THREE.Color(0xc81e22),
+      emissiveIntensity: initialMode === 'night' ? 0.55 : initialMode === 'dusk' ? 0.32 : 0.04,
+      roughness: 0.28,
+      metalness: 0.15,
+    });
+
+    const lowerMesh = new THREE.InstancedMesh(lowerBodyGeo, lowerMat, count);
+    const upperMesh = new THREE.InstancedMesh(upperBodyGeo, paintMat, count);
+    const cabinMesh = new THREE.InstancedMesh(cabinGeo, cabinGlassMat, count);
+    const roofMesh = new THREE.InstancedMesh(roofGeo, paintMat, count);
+    const wheelMesh = new THREE.InstancedMesh(wheelGeo, wheelMat, count * 4);
+    const headMesh = new THREE.InstancedMesh(headLampGeo, headLampMat, count);
+    const tailMesh = new THREE.InstancedMesh(tailLampGeo, parkedTailMat, count);
+
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    const skirtCol = new THREE.Color();
+    const wheelOffsets: Array<[number, number]> = [
+      [-0.81, -1.28],
+      [0.81, -1.28],
+      [-0.81, 1.28],
+      [0.81, 1.28],
+    ];
+    const taxiIndices: number[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const pc = parked[i];
+      dummy.position.set(pc.x, pc.y, pc.z);
+      dummy.rotation.set(0, pc.yaw, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+
+      lowerMesh.setMatrixAt(i, dummy.matrix);
+      upperMesh.setMatrixAt(i, dummy.matrix);
+      cabinMesh.setMatrixAt(i, dummy.matrix);
+      roofMesh.setMatrixAt(i, dummy.matrix);
+      headMesh.setMatrixAt(i, dummy.matrix);
+      tailMesh.setMatrixAt(i, dummy.matrix);
+
+      col.setHex(pc.bodyColorHex);
+      upperMesh.setColorAt(i, col);
+      roofMesh.setColorAt(i, col);
+
+      if (pc.isTaxi) {
+        // Chongqing signature yellow-top + teal-green lower rocker taxi livery
+        skirtCol.setHex(0x137a6c);
+        taxiIndices.push(i);
+      } else {
+        skirtCol.copy(col).multiplyScalar(0.74);
+      }
+      lowerMesh.setColorAt(i, skirtCol);
+
+      const cosY = Math.cos(pc.yaw);
+      const sinY = Math.sin(pc.yaw);
+      for (let w = 0; w < 4; w++) {
+        const [lx, lz] = wheelOffsets[w];
+        dummy.position.set(
+          pc.x + lx * cosY + lz * sinY,
+          pc.y + 0.29,
+          pc.z - lx * sinY + lz * cosY
+        );
+        dummy.rotation.set(0, pc.yaw, 0);
+        dummy.updateMatrix();
+        wheelMesh.setMatrixAt(i * 4 + w, dummy.matrix);
       }
     }
 
-    if (validBusStops.length > 0) {
-      const count = validBusStops.length;
-      const roofGeo = new THREE.BoxGeometry(1.6, 0.12, 4.2);
-      roofGeo.translate(0, 2.55, 0);
-      const postGeo = new THREE.BoxGeometry(0.14, 2.55, 0.14);
-      const backGeo = new THREE.BoxGeometry(0.1, 1.9, 3.8);
-      backGeo.translate(-0.68, 1.45, 0);
-      const signGeo = new THREE.BoxGeometry(0.14, 0.85, 0.52);
-      signGeo.translate(0.55, 2.15, 2.35);
+    lowerMesh.instanceMatrix.needsUpdate = true;
+    upperMesh.instanceMatrix.needsUpdate = true;
+    cabinMesh.instanceMatrix.needsUpdate = true;
+    roofMesh.instanceMatrix.needsUpdate = true;
+    wheelMesh.instanceMatrix.needsUpdate = true;
+    headMesh.instanceMatrix.needsUpdate = true;
+    tailMesh.instanceMatrix.needsUpdate = true;
+    if (lowerMesh.instanceColor) lowerMesh.instanceColor.needsUpdate = true;
+    if (upperMesh.instanceColor) upperMesh.instanceColor.needsUpdate = true;
+    if (roofMesh.instanceColor) roofMesh.instanceColor.needsUpdate = true;
 
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.45, metalness: 0.7 });
-      const glassMat = new THREE.MeshStandardMaterial({
-        color: 0x9cd8f5,
-        transparent: true,
-        opacity: 0.48,
-        roughness: 0.12,
-        metalness: 0.25,
+    group.add(lowerMesh, upperMesh, cabinMesh, roofMesh, wheelMesh, headMesh, tailMesh);
+    disposables.push(
+      lowerBodyGeo,
+      upperBodyGeo,
+      cabinGeo,
+      roofGeo,
+      wheelGeo,
+      headLampGeo,
+      tailLampGeo,
+      paintMat,
+      lowerMat,
+      cabinGlassMat,
+      wheelMat,
+      headLampMat,
+      parkedTailMat
+    );
+
+    if (taxiIndices.length > 0) {
+      const taxiTopGeo = new THREE.BoxGeometry(0.46, 0.16, 0.20);
+      taxiTopGeo.translate(0, 1.47, 0.06);
+      parkedTaxiTopMat = new THREE.MeshStandardMaterial({
+        color: 0xfff0b8,
+        emissive: new THREE.Color(0xffcc44),
+        emissiveIntensity: initialMode === 'night' ? 0.9 : initialMode === 'dusk' ? 0.5 : 0.06,
+        roughness: 0.3,
+        metalness: 0.1,
       });
-      const signMat = new THREE.MeshBasicMaterial({ color: 0x2082d9 });
-
-      const roofs = new THREE.InstancedMesh(roofGeo, frameMat, count);
-      const backs = new THREE.InstancedMesh(backGeo, glassMat, count);
-      const posts = new THREE.InstancedMesh(postGeo, frameMat, count * 2);
-      const signs = new THREE.InstancedMesh(signGeo, signMat, count);
-
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < count; i++) {
-        const bs = validBusStops[i];
-        dummy.position.set(bs.x, 0, bs.z);
-        dummy.rotation.set(0, bs.yaw, 0);
+      const taxiTopMesh = new THREE.InstancedMesh(taxiTopGeo, parkedTaxiTopMat, taxiIndices.length);
+      for (let ti = 0; ti < taxiIndices.length; ti++) {
+        const pc = parked[taxiIndices[ti]];
+        dummy.position.set(pc.x, pc.y, pc.z);
+        dummy.rotation.set(0, pc.yaw, 0);
         dummy.scale.setScalar(1);
         dummy.updateMatrix();
-        roofs.setMatrixAt(i, dummy.matrix);
-        backs.setMatrixAt(i, dummy.matrix);
-        signs.setMatrixAt(i, dummy.matrix);
-
-        for (let p = 0; p < 2; p++) {
-          const zOff = p === 0 ? -1.8 : 1.8;
-          dummy.position.set(
-            bs.x - Math.cos(bs.yaw) * 0.65 + Math.sin(bs.yaw) * zOff,
-            1.275,
-            bs.z + Math.sin(bs.yaw) * 0.65 + Math.cos(bs.yaw) * zOff
-          );
-          dummy.rotation.set(0, bs.yaw, 0);
-          dummy.updateMatrix();
-          posts.setMatrixAt(i * 2 + p, dummy.matrix);
-        }
+        taxiTopMesh.setMatrixAt(ti, dummy.matrix);
       }
-      roofs.instanceMatrix.needsUpdate = true;
-      backs.instanceMatrix.needsUpdate = true;
-      posts.instanceMatrix.needsUpdate = true;
-      signs.instanceMatrix.needsUpdate = true;
-      group.add(roofs, backs, posts, signs);
-      disposables.push(roofGeo, postGeo, backGeo, signGeo, frameMat, glassMat, signMat);
+      taxiTopMesh.instanceMatrix.needsUpdate = true;
+      group.add(taxiTopMesh);
+      disposables.push(taxiTopGeo, parkedTaxiTopMat);
     }
   }
 
@@ -2315,32 +2508,30 @@ export function buildChongqingV2Environment(
   };
   buildTunnels();
 
-  // 7. NEARBY CHINESE POI SIGNS (216 real entries, strictly distance-culled <= 220m)
-  const poiEntries: PoiRuntimeEntry[] = map.pois.map((p, idx) => ({
-    x: p.x,
-    y: p.category === 'metro' ? 11.5 : p.category === 'tour' || p.category === 'hist' ? 14.5 : 8.5 + (idx % 4) * 2.2,
-    z: p.z,
-    category: p.category,
-    name: p.name,
+  // 7. CURATED CORE LANDMARK & METRO PLAQUES (~7 restrained entries replacing 216 cluttered floating bubbles)
+  const plaqueEntries: LandmarkPlaqueRuntimeEntry[] = cityDetails.landmarkPlaques.map((spec) => ({
+    spec,
     sprite: null,
     tex: null,
     mat: null,
     builtMode: null,
-    aspect: 1,
-    isVertical: false,
+    aspect: 3.88,
   }));
 
-  const POI_RADIUS = 220;
-  const POI_RADIUS_SQ = POI_RADIUS * POI_RADIUS;
   let currentMode: LightingMode = initialMode;
 
-  const ensurePoiSprite = (entry: PoiRuntimeEntry, isNightLike: boolean) => {
+  const ensureLandmarkPlaque = (entry: LandmarkPlaqueRuntimeEntry, isNightLike: boolean) => {
     if (!entry.sprite || entry.builtMode !== isNightLike) {
       if (entry.tex) entry.tex.dispose();
-      const built = createPoiSignTexture(entry.category, entry.name, isNightLike);
+      const built = createCoreLandmarkPlaqueTexture(
+        entry.spec.label,
+        entry.spec.subtitle,
+        entry.spec.kind,
+        isNightLike,
+        maxAniso
+      );
       entry.tex = built.tex;
       entry.aspect = built.aspect;
-      entry.isVertical = built.isVertical;
       entry.builtMode = isNightLike;
       if (!entry.mat) {
         entry.mat = new THREE.SpriteMaterial({
@@ -2351,8 +2542,15 @@ export function buildChongqingV2Environment(
           depthWrite: false,
         });
         entry.sprite = new THREE.Sprite(entry.mat);
-        entry.sprite.position.set(entry.x, entry.y, entry.z);
-        const h = entry.isVertical ? 8.2 : entry.category === 'metro' ? 3.8 : 4.2;
+        entry.sprite.position.set(entry.spec.x, entry.spec.y, entry.spec.z);
+        const h =
+          entry.spec.kind === 'metro'
+            ? 3.6
+            : entry.spec.y > 120
+              ? 18.0
+              : entry.spec.maxDist >= 700
+                ? 9.2
+                : 6.2;
         entry.sprite.scale.set(h * entry.aspect, h, 1);
         group.add(entry.sprite);
       } else {
@@ -2362,7 +2560,7 @@ export function buildChongqingV2Environment(
     }
   };
 
-  let lastPoiCheckTime = -1;
+  let lastPlaqueCheckTime = -1;
   const update = (elapsed: number, playerX: number, playerZ: number) => {
     // Scroll river ripples gently
     if (waterTextures) {
@@ -2372,22 +2570,24 @@ export function buildChongqingV2Environment(
       waterTextures.bumpMap.offset.y = (-elapsed * 0.011) % 1;
     }
 
-    // Distance-cull & smoothly fade POI signs (~10Hz update for near-zero CPU cost)
-    if (poiEntries.length > 0 && (elapsed - lastPoiCheckTime > 0.1 || lastPoiCheckTime < 0)) {
-      lastPoiCheckTime = elapsed;
+    // Distance-cull & smoothly fade the ~7 core landmark/metro plaques (~10Hz update)
+    if (plaqueEntries.length > 0 && (elapsed - lastPlaqueCheckTime > 0.1 || lastPlaqueCheckTime < 0)) {
+      lastPlaqueCheckTime = elapsed;
       const isNightLike = currentMode !== 'day';
-      for (const entry of poiEntries) {
-        const dx = entry.x - playerX;
-        const dz = entry.z - playerZ;
+      for (const entry of plaqueEntries) {
+        const dx = entry.spec.x - playerX;
+        const dz = entry.spec.z - playerZ;
         const distSq = dx * dx + dz * dz;
-        if (distSq <= POI_RADIUS_SQ) {
-          ensurePoiSprite(entry, isNightLike);
+        const maxDist = entry.spec.maxDist;
+        if (distSq <= maxDist * maxDist) {
+          ensureLandmarkPlaque(entry, isNightLike);
           if (entry.sprite && entry.mat) {
             entry.sprite.visible = true;
             const dist = Math.sqrt(distSq);
-            // Smooth fade-out between 150m and 220m
-            const fade = dist < 150 ? 1.0 : Math.max(0, 1 - (dist - 150) / 70);
-            entry.mat.opacity = fade * (isNightLike ? 0.96 : 0.92);
+            const fadeStart = maxDist * 0.72;
+            const fadeSpan = Math.max(40, maxDist - fadeStart);
+            const fade = dist < fadeStart ? 1.0 : Math.max(0, 1 - (dist - fadeStart) / fadeSpan);
+            entry.mat.opacity = fade * (isNightLike ? 0.92 : 0.88);
           }
         } else if (entry.sprite) {
           entry.sprite.visible = false;
@@ -2398,7 +2598,7 @@ export function buildChongqingV2Environment(
 
   const applyLighting = (mode: LightingMode) => {
     currentMode = mode;
-    lastPoiCheckTime = -1; // Force POI sign style refresh on lighting switch
+    lastPlaqueCheckTime = -1; // Refresh plaque palette on lighting switch
     if (mode === 'day') {
       grassMat.color.setHex(0xd0e2c6);
       plazaMat.color.setHex(0xd8d0c4);
@@ -2445,10 +2645,29 @@ export function buildChongqingV2Environment(
         waterMat.emissiveIntensity = 0.52;
       }
     }
+    if (lampPoleMat) {
+      lampPoleMat.color.setHex(mode === 'day' ? 0xbcc6d2 : mode === 'dusk' ? 0x8d97a6 : 0x5c6678);
+    }
     if (lampBulbsMesh) {
-      lampBulbsMesh.visible = mode !== 'day';
-      lampBulbMat.color.setHex(mode === 'night' ? 0xffcb66 : 0xffb347);
-      lampBulbMat.opacity = mode === 'night' ? 1.0 : 0.7;
+      lampBulbsMesh.visible = true;
+      lampBulbMat.color.setHex(
+        mode === 'night' ? 0xffd578 : mode === 'dusk' ? 0xffbe5c : 0xe4ebf2
+      );
+      lampBulbMat.opacity = mode === 'day' ? 0.92 : 1.0;
+    }
+    if (lampHaloMesh) {
+      lampHaloMesh.visible = mode !== 'day';
+      lampHaloMat.color.setHex(mode === 'night' ? 0xffcc62 : 0xffb14a);
+      lampHaloMat.opacity = mode === 'night' ? 0.42 : 0.26;
+    }
+    if (busSignFaceMat) {
+      busSignFaceMat.emissiveIntensity = mode === 'night' ? 0.65 : mode === 'dusk' ? 0.35 : 0.08;
+    }
+    if (parkedTailMat) {
+      parkedTailMat.emissiveIntensity = mode === 'night' ? 0.58 : mode === 'dusk' ? 0.32 : 0.04;
+    }
+    if (parkedTaxiTopMat) {
+      parkedTaxiTopMat.emissiveIntensity = mode === 'night' ? 0.95 : mode === 'dusk' ? 0.52 : 0.06;
     }
     if (bridgeTowerMats) {
       bridgeTowerMats.towerMat.emissiveIntensity = mode === 'night' ? 0.52 : mode === 'dusk' ? 0.28 : 0.04;
@@ -2503,7 +2722,7 @@ export function buildChongqingV2Environment(
     update,
     dispose: () => {
       for (const d of disposables) d.dispose();
-      for (const entry of poiEntries) {
+      for (const entry of plaqueEntries) {
         if (entry.tex) entry.tex.dispose();
         if (entry.mat) entry.mat.dispose();
       }

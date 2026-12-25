@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { createAiTrafficSystem } from '../aiTraffic';
 import { SoundEngine } from '../audioEngine';
 import {
+  addStaticObstaclesToGrid,
   buildBuildingSpatialGrid,
   createInitialCarState,
   findNearestRoad,
@@ -15,6 +16,10 @@ import {
   teleportCarToPreset,
   TeleportPreset,
 } from '../carPhysics';
+import {
+  buildCityDetailsPlan,
+  buildParkedCarCollisionPolygons,
+} from '../cityDetails';
 import { findIconicBridgeTowerAnchor } from '../elevatedGeometry';
 import {
   clampCameraInsideTunnel,
@@ -292,8 +297,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const nanbinInspectLookTarget = new THREE.Vector3(1295, -1.2, 855);
     let wasBridgeInspect = false;
 
-    // Build spatial collision grid & spawn vehicle safely on main road
+    // Build spatial collision grid (buildings + static curbside parked cars) & spawn vehicle safely on main road
     const grid = buildBuildingSpatialGrid(mapData.buildings);
+    const cityDetails = buildCityDetailsPlan(mapData);
+    addStaticObstaclesToGrid(grid, buildParkedCarCollisionPolygons(cityDetails.parkedCars));
     const spawn = findSpawnTransform(mapData, grid);
     const carState = createInitialCarState(spawn, vehicleTypeRef.current);
 
