@@ -169,7 +169,7 @@ export const LIGHTING_PRESETS: Record<LightingMode, LightingPresetConfig> = {
     skyHorizon: 0x1a2042,
     skyBottom: 0x070914,
     fogColor: 0x0f1328,
-    fogDensity: 0.00084,
+    fogDensity: 0.00056,
     hemiSky: 0x3b529c,
     hemiGround: 0x0e0f18,
     hemiIntensity: 0.62,
@@ -2046,23 +2046,25 @@ function buildWallShopSignsGroup(
   disposables.push(atlases);
 
   const getEm = (mode: LightingMode) =>
-    mode === 'night' ? 0.96 : mode === 'dusk' ? 0.48 : 0.06;
+    mode === 'night' ? 1.25 : mode === 'dusk' ? 0.55 : 0.08;
 
   const hFaceMat = new THREE.MeshStandardMaterial({
     map: atlases.horizontalMap,
     emissive: new THREE.Color(0xffffff),
-    emissiveMap: atlases.horizontalEmissive,
+    emissiveMap: atlases.horizontalMap,
     emissiveIntensity: getEm(initialMode),
     roughness: 0.36,
-    metalness: 0.08,
+    metalness: 0.04,
+    envMapIntensity: 0.18,
   });
   const vFaceMat = new THREE.MeshStandardMaterial({
     map: atlases.verticalMap,
     emissive: new THREE.Color(0xffffff),
-    emissiveMap: atlases.verticalEmissive,
-    emissiveIntensity: getEm(initialMode) * 1.08,
-    roughness: 0.32,
-    metalness: 0.1,
+    emissiveMap: atlases.verticalMap,
+    emissiveIntensity: getEm(initialMode),
+    roughness: 0.34,
+    metalness: 0.04,
+    envMapIntensity: 0.18,
   });
   const housingMat = new THREE.MeshStandardMaterial({
     color: 0x222730,
@@ -2108,18 +2110,20 @@ function buildWallShopSignsGroup(
     if (s.kind === 'horizontal') {
       const col = s.slotIndex % SHOP_SIGN_ATLAS_H_COLS;
       const row = Math.floor(s.slotIndex / SHOP_SIGN_ATLAS_H_COLS);
-      const padU = 6 / 1024;
-      const padV = 6 / 1024;
+      const padU = 5 / 1024;
+      const padV = 5 / 1024;
       const u0 = col / SHOP_SIGN_ATLAS_H_COLS + padU;
       const u1 = (col + 1) / SHOP_SIGN_ATLAS_H_COLS - padU;
       const vTop = 1 - (row / SHOP_SIGN_ATLAS_H_ROWS + padV);
       const vBot = 1 - ((row + 1) / SHOP_SIGN_ATLAS_H_ROWS - padV);
 
       const hw = s.width * 0.5;
-      const halfThick = 0.07;
-      // Front face sits cleanly proud of the 0.14m aluminum sign box housing
-      const fx = s.x + s.outNx * (halfThick + 0.012);
-      const fz = s.z + s.outNz * (halfThick + 0.012);
+      // s.x sits at wall + 0.08m; housing spans wall -0.02m .. +0.132m (zero air gap!)
+      // and luminous acrylic sign face sits strictly at wall + 0.14m (s.x + 0.06m)
+      const boxCenterX = s.x - s.outNx * 0.024;
+      const boxCenterZ = s.z - s.outNz * 0.024;
+      const fx = s.x + s.outNx * 0.06;
+      const fz = s.z + s.outNz * 0.06;
 
       // Left-to-right un-mirrored text from outside viewer looking at wall:
       // Left edge (u=0) is +u tangent (toward B), Right edge (u=1) is -u tangent (toward A)
@@ -2135,21 +2139,21 @@ function buildWallShopSignsGroup(
         u0, vBot, u1, vTop
       );
 
-      // Solid 0.14m dark aluminum housing box flush against the building wall
+      // Solid 0.15m aluminum lightbox housing embedded 2cm into wall so ZERO air gap is ever visible
       const yaw = Math.atan2(s.outNx, s.outNz);
-      pushBox(bPos, bNorm, bUv, s.x, s.y, s.z, s.width + 0.06, s.height + 0.06, halfThick * 2, yaw);
+      pushBox(bPos, bNorm, bUv, boxCenterX, s.y, boxCenterZ, s.width + 0.08, s.height + 0.08, 0.152, yaw);
     } else {
       const col = s.slotIndex % SHOP_SIGN_ATLAS_V_COLS;
       const row = Math.floor(s.slotIndex / SHOP_SIGN_ATLAS_V_COLS);
-      const padU = 6 / 1024;
-      const padV = 6 / 1024;
+      const padU = 5 / 1024;
+      const padV = 5 / 1024;
       const u0 = col / SHOP_SIGN_ATLAS_V_COLS + padU;
       const u1 = (col + 1) / SHOP_SIGN_ATLAS_V_COLS - padU;
       const vTop = 1 - (row / SHOP_SIGN_ATLAS_V_ROWS + padV);
       const vBot = 1 - ((row + 1) / SHOP_SIGN_ATLAS_V_ROWS - padV);
 
       const hProj = s.width * 0.5;
-      const halfThick = 0.06;
+      const halfThick = 0.065;
       const innerX = s.x - s.outNx * hProj;
       const innerZ = s.z - s.outNz * hProj;
       const outerX = s.x + s.outNx * hProj;
@@ -2178,13 +2182,13 @@ function buildWallShopSignsGroup(
         u0, vBot, u1, vTop
       );
 
-      // Dark metallic blade frame + twin mounting brackets anchored solidly into building wall
+      // Dark metallic blade frame + stout mounting brackets anchored solidly into building wall
       const yaw = Math.atan2(s.outNx, s.outNz);
       pushBox(bPos, bNorm, bUv, s.x, s.y, s.z, halfThick * 2, s.height + 0.06, s.width + 0.04, yaw);
-      const brkX = innerX - s.outNx * 0.08;
-      const brkZ = innerZ - s.outNz * 0.08;
-      pushBox(bPos, bNorm, bUv, brkX, s.topY - 0.28, brkZ, 0.08, 0.08, 0.24, yaw);
-      pushBox(bPos, bNorm, bUv, brkX, s.bottomY + 0.28, brkZ, 0.08, 0.08, 0.24, yaw);
+      const brkX = innerX - s.outNx * 0.04;
+      const brkZ = innerZ - s.outNz * 0.04;
+      pushBox(bPos, bNorm, bUv, brkX, s.topY - 0.24, brkZ, 0.12, 0.10, 0.22, yaw);
+      pushBox(bPos, bNorm, bUv, brkX, s.bottomY + 0.24, brkZ, 0.12, 0.10, 0.22, yaw);
     }
   }
 
@@ -2218,7 +2222,7 @@ function buildWallShopSignsGroup(
     applyLighting: (mode: LightingMode) => {
       const em = getEm(mode);
       hFaceMat.emissiveIntensity = em;
-      vFaceMat.emissiveIntensity = em * 1.08;
+      vFaceMat.emissiveIntensity = em;
     },
     disposables,
   };
@@ -2293,29 +2297,29 @@ function buildRafflesCrystalLandmark(
     for (let k = 0; k < 6; k++) wallNorm.push(outNx, 0, outNz);
     wallUv.push(u0, 0, u0, v1, u1, v1, u0, 0, u1, v1, u1, 0);
 
-    // Proud upper cyan-blue tech cornice LED ribbon (y = 272.2 .. 274.2)
-    const off = 0.28;
+    // Proud upper cyan-white crystal cornice LED ribbon (y = 270.8 .. 274.4, bold 3.6m ribbon)
+    const off = 0.36;
     const cAx = ax + outNx * off, cAz = az + outNz * off;
     const cBx = bx + outNx * off, cBz = bz + outNz * off;
     cyanBandPos.push(
-      cAx, yTop - 1.8, cAz,
-      cAx, yTop + 0.2, cAz,
-      cBx, yTop + 0.2, cBz,
-      cAx, yTop - 1.8, cAz,
-      cBx, yTop + 0.2, cBz,
-      cBx, yTop - 1.8, cBz
+      cAx, yTop - 3.2, cAz,
+      cAx, yTop + 0.4, cAz,
+      cBx, yTop + 0.4, cBz,
+      cAx, yTop - 3.2, cAz,
+      cBx, yTop + 0.4, cBz,
+      cBx, yTop - 3.2, cBz
     );
     for (let k = 0; k < 6; k++) cyanBandNorm.push(outNx, 0, outNz);
     cyanBandUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
 
-    // Proud lower warm-white architectural soffit light band (y = 250.2 .. 252.2)
+    // Proud lower warm champagne-gold soffit light band (y = 249.4 .. 254.2, bold 4.8m ribbon)
     warmBandPos.push(
-      cAx, yBase + 0.2, cAz,
-      cAx, yBase + 2.2, cAz,
-      cBx, yBase + 2.2, cBz,
-      cAx, yBase + 0.2, cAz,
-      cBx, yBase + 2.2, cBz,
-      cBx, yBase + 0.2, cBz
+      cAx, yBase - 0.6, cAz,
+      cAx, yBase + 4.2, cAz,
+      cBx, yBase + 4.2, cBz,
+      cAx, yBase - 0.6, cAz,
+      cBx, yBase + 4.2, cBz,
+      cBx, yBase - 0.6, cBz
     );
     for (let k = 0; k < 6; k++) warmBandNorm.push(outNx, 0, outNz);
     warmBandUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
@@ -2347,7 +2351,7 @@ function buildRafflesCrystalLandmark(
     for (let k = 0; k < 3; k++) silverCapNorm.push(0, 1, 0);
     silverCapUv.push(x0 / 16, z0 / 16, x1 / 16, z1 / 16, x2 / 16, z2 / 16);
 
-    // Bottom closed metallic belly (-Y, visible looking up from Qiansimen Bridge & Chaotianmen)
+    // Bottom closed metallic belly (-Y, visible looking up from Nanbin Rd, Qiansimen Bridge & Chaotianmen)
     if (crossY >= 0) silverCapPos.push(x0, yBase, z0, x1, yBase, z1, x2, yBase, z2);
     else silverCapPos.push(x0, yBase, z0, x2, yBase, z2, x1, yBase, z1);
     for (let k = 0; k < 3; k++) silverCapNorm.push(0, -1, 0);
@@ -2377,9 +2381,9 @@ function buildRafflesCrystalLandmark(
     const connY = 259.5;
     // Closed crystal connector tube
     pushBox(wallPos, wallNorm, wallUv, midX, connY, midZ, connW, connH, len, yaw);
-    // Glowing cyan upper & warm lower light bands along connector flanks
-    pushBox(cyanBandPos, cyanBandNorm, cyanBandUv, midX, connY + connH * 0.5 - 0.6, midZ, connW + 0.5, 1.3, len * 0.92, yaw);
-    pushBox(warmBandPos, warmBandNorm, warmBandUv, midX, connY - connH * 0.5 + 0.6, midZ, connW + 0.5, 1.3, len * 0.92, yaw);
+    // Glowing cyan-white upper & champagne-gold lower light bands along connector flanks
+    pushBox(cyanBandPos, cyanBandNorm, cyanBandUv, midX, connY + connH * 0.5 - 0.6, midZ, connW + 0.7, 2.2, len * 0.95, yaw);
+    pushBox(warmBandPos, warmBandNorm, warmBandUv, midX, connY - connH * 0.5 + 0.6, midZ, connW + 0.7, 2.6, len * 0.95, yaw);
     connectorCount++;
   }
 
@@ -2399,54 +2403,190 @@ function buildRafflesCrystalLandmark(
     const yaw = Math.atan2(dx, dz);
     // Gently arched glass conservatory roof ridge atop the Crystal
     pushBox(silverCapPos, silverCapNorm, silverCapUv, mx, yTop + 2.4, mz, 16.5, 4.8, len + 18, yaw);
-    pushBox(cyanBandPos, cyanBandNorm, cyanBandUv, mx, yTop + 4.9, mz, 2.2, 0.9, len + 16, yaw);
+    pushBox(cyanBandPos, cyanBandNorm, cyanBandUv, mx, yTop + 5.0, mz, 3.8, 2.0, len + 16, yaw);
+  }
+
+  // 5. Night/Dusk 3D horizontal architectural tech LED bands wrapping every tall Raffles tower
+  // (T1..T6 / T3N / T3S / T4N / T4S) so horizontal light ribbons stay razor-sharp across the Yangtze River!
+  const towerCyanPos: number[] = [];
+  const towerCyanNorm: number[] = [];
+  const towerCyanUv: number[] = [];
+  const towerWarmPos: number[] = [];
+  const towerWarmNorm: number[] = [];
+  const towerWarmUv: number[] = [];
+  for (const tb of buildings) {
+    if (!tb.isRafflesTower || tb.height < 120 || tb.p.length < 3) continue;
+    const tPoly = ensureClockwiseXZ(tb.p);
+    let bandIdx = 0;
+    for (let y = 46; y <= tb.height - 6; y += 30) {
+      const bandH = y >= tb.height - 22 ? 4.0 : 2.8;
+      const isCyan = bandIdx % 2 === 0;
+      const tPos = isCyan ? towerCyanPos : towerWarmPos;
+      const tNorm = isCyan ? towerCyanNorm : towerWarmNorm;
+      const tUv = isCyan ? towerCyanUv : towerWarmUv;
+      const proud = 0.28;
+      for (let i = 0; i < tPoly.length; i++) {
+        const [ax, az] = tPoly[i];
+        const [bx, bz] = tPoly[(i + 1) % tPoly.length];
+        const dx = bx - ax;
+        const dz = bz - az;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.4) continue;
+        const outNx = dz / len;
+        const outNz = -dx / len;
+        const pAx = ax + outNx * proud, pAz = az + outNz * proud;
+        const pBx = bx + outNx * proud, pBz = bz + outNz * proud;
+        tPos.push(
+          pAx, y, pAz,
+          pAx, y + bandH, pAz,
+          pBx, y + bandH, pBz,
+          pAx, y, pAz,
+          pBx, y + bandH, pBz,
+          pBx, y, pBz
+        );
+        for (let k = 0; k < 6; k++) tNorm.push(outNx, 0, outNz);
+        tUv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
+      }
+      bandIdx++;
+    }
   }
 
   const cyanLedMat = new THREE.MeshStandardMaterial({
-    color: 0xb6f6ff,
-    emissive: new THREE.Color(0x4beeff),
-    emissiveIntensity: initialMode === 'night' ? 1.85 : initialMode === 'dusk' ? 0.95 : 0.14,
-    roughness: 0.25,
-    metalness: 0.3,
+    color: initialMode === 'night' ? 0x00dcff : 0xd0fbff,
+    emissive: new THREE.Color(0x00d8ff),
+    emissiveIntensity: initialMode === 'night' ? 1.85 : initialMode === 'dusk' ? 1.05 : 0.10,
+    roughness: 0.24,
+    metalness: 0.12,
+    envMapIntensity: initialMode === 'day' ? 0.65 : 0.08,
+    fog: initialMode !== 'night',
   });
   const warmLedMat = new THREE.MeshStandardMaterial({
-    color: 0xfff4d6,
-    emissive: new THREE.Color(0xffdfa0),
-    emissiveIntensity: initialMode === 'night' ? 1.65 : initialMode === 'dusk' ? 0.85 : 0.12,
-    roughness: 0.28,
-    metalness: 0.25,
+    color: initialMode === 'night' ? 0xffb824 : 0xfff2cc,
+    emissive: new THREE.Color(0xffa410),
+    emissiveIntensity: initialMode === 'night' ? 2.15 : initialMode === 'dusk' ? 1.15 : 0.08,
+    roughness: 0.24,
+    metalness: 0.12,
+    envMapIntensity: initialMode === 'day' ? 0.60 : 0.08,
+    fog: initialMode !== 'night',
   });
   const silverCapMat = new THREE.MeshStandardMaterial({
-    color: 0xcbe0f2,
-    emissive: new THREE.Color(0x528db8),
-    emissiveIntensity: initialMode === 'night' ? 0.35 : initialMode === 'dusk' ? 0.18 : 0.02,
+    color: initialMode === 'day' ? 0xcbe0f2 : initialMode === 'dusk' ? 0x8ea4bc : 0x2c1e0c,
+    emissive: new THREE.Color(initialMode === 'day' ? 0x528db8 : 0xffaa1c),
+    emissiveIntensity: initialMode === 'night' ? 1.45 : initialMode === 'dusk' ? 0.45 : 0.02,
     roughness: 0.3,
-    metalness: 0.72,
-    envMapIntensity: 0.85,
+    metalness: initialMode === 'day' ? 0.72 : 0.16,
+    envMapIntensity: initialMode === 'day' ? 0.85 : 0.08,
+    fog: initialMode !== 'night',
   });
-  disposables.push(cyanLedMat, warmLedMat, silverCapMat);
+  const towerCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x2ce6ff,
+    fog: false,
+  });
+  const towerWarmMat = new THREE.MeshBasicMaterial({
+    color: 0xffb830,
+    fog: false,
+  });
+  disposables.push(cyanLedMat, warmLedMat, silverCapMat, towerCyanMat, towerWarmMat);
 
-  const addBuf = (p: number[], n: number[], u: number[], mat: THREE.Material) => {
-    if (p.length === 0) return;
+  const addBuf = (p: number[], n: number[], u: number[], mat: THREE.Material): THREE.Mesh | null => {
+    if (p.length === 0) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
-    group.add(new THREE.Mesh(g, mat));
+    const mesh = new THREE.Mesh(g, mat);
+    group.add(mesh);
     disposables.push(g);
+    return mesh;
   };
 
   addBuf(wallPos, wallNorm, wallUv, crystalMat);
   addBuf(silverCapPos, silverCapNorm, silverCapUv, silverCapMat);
   addBuf(cyanBandPos, cyanBandNorm, cyanBandUv, cyanLedMat);
   addBuf(warmBandPos, warmBandNorm, warmBandUv, warmLedMat);
+  const towerCyanMesh = addBuf(towerCyanPos, towerCyanNorm, towerCyanUv, towerCyanMat);
+  const towerWarmMesh = addBuf(towerWarmPos, towerWarmNorm, towerWarmUv, towerWarmMat);
+  if (towerCyanMesh) towerCyanMesh.visible = initialMode !== 'day';
+  if (towerWarmMesh) towerWarmMesh.visible = initialMode !== 'day';
+
+  const setFog = (mat: THREE.MeshStandardMaterial, useFog: boolean) => {
+    if (mat.fog !== useFog) {
+      mat.fog = useFog;
+      mat.needsUpdate = true;
+    }
+  };
 
   return {
     group,
     applyLighting: (mode: LightingMode) => {
-      cyanLedMat.emissiveIntensity = mode === 'night' ? 1.9 : mode === 'dusk' ? 0.95 : 0.14;
-      warmLedMat.emissiveIntensity = mode === 'night' ? 1.7 : mode === 'dusk' ? 0.85 : 0.12;
-      silverCapMat.emissiveIntensity = mode === 'night' ? 0.35 : mode === 'dusk' ? 0.18 : 0.02;
+      const showTowerBands = mode !== 'day';
+      if (towerCyanMesh) towerCyanMesh.visible = showTowerBands;
+      if (towerWarmMesh) towerWarmMesh.visible = showTowerBands;
+
+      if (mode === 'night') {
+        cyanLedMat.color.setHex(0x00dcff);
+        cyanLedMat.emissive.setHex(0x00d8ff);
+        cyanLedMat.emissiveIntensity = 1.85;
+        cyanLedMat.envMapIntensity = 0.08;
+        setFog(cyanLedMat, false);
+
+        warmLedMat.color.setHex(0xffb824);
+        warmLedMat.emissive.setHex(0xffa410);
+        warmLedMat.emissiveIntensity = 2.15;
+        warmLedMat.envMapIntensity = 0.08;
+        setFog(warmLedMat, false);
+
+        silverCapMat.color.setHex(0x2c1e0c);
+        silverCapMat.emissive.setHex(0xffaa1c);
+        silverCapMat.emissiveIntensity = 1.45;
+        silverCapMat.metalness = 0.16;
+        silverCapMat.envMapIntensity = 0.08;
+        setFog(silverCapMat, false);
+
+        towerCyanMat.color.setHex(0x2ce6ff);
+        towerWarmMat.color.setHex(0xffb830);
+      } else if (mode === 'dusk') {
+        cyanLedMat.color.setHex(0x8cf4ff);
+        cyanLedMat.emissive.setHex(0x22dcff);
+        cyanLedMat.emissiveIntensity = 1.05;
+        cyanLedMat.envMapIntensity = 0.35;
+        setFog(cyanLedMat, true);
+
+        warmLedMat.color.setHex(0xffe096);
+        warmLedMat.emissive.setHex(0xffb838);
+        warmLedMat.emissiveIntensity = 1.15;
+        warmLedMat.envMapIntensity = 0.35;
+        setFog(warmLedMat, true);
+
+        silverCapMat.color.setHex(0x8ea4bc);
+        silverCapMat.emissive.setHex(0xffc668);
+        silverCapMat.emissiveIntensity = 0.45;
+        silverCapMat.metalness = 0.48;
+        silverCapMat.envMapIntensity = 0.45;
+        setFog(silverCapMat, true);
+
+        towerCyanMat.color.setHex(0x52d4f0);
+        towerWarmMat.color.setHex(0xe8ae52);
+      } else {
+        cyanLedMat.color.setHex(0xd0fbff);
+        cyanLedMat.emissive.setHex(0x7af4ff);
+        cyanLedMat.emissiveIntensity = 0.10;
+        cyanLedMat.envMapIntensity = 0.65;
+        setFog(cyanLedMat, true);
+
+        warmLedMat.color.setHex(0xfff2cc);
+        warmLedMat.emissive.setHex(0xffd773);
+        warmLedMat.emissiveIntensity = 0.08;
+        warmLedMat.envMapIntensity = 0.60;
+        setFog(warmLedMat, true);
+
+        silverCapMat.color.setHex(0xcbe0f2);
+        silverCapMat.emissive.setHex(0x528db8);
+        silverCapMat.emissiveIntensity = 0.02;
+        silverCapMat.metalness = 0.72;
+        silverCapMat.envMapIntensity = 0.85;
+        setFog(silverCapMat, true);
+      }
     },
     disposables,
     connectorCount,
@@ -2654,17 +2794,24 @@ function buildJiefangbeiMonument(
 
   const stoneMat = new THREE.MeshStandardMaterial({
     color: 0xd9d5cb,
-    roughness: 0.78,
+    roughness: 0.76,
     metalness: 0.06,
-    emissive: new THREE.Color(0x4a4234),
-    emissiveIntensity: initialMode === 'night' ? 0.28 : initialMode === 'dusk' ? 0.16 : 0.0,
+    emissive: new THREE.Color(0xffc978),
+    emissiveIntensity: initialMode === 'night' ? 0.56 : initialMode === 'dusk' ? 0.28 : 0.0,
   });
   const baseStoneMat = new THREE.MeshStandardMaterial({
     color: 0xc2bcb0,
-    roughness: 0.84,
+    roughness: 0.82,
     metalness: 0.05,
-    emissive: new THREE.Color(0x3a342a),
-    emissiveIntensity: initialMode === 'night' ? 0.2 : initialMode === 'dusk' ? 0.1 : 0.0,
+    emissive: new THREE.Color(0xe6a856),
+    emissiveIntensity: initialMode === 'night' ? 0.42 : initialMode === 'dusk' ? 0.20 : 0.0,
+  });
+  const floodAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xf6d598,
+    roughness: 0.32,
+    metalness: 0.18,
+    emissive: new THREE.Color(0xffca66),
+    emissiveIntensity: initialMode === 'night' ? 1.55 : initialMode === 'dusk' ? 0.72 : 0.04,
   });
   const bronzeMat = new THREE.MeshStandardMaterial({
     color: 0x6b5c43,
@@ -2674,19 +2821,19 @@ function buildJiefangbeiMonument(
   const clockTex = createJiefangbeiClockTexture(maxAniso);
   const clockMat = new THREE.MeshStandardMaterial({
     map: clockTex,
-    emissive: new THREE.Color(0xfff0c8),
+    emissive: new THREE.Color(0xfff2cc),
     emissiveMap: clockTex,
-    emissiveIntensity: initialMode === 'night' ? 1.15 : initialMode === 'dusk' ? 0.58 : 0.08,
-    roughness: 0.3,
-    metalness: 0.1,
+    emissiveIntensity: initialMode === 'night' ? 1.48 : initialMode === 'dusk' ? 0.72 : 0.10,
+    roughness: 0.28,
+    metalness: 0.08,
   });
   const plaqueTex = createJiefangbeiPlaqueTexture(maxAniso);
   const plaqueMat = new THREE.MeshStandardMaterial({
     map: plaqueTex,
-    emissive: new THREE.Color(0xffe8c2),
+    emissive: new THREE.Color(0xffe6b8),
     emissiveMap: plaqueTex,
-    emissiveIntensity: initialMode === 'night' ? 0.42 : initialMode === 'dusk' ? 0.2 : 0.02,
-    roughness: 0.7,
+    emissiveIntensity: initialMode === 'night' ? 0.68 : initialMode === 'dusk' ? 0.34 : 0.03,
+    roughness: 0.66,
     metalness: 0.05,
   });
   const spireLightMat = new THREE.MeshBasicMaterial({
@@ -2695,6 +2842,7 @@ function buildJiefangbeiMonument(
   disposables.push(
     stoneMat,
     baseStoneMat,
+    floodAccentMat,
     bronzeMat,
     clockTex,
     clockMat,
@@ -2718,7 +2866,7 @@ function buildJiefangbeiMonument(
     disposables.push(geo);
   }
 
-  // 2. Monumental octagonal lower pedestal (y = 1.5 .. 6.2m)
+  // 2. Monumental octagonal lower pedestal (y = 1.5 .. 6.2m) + warm-gold uplight cornice accent
   const pedLowerGeo = new THREE.CylinderGeometry(4.2, 4.75, 2.7, 8);
   const pedLower = new THREE.Mesh(pedLowerGeo, baseStoneMat);
   pedLower.position.y = 2.85;
@@ -2733,8 +2881,14 @@ function buildJiefangbeiMonument(
   const pedCornice = new THREE.Mesh(pedCorniceGeo, stoneMat);
   pedCornice.position.y = 6.45;
   pedCornice.rotation.y = Math.PI / 8;
-  monument.add(pedLower, pedUpper, pedCornice);
-  disposables.push(pedLowerGeo, pedUpperGeo, pedCorniceGeo);
+
+  const pedGlowGeo = new THREE.CylinderGeometry(3.60, 3.60, 0.18, 8);
+  const pedGlow = new THREE.Mesh(pedGlowGeo, floodAccentMat);
+  pedGlow.position.y = 6.66;
+  pedGlow.rotation.y = Math.PI / 8;
+
+  monument.add(pedLower, pedUpper, pedCornice, pedGlow);
+  disposables.push(pedLowerGeo, pedUpperGeo, pedCorniceGeo, pedGlowGeo);
 
   // 3. Slender tapered octagonal light-gray stone tower shaft (y = 6.6 .. 23.2m)
   const shaftGeo = new THREE.CylinderGeometry(2.05, 2.55, 16.6, 8);
@@ -2754,7 +2908,7 @@ function buildJiefangbeiMonument(
   }
   disposables.push(plaqueGeo);
 
-  // 4. Projecting octagonal observation cornice balcony (y = 23.2 .. 24.3m)
+  // 4. Projecting octagonal observation cornice balcony (y = 23.2 .. 24.3m) + warm-gold architectural rim light
   const balcGeo = new THREE.CylinderGeometry(2.95, 2.35, 0.72, 8);
   const balc = new THREE.Mesh(balcGeo, stoneMat);
   balc.position.y = 23.56;
@@ -2763,8 +2917,12 @@ function buildJiefangbeiMonument(
   const balcRim = new THREE.Mesh(balcRimGeo, baseStoneMat);
   balcRim.position.y = 24.08;
   balcRim.rotation.y = Math.PI / 8;
-  monument.add(balc, balcRim);
-  disposables.push(balcGeo, balcRimGeo);
+  const balcGlowGeo = new THREE.CylinderGeometry(3.11, 3.11, 0.16, 8);
+  const balcGlow = new THREE.Mesh(balcGlowGeo, floodAccentMat);
+  balcGlow.position.y = 23.94;
+  balcGlow.rotation.y = Math.PI / 8;
+  monument.add(balc, balcRim, balcGlow);
+  disposables.push(balcGeo, balcRimGeo, balcGlowGeo);
 
   // 5. Four-Sided Clock Chamber (y = 24.2 .. 27.6m) with 4 illuminated clock dials (N/S/E/W)
   const clockChamberGeo = new THREE.CylinderGeometry(2.12, 2.18, 3.4, 8);
@@ -2810,10 +2968,11 @@ function buildJiefangbeiMonument(
   return {
     group,
     applyLighting: (mode: LightingMode) => {
-      stoneMat.emissiveIntensity = mode === 'night' ? 0.28 : mode === 'dusk' ? 0.16 : 0.0;
-      baseStoneMat.emissiveIntensity = mode === 'night' ? 0.2 : mode === 'dusk' ? 0.1 : 0.0;
-      clockMat.emissiveIntensity = mode === 'night' ? 1.2 : mode === 'dusk' ? 0.6 : 0.08;
-      plaqueMat.emissiveIntensity = mode === 'night' ? 0.42 : mode === 'dusk' ? 0.2 : 0.02;
+      stoneMat.emissiveIntensity = mode === 'night' ? 0.56 : mode === 'dusk' ? 0.28 : 0.0;
+      baseStoneMat.emissiveIntensity = mode === 'night' ? 0.42 : mode === 'dusk' ? 0.20 : 0.0;
+      floodAccentMat.emissiveIntensity = mode === 'night' ? 1.55 : mode === 'dusk' ? 0.72 : 0.04;
+      clockMat.emissiveIntensity = mode === 'night' ? 1.48 : mode === 'dusk' ? 0.72 : 0.10;
+      plaqueMat.emissiveIntensity = mode === 'night' ? 0.68 : mode === 'dusk' ? 0.34 : 0.03;
       spireLightMat.color.setHex(mode === 'day' ? 0xe6d4a2 : 0xffe494);
     },
     disposables,
@@ -3675,11 +3834,42 @@ export function buildCityWorld(
     facadeMaterials.pub.emissiveIntensity = cfg.windowEmissiveIntensity * 0.88;
     facadeMaterials.ind.color.setHex(cfg.buildingTint);
     facadeMaterials.ind.emissiveIntensity = cfg.windowEmissiveIntensity * 0.58;
-    facadeMaterials.raffles.emissiveIntensity = cfg.windowEmissiveIntensity * 1.12;
+    const setMatFog = (mat: THREE.MeshStandardMaterial, useFog: boolean) => {
+      if (mat.fog !== useFog) {
+        mat.fog = useFog;
+        mat.needsUpdate = true;
+      }
+    };
+    facadeMaterials.raffles.emissive.setHex(
+      mode === 'night' ? 0xffffff : mode === 'dusk' ? 0xedf8ff : 0xd2f4ff
+    );
+    facadeMaterials.raffles.color.setHex(
+      mode === 'night' ? 0x0c182e : mode === 'dusk' ? 0x9ab8d8 : 0xffffff
+    );
+    facadeMaterials.raffles.metalness =
+      mode === 'night' ? 0.16 : mode === 'dusk' ? 0.44 : 0.68;
+    facadeMaterials.raffles.envMapIntensity =
+      mode === 'night' ? 0.06 : mode === 'dusk' ? 0.42 : 0.92;
+    facadeMaterials.raffles.emissiveIntensity =
+      mode === 'night' ? 1.75 : mode === 'dusk' ? 0.95 : 0.06;
+    setMatFog(facadeMaterials.raffles, mode !== 'night');
+
     facadeMaterials.theatre.emissiveIntensity = cfg.windowEmissiveIntensity * 1.08;
     parapetMat.color.setHex(cfg.buildingTint);
+
+    rafflesCrystalMat.color.setHex(
+      mode === 'night' ? 0x2a1c0c : mode === 'dusk' ? 0xc8dcf0 : 0xeaf7ff
+    );
+    rafflesCrystalMat.metalness =
+      mode === 'night' ? 0.14 : mode === 'dusk' ? 0.44 : 0.62;
+    rafflesCrystalMat.envMapIntensity =
+      mode === 'night' ? 0.06 : mode === 'dusk' ? 0.42 : 0.95;
+    rafflesCrystalMat.emissive.setHex(
+      mode === 'night' ? 0xffc038 : mode === 'dusk' ? 0xffe4a0 : 0xffffff
+    );
     rafflesCrystalMat.emissiveIntensity =
-      mode === 'night' ? 1.42 : mode === 'dusk' ? 0.72 : 0.12;
+      mode === 'night' ? 1.95 : mode === 'dusk' ? 1.05 : 0.08;
+    setMatFog(rafflesCrystalMat, mode !== 'night');
 
     rafflesCrystalRig.applyLighting(mode);
     grandTheatreRig.applyLighting(mode);

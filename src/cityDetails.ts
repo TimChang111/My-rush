@@ -54,262 +54,243 @@ export const SHOP_SIGN_H_SLOTS: readonly ShopSignAtlasSlot[] = [
   {
     id: 'h_hotpot',
     text: '重慶老火鍋',
-    subtext: '九宮格牛油老灶',
-    bg: '#9e171b',
-    fg: '#ffe27a',
-    accent: '#f5b83d',
-    border: '#ffd25a',
-    emissiveBg: '#4a090c',
-    emissiveFg: '#ffdf78',
-    categories: ['ret', 'res', 'com'],
-    poiKeywords: ['火锅', '火鍋', '老灶'],
+    bg: '#c2181e',
+    fg: '#ffe87c',
+    accent: '#ffc442',
+    border: '#ffdb66',
+    emissiveBg: '#c2181e',
+    emissiveFg: '#ffe87c',
+    categories: ['ret', 'res', 'com', 'ind'],
+    poiKeywords: ['火锅', '火鍋', '老灶', '洞子'],
   },
   {
     id: 'h_haochijie',
-    text: '八一好吃街',
-    subtext: '重慶特色美食',
-    bg: '#c43e14',
-    fg: '#fff5d6',
-    accent: '#ffbe42',
-    border: '#ffd36b',
-    emissiveBg: '#591a06',
-    emissiveFg: '#fff0be',
-    categories: ['ret', 'com'],
-    poiKeywords: ['好吃街', '小吃', '美食'],
+    text: '好吃街美食',
+    bg: '#d94514',
+    fg: '#fff7d9',
+    accent: '#ffcb47',
+    border: '#ffe073',
+    emissiveBg: '#d94514',
+    emissiveFg: '#fff7d9',
+    categories: ['ret', 'com', 'res'],
+    poiKeywords: ['好吃街', '小吃', '美食', '串串', '酸辣粉'],
   },
   {
     id: 'h_wanmo',
-    text: '萬摩購物中心',
-    subtext: 'WANMO MALL',
-    bg: '#14386e',
+    text: '萬摩購物',
+    bg: '#13468f',
     fg: '#ffffff',
-    accent: '#63c5ff',
-    border: '#9ad8ff',
-    emissiveBg: '#091c3b',
-    emissiveFg: '#e8f6ff',
+    accent: '#73d0ff',
+    border: '#a6e0ff',
+    emissiveBg: '#13468f',
+    emissiveFg: '#ffffff',
     categories: ['ret', 'com'],
-    poiKeywords: ['万摩', '購物中心', '购物中心', '瑞富'],
+    poiKeywords: ['万摩', '購物中心', '购物中心', '瑞富', '协信'],
   },
   {
     id: 'h_jw_marriott',
-    text: '重慶JW萬豪酒店',
-    subtext: 'JW MARRIOTT',
-    bg: '#161922',
-    fg: '#f0cf7b',
-    accent: '#d9ad4e',
-    border: '#e6c26e',
-    emissiveBg: '#12151f',
-    emissiveFg: '#f5d47a',
+    text: '萬豪酒店',
+    bg: '#1e2538',
+    fg: '#ffe085',
+    accent: '#ebc05e',
+    border: '#f5d278',
+    emissiveBg: '#1e2538',
+    emissiveFg: '#ffe085',
     categories: ['hot', 'com'],
-    poiKeywords: ['万豪', '萬豪', '威斯汀', '凯悦'],
+    poiKeywords: ['万豪', '萬豪', '威斯汀', '凯悦', '洲际'],
   },
   {
     id: 'h_xiaomian',
     text: '重慶小麵',
-    subtext: '豌雜麵 · 酸辣粉',
-    bg: '#b52318',
-    fg: '#fff2bd',
-    accent: '#ffd04d',
-    border: '#ffc94a',
-    emissiveBg: '#520e08',
-    emissiveFg: '#ffefad',
-    categories: ['ret', 'res'],
-    poiKeywords: ['小面', '小麵', '面', '米线', '豆花'],
+    bg: '#cc2418',
+    fg: '#fff4bf',
+    accent: '#ffd54f',
+    border: '#ffd659',
+    emissiveBg: '#cc2418',
+    emissiveFg: '#fff4bf',
+    categories: ['ret', 'res', 'ind'],
+    poiKeywords: ['小面', '小麵', '面', '米线', '豆花', '抄手'],
   },
   {
     id: 'h_cq_bank',
     text: '重慶銀行',
-    subtext: 'BANK OF CHONGQING',
-    bg: '#8c1522',
+    bg: '#a31627',
     fg: '#ffffff',
-    accent: '#f0c456',
-    border: '#e6be58',
-    emissiveBg: '#3d080f',
+    accent: '#f7cf63',
+    border: '#f2ca60',
+    emissiveBg: '#a31627',
     emissiveFg: '#ffffff',
-    categories: ['com', 'ret'],
-    poiKeywords: ['银行', '銀行'],
+    categories: ['com', 'ret', 'pub'],
+    poiKeywords: ['银行', '銀行', '金融', '证券'],
   },
   {
     id: 'h_pharmacy',
-    text: '連鎖藥房',
-    subtext: '24H 醫保定點',
-    bg: '#0f6942',
+    text: '老字號藥房',
+    bg: '#0e7a4c',
     fg: '#ffffff',
-    accent: '#78f0b2',
-    border: '#a6f7cc',
-    emissiveBg: '#063320',
-    emissiveFg: '#e2fff0',
-    categories: ['ret', 'res'],
-    poiKeywords: ['药', '醫院', '医院'],
+    accent: '#82f7bc',
+    border: '#b0fad4',
+    emissiveBg: '#0e7a4c',
+    emissiveFg: '#ffffff',
+    categories: ['ret', 'res', 'ind'],
+    poiKeywords: ['药', '藥', '醫院', '医院', '诊所', '桐君阁'],
   },
   {
     id: 'h_convenience',
-    text: '24H 便利店',
-    subtext: '鮮食 · 飲品 · 百貨',
-    bg: '#f2f5fa',
-    fg: '#10448a',
-    accent: '#eb5e1e',
-    border: '#10448a',
-    emissiveBg: '#3b4a61',
-    emissiveFg: '#ffffff',
-    categories: ['ret', 'res', 'com'],
-    poiKeywords: ['便利', '羅森', '罗森', '超市'],
+    text: '24H便利店',
+    bg: '#f2f7ff',
+    fg: '#0d4796',
+    accent: '#f26422',
+    border: '#0d4796',
+    emissiveBg: '#f2f7ff',
+    emissiveFg: '#0d4796',
+    categories: ['ret', 'res', 'com', 'ind'],
+    poiKeywords: ['便利', '羅森', '罗森', '超市', '7-11', '全家'],
   },
   {
     id: 'h_kairui_hotel',
-    text: '愷瑞酒店',
-    subtext: 'KAIRUI HOTEL',
-    bg: '#1c1f29',
-    fg: '#f2d380',
-    accent: '#d9b45b',
-    border: '#e8c76f',
-    emissiveBg: '#12151f',
+    text: '賓館酒店',
+    bg: '#212940',
+    fg: '#ffe08a',
+    accent: '#e8c164',
+    border: '#f2cf78',
+    emissiveBg: '#212940',
     emissiveFg: '#ffe08a',
-    categories: ['hot', 'com'],
-    poiKeywords: ['恺瑞', '愷瑞', '酒店', '美居', '亚朵', '亞朵'],
+    categories: ['hot', 'com', 'res'],
+    poiKeywords: ['恺瑞', '愷瑞', '酒店', '美居', '亚朵', '亞朵', '全季'],
   },
   {
     id: 'h_7days',
-    text: '7天連鎖酒店',
-    subtext: '7 DAYS INN',
-    bg: '#1152a6',
-    fg: '#ffdf4d',
+    text: '7天酒店',
+    bg: '#125dc4',
+    fg: '#ffe44d',
     accent: '#ffffff',
-    border: '#ffdf4d',
-    emissiveBg: '#082652',
-    emissiveFg: '#ffe45e',
+    border: '#ffe44d',
+    emissiveBg: '#125dc4',
+    emissiveFg: '#ffe44d',
     categories: ['hot', 'ret', 'res'],
-    poiKeywords: ['7天', '宜必思', '你好酒店'],
+    poiKeywords: ['7天', '宜必思', '你好酒店', '如家', '汉庭'],
   },
   {
     id: 'h_xinwan',
-    text: '新灣賓館',
-    subtext: '商務客房',
-    bg: '#1a345c',
-    fg: '#faf0d2',
-    accent: '#e0bc68',
-    border: '#d6b25e',
-    emissiveBg: '#0b1930',
-    emissiveFg: '#fff2cc',
-    categories: ['hot', 'res'],
-    poiKeywords: ['新湾', '新灣', '宾馆', '賓館', '旅舍', '公寓'],
+    text: '渝味江湖菜',
+    bg: '#cf4c15',
+    fg: '#fff5d6',
+    accent: '#ffd159',
+    border: '#ffd666',
+    emissiveBg: '#cf4c15',
+    emissiveFg: '#fff5d6',
+    categories: ['ret', 'res', 'ind'],
+    poiKeywords: ['新湾', '新灣', '宾馆', '賓館', '旅舍', '公寓', '川菜', '酒家'],
   },
   {
     id: 'h_tea_coffee',
-    text: '茶飲咖啡',
-    subtext: '手沖咖啡 · 現泡鮮茶',
-    bg: '#1a4236',
-    fg: '#f7efe0',
-    accent: '#d6a963',
-    border: '#cfa35e',
-    emissiveBg: '#0b211b',
+    text: '重慶茶飲',
+    bg: '#185e4b',
+    fg: '#fff6e3',
+    accent: '#e8bd6d',
+    border: '#e6ba6a',
+    emissiveBg: '#185e4b',
     emissiveFg: '#fff6e3',
     categories: ['ret', 'com', 'res'],
-    poiKeywords: ['咖啡', '星巴克', '茶', '瑞幸', '喜茶', '酸奶'],
+    poiKeywords: ['咖啡', '星巴克', '茶', '瑞幸', '喜茶', '酸奶', '蜜雪'],
   },
   {
     id: 'h_plaza',
-    text: '解放碑百貨廣場',
-    subtext: 'DEPARTMENT PLAZA',
-    bg: '#751524',
-    fg: '#fce08b',
-    accent: '#f0b84f',
-    border: '#f2ca6b',
-    emissiveBg: '#380910',
-    emissiveFg: '#ffe594',
+    text: '百貨廣場',
+    bg: '#8c172b',
+    fg: '#ffe48f',
+    accent: '#f7c454',
+    border: '#f7d172',
+    emissiveBg: '#8c172b',
+    emissiveFg: '#ffe48f',
     categories: ['ret', 'com'],
-    poiKeywords: ['百货', '百貨', '广场', '廣場', '商场', '商場', '時代'],
+    poiKeywords: ['百货', '百貨', '广场', '廣場', '商场', '商場', '時代', '重百'],
   },
   {
     id: 'h_parking',
     text: '地下停車場',
-    subtext: 'PARKING · 入口',
-    bg: '#1054a8',
+    bg: '#1261c7',
     fg: '#ffffff',
-    accent: '#ffdf5c',
+    accent: '#ffe35c',
     border: '#ffffff',
-    emissiveBg: '#082954',
+    emissiveBg: '#1261c7',
     emissiveFg: '#ffffff',
     categories: ['com', 'ret', 'hot', 'res'],
+    poiKeywords: ['停车', '停車', '车库', '車庫'],
     isParking: true,
   },
   {
     id: 'h_wangfujing',
     text: '王府井百貨',
-    subtext: 'WANGFUJING',
-    bg: '#1a1a1f',
-    fg: '#f7e4b2',
-    accent: '#d9a441',
-    border: '#e5be6c',
-    emissiveBg: '#121218',
-    emissiveFg: '#ffeab5',
+    bg: '#232433',
+    fg: '#ffebb3',
+    accent: '#e8b248',
+    border: '#f0c873',
+    emissiveBg: '#232433',
+    emissiveFg: '#ffebb3',
     categories: ['ret', 'com'],
-    poiKeywords: ['王府井', '周大福', '名创', '时尚'],
+    poiKeywords: ['王府井', '周大福', '名创', '时尚', '新世纪'],
   },
   {
     id: 'h_haidilao',
     text: '海底撈火鍋',
-    subtext: '川味鮮香火鍋',
-    bg: '#bd1e22',
+    bg: '#cf1f25',
     fg: '#ffffff',
-    accent: '#ffdd66',
-    border: '#ffdf78',
-    emissiveBg: '#540a0c',
+    accent: '#ffe266',
+    border: '#ffe57d',
+    emissiveBg: '#cf1f25',
     emissiveFg: '#ffffff',
-    categories: ['ret', 'com'],
-    poiKeywords: ['海底捞', '海底撈', '赵二', '夜福', '陈胖子'],
+    categories: ['ret', 'com', 'res'],
+    poiKeywords: ['海底捞', '海底撈', '赵二', '夜福', '陈胖子', '佩姐'],
   },
   {
     id: 'h_yonghui',
     text: '永輝超市',
-    subtext: '生鮮蔬果日用',
-    bg: '#b0181e',
-    fg: '#ffe24d',
+    bg: '#c21920',
+    fg: '#ffe64d',
     accent: '#ffffff',
-    border: '#ffe24d',
-    emissiveBg: '#4d080b',
-    emissiveFg: '#ffe65c',
-    categories: ['ret', 'res'],
-    poiKeywords: ['永辉', '永輝', '新世界超市', '果优'],
+    border: '#ffe64d',
+    emissiveBg: '#c21920',
+    emissiveFg: '#ffe64d',
+    categories: ['ret', 'res', 'ind'],
+    poiKeywords: ['永辉', '永輝', '新世界超市', '果优', '生鲜'],
   },
   {
     id: 'h_bookstore',
     text: '重慶書城',
-    subtext: '圖書 · 文創空間',
-    bg: '#1c3e73',
-    fg: '#f4f7fc',
-    accent: '#f0b84d',
-    border: '#b5d2ff',
-    emissiveBg: '#0c1d38',
-    emissiveFg: '#eef5ff',
+    bg: '#1b4a8c',
+    fg: '#f7fbff',
+    accent: '#f7c454',
+    border: '#bdd9ff',
+    emissiveBg: '#1b4a8c',
+    emissiveFg: '#f7fbff',
     categories: ['ret', 'pub', 'com'],
-    poiKeywords: ['书城', '書城', '影城', '书库'],
+    poiKeywords: ['书城', '書城', '影城', '书库', '新华'],
   },
   {
     id: 'h_chencheng',
-    text: '陳誠公館文創',
-    subtext: '歷史街區名店',
-    bg: '#f0e9db',
-    fg: '#241e18',
-    accent: '#9c231c',
-    border: '#5e231c',
-    emissiveBg: '#4a4337',
-    emissiveFg: '#fff5e0',
-    categories: ['ret', 'pub', 'res'],
-    poiKeywords: ['陈诚', '陳誠', '公馆', '旧址', '十八梯', '临江门'],
+    text: '渝中老字號',
+    bg: '#9c231c',
+    fg: '#fff0bd',
+    accent: '#ffd366',
+    border: '#ffda78',
+    emissiveBg: '#9c231c',
+    emissiveFg: '#fff0bd',
+    categories: ['ret', 'pub', 'res', 'ind'],
+    poiKeywords: ['陈诚', '陳誠', '公馆', '旧址', '十八梯', '临江门', '解放碑'],
   },
   {
     id: 'h_jiaochangkou',
-    text: '較場口夜市餐飲',
-    subtext: '江湖菜 · 燒烤',
-    bg: '#d14c17',
+    text: '較場口夜市',
+    bg: '#db5018',
     fg: '#ffffff',
-    accent: '#ffe066',
-    border: '#ffe066',
-    emissiveBg: '#5e1f06',
-    emissiveFg: '#fff3cc',
-    categories: ['ret', 'res'],
-    poiKeywords: ['较场口', '較場口', '江湖', '川菜', '酒家', 'Bar'],
+    accent: '#ffe46b',
+    border: '#ffe46b',
+    emissiveBg: '#db5018',
+    emissiveFg: '#ffffff',
+    categories: ['ret', 'res', 'ind'],
+    poiKeywords: ['较场口', '較場口', '江湖', '烧烤', '燒烤', 'Bar', '餐'],
   },
 ];
 
@@ -408,6 +389,7 @@ export interface ParkedCarSpec {
   width: number;
   height: number;
   isTaxi: boolean;
+  isSuv?: boolean;
   bodyColorHex: number;
   roadIdx: number;
   side: 1 | -1;
@@ -529,7 +511,7 @@ function minDistToRoadSet(
     for (let i = 0; i < r.p.length - 1; i++) {
       const [ax, az] = r.p[i];
       const [bx, bz] = r.p[i + 1];
-      const pad = Math.min(28, hw + 18);
+      const pad = Math.min(34, hw + 24);
       if (
         x < Math.min(ax, bx) - pad ||
         x > Math.max(ax, bx) + pad ||
@@ -653,10 +635,14 @@ export function collectSafeBusShelters(map: CityMapData): BusShelterSpec[] {
 }
 
 /**
- * 2. Strict Wall-Mounted Chinese Shop Signs (y = 3.2m .. 5.6m):
- * - Mounted flush on ground-level street-facing building facades ONLY.
+ * 2. Strict Ground-Floor Lintel Chinese Shop Signs (v1.1.1):
+ * - Horizontal fascia signs strictly locked to 1F storefront lintel y = 3.05m .. 4.35m
+ *   (width 4.8m .. 8.5m, height 1.15m .. 1.35m, flush wall offset +0.14m — NEVER floating,
+ *   NEVER covering 2nd/3rd floor windows).
+ * - Covers 55%..70%+ of qualifying street-facing ground walls (< 22m from open-air surface roads,
+ *   edge width >= 5.5m) plus Jiefangbei center pedestrian plaza storefronts.
  * - ZERO signs on the 67 elevated tunnel-through buildings (baseY >= 7.6m).
- * - ZERO blank color blocks: every sign references a crisp Chinese text cell in Atlas 1 or Atlas 2.
+ * - ZERO blank color blocks: every sign references a bold single-row Chinese cell in Atlas 1 or Atlas 2.
  * - ZERO signs in tunnels, on/near b:1 bridges, over water, or protruding into carriageways.
  */
 export function buildShopSignSpecs(
@@ -668,10 +654,39 @@ export function buildShopSignSpecs(
   );
   const allGroundRoads = map.roads.filter((r) => !r.isBridge && !r.isRamp);
   const elevatedBridges = map.roads.filter((r) => r.isBridge || r.isRamp);
+  // Central Jiefangbei pedestrian plaza walkways so [7] Jiefangbei square has authentic 1F shopfronts
+  const plazaWalkways = map.walkways.filter((wk) =>
+    wk.p.some(([wx, wz]) => wx * wx + wz * wz <= 220 * 220)
+  );
 
   const specs: ShopSignSpec[] = [];
   let elevatedSkipped = 0;
   let seq = 0;
+
+  const findNearestPlazaWalkway = (
+    x: number,
+    z: number
+  ): { dist: number; nearestX: number; nearestZ: number } | null => {
+    if (x * x + z * z > 240 * 240 || plazaWalkways.length === 0) return null;
+    let bestDistSq = 22 * 22;
+    let bestX = x;
+    let bestZ = z;
+    let found = false;
+    for (const wk of plazaWalkways) {
+      for (let i = 0; i < wk.p.length - 1; i++) {
+        const [ax, az] = wk.p[i];
+        const [bx, bz] = wk.p[i + 1];
+        const cp = closestPointOnSeg2D(x, z, ax, az, bx, bz);
+        if (cp.distSq < bestDistSq) {
+          bestDistSq = cp.distSq;
+          bestX = cp.x;
+          bestZ = cp.z;
+          found = true;
+        }
+      }
+    }
+    return found ? { dist: Math.sqrt(bestDistSq), nearestX: bestX, nearestZ: bestZ } : null;
+  };
 
   const pickSlotIndex = (
     slots: readonly ShopSignAtlasSlot[],
@@ -682,10 +697,10 @@ export function buildShopSignSpecs(
     allowPoiMatch: boolean,
     usedOnEdge: Set<number>
   ): number => {
-    // 1. Primary bay prefers matching real nearby POI name within 65m (from map_data_v2.json's 216 POIs)
+    // 1. Primary bay prefers matching real nearby POI name within 75m (from map_data_v2.json's 216 POIs)
     if (allowPoiMatch) {
       let bestPoiSlot = -1;
-      let bestPoiDistSq = 65 * 65;
+      let bestPoiDistSq = 75 * 75;
       for (const poi of map.pois) {
         const dx = poi.x - wx;
         const dz = poi.z - wz;
@@ -695,6 +710,7 @@ export function buildShopSignSpecs(
           if (usedOnEdge.has(si)) continue;
           const kws = slots[si].poiKeywords;
           if (!kws) continue;
+          if (!poi.name) continue;
           if (kws.some((kw) => poi.name.includes(kw))) {
             bestPoiDistSq = dSq;
             bestPoiSlot = si;
@@ -716,7 +732,7 @@ export function buildShopSignSpecs(
       }
     }
 
-    // 3. Deterministic category-appropriate Chongqing shop sign, avoiding duplicate on the same edge
+    // 3. Deterministic category-appropriate Chongqing shop sign, avoiding duplicate on the same building
     const catPool: number[] = [];
     for (let si = 0; si < slots.length; si++) {
       if (slots[si].categories.includes(building.category) && !usedOnEdge.has(si)) {
@@ -744,14 +760,15 @@ export function buildShopSignSpecs(
     ) {
       continue;
     }
-    // Must have real wall height above y = 5.6m so sign never floats above roof
-    if (b.height < 6.4) continue;
-    // Skip industrial sheds and large civic venues (schools/hospitals)
-    if (b.category === 'ind' || (b.category === 'pub' && b.area > 1800)) continue;
+    // Must have real wall height above 1F lintel top (y = 4.35m) so sign never floats above roof
+    if (b.height < 4.6) continue;
+    // Skip only huge civic complexes (hospitals/schools) while keeping urban shophouses (ret/com/hot/res/ind)
+    if (b.category === 'pub' && b.area > 2400) continue;
 
     const poly = ensureClockwiseXZ(b.p);
     let signsOnBuilding = 0;
-    const maxSignsPerBuilding = b.category === 'ret' ? 6 : b.category === 'com' || b.category === 'hot' ? 4 : 3;
+    const maxSignsPerBuilding =
+      b.category === 'ret' ? 10 : b.category === 'com' || b.category === 'hot' ? 8 : 6;
     const usedHOnBuilding = new Set<number>();
     const usedVOnBuilding = new Set<number>();
 
@@ -761,7 +778,7 @@ export function buildShopSignSpecs(
       const dx = bx - ax;
       const dz = bz - az;
       const edgeLen = Math.hypot(dx, dz);
-      if (edgeLen < 6.2) continue;
+      if (edgeLen < 5.5) continue;
 
       const ux = dx / edgeLen;
       const uz = dz / edgeLen;
@@ -771,52 +788,75 @@ export function buildShopSignSpecs(
       const midX = (ax + bx) * 0.5;
       const midZ = (az + bz) * 0.5;
 
-      // Must face a real open-air surface road within [1.2m .. 16.5m] from curb
+      // Must face an open-air surface road within < 22m (or Jiefangbei center pedestrian walkway)
       const nearOpen = minDistToRoadSet(midX, midZ, openSurfaceRoads, 0);
-      if (!nearOpen.road || nearOpen.margin < 1.1 || nearOpen.margin > 16.5) continue;
+      let targetX = nearOpen.nearestX;
+      let targetZ = nearOpen.nearestZ;
+      let curbMargin = nearOpen.margin;
+      let facingQualifies = Boolean(
+        nearOpen.road && nearOpen.dist < 22.0 && nearOpen.margin >= 0.28
+      );
 
-      // Verify wall outward normal genuinely faces the road
-      const toRx = nearOpen.nearestX - midX;
-      const toRz = nearOpen.nearestZ - midZ;
+      if (!facingQualifies) {
+        const nearWk = findNearestPlazaWalkway(midX, midZ);
+        if (nearWk && nearWk.dist < 22.0) {
+          targetX = nearWk.nearestX;
+          targetZ = nearWk.nearestZ;
+          curbMargin = Math.max(3.0, nearWk.dist);
+          facingQualifies = true;
+        }
+      }
+      if (!facingQualifies) continue;
+
+      // Verify wall outward normal genuinely faces the street or plaza
+      const toRx = targetX - midX;
+      const toRz = targetZ - midZ;
       const toRLen = Math.hypot(toRx, toRz) || 1;
       const faceDot = (toRx * outNx + toRz * outNz) / toRLen;
-      if (faceDot < 0.52) continue;
+      if (faceDot < 0.42) continue;
 
-      // Check how many horizontal signs fit cleanly along this street-facing edge
+      // Fit wide, bold 4.8m .. 8.5m 1F fascia signboards cleanly along street frontage
       const slotCount =
-        edgeLen >= 26 && b.category === 'ret'
+        edgeLen >= 34
+          ? 4
+          : edgeLen >= 22
           ? 3
-          : edgeLen >= 16
+          : edgeLen >= 12.2
           ? 2
           : 1;
 
       for (let s = 0; s < slotCount && signsOnBuilding < maxSignsPerBuilding; s++) {
         const frac = (s + 0.5) / slotCount;
         const alongPos = frac * edgeLen;
-        const availW = edgeLen / slotCount - 1.8;
-        const signW = Math.min(4.6, Math.max(2.9, availW));
-        const signH = Math.min(1.12, Math.max(0.84, signW / 4.2));
+        const baySpan = edgeLen / slotCount;
+        const availW = baySpan - 0.70;
+        const signW = Math.min(8.5, Math.max(4.8, availW));
+        // Height strictly 1.15m .. 1.35m (locked inside 1F lintel y = 3.05m .. 4.35m)
+        const signH = Math.min(1.26, Math.max(1.16, 1.16 + ((signW - 4.8) / 3.7) * 0.10));
 
-        // Strictly stay within edge bounds (>= 0.85m inside both wall corners)
-        if (alongPos - signW * 0.5 < 0.85 || alongPos + signW * 0.5 > edgeLen - 0.85) {
+        // Strictly stay inside both wall corners (>= 0.30m margin so ZERO overhang or floating)
+        if (alongPos - signW * 0.5 < 0.30 || alongPos + signW * 0.5 > edgeLen - 0.30) {
           continue;
         }
 
         const wallX = ax + ux * alongPos;
         const wallZ = az + uz * alongPos;
-        // Mount flush against building wall (+0.10m outward center for 0.14m thick sign box)
-        const sx = wallX + outNx * 0.10;
-        const sz = wallZ + outNz * 0.10;
+        // Housing flush-embedded into wall, front luminous face sits strictly at wall + 0.14m
+        const sx = wallX + outNx * 0.08;
+        const sz = wallZ + outNz * 0.08;
 
-        // Verify center + both horizontal ends clear roads, bridges, tunnels & water
-        const end1X = sx - ux * (signW * 0.5) + outNx * 0.12;
-        const end1Z = sz - uz * (signW * 0.5) + outNz * 0.12;
-        const end2X = sx + ux * (signW * 0.5) + outNx * 0.12;
-        const end2Z = sz + uz * (signW * 0.5) + outNz * 0.12;
+        // Verify center + both outer face ends stay clear of road carriageways, bridges, tunnels & water
+        const faceCheckOff = 0.16;
+        const midFrontX = wallX + outNx * faceCheckOff;
+        const midFrontZ = wallZ + outNz * faceCheckOff;
+        const end1X = midFrontX - ux * (signW * 0.5);
+        const end1Z = midFrontZ - uz * (signW * 0.5);
+        const end2X = midFrontX + ux * (signW * 0.5);
+        const end2Z = midFrontZ + uz * (signW * 0.5);
 
         let blocked = false;
         for (const [px, pz] of [
-          [sx, sz],
+          [midFrontX, midFrontZ],
           [end1X, end1Z],
           [end2X, end2Z],
         ] as Vec2Tuple[]) {
@@ -828,21 +868,23 @@ export function buildShopSignSpecs(
             blocked = true;
             break;
           }
-          if (minDistToRoadSet(px, pz, allGroundRoads, 0.75).margin < 0) {
+          // Front face (+0.16m) must stay strictly outside every ground road carriageway
+          if (minDistToRoadSet(px, pz, allGroundRoads, 0.08).margin < 0) {
             blocked = true;
             break;
           }
-          if (minDistToRoadSet(px, pz, elevatedBridges, 2.5).margin < 0) {
+          // Must stay strictly clear of elevated b:1 bridges and viaduct ramps
+          if (minDistToRoadSet(px, pz, elevatedBridges, 2.2).margin < 0) {
             blocked = true;
             break;
           }
         }
         if (blocked) continue;
 
-        // Strict vertical range y = 3.2m .. 5.6m (right atop ground-floor storefront lintel)
-        const bottomY = b.category === 'ret' ? 3.55 : 3.45 + ((bIdx + ei + s) % 3) * 0.25;
-        const topY = bottomY + signH;
-        if (bottomY < 3.2 || topY > 5.6 || topY > b.height - 0.75) continue;
+        // Strict 1F storefront lintel range: y = 3.05m .. 4.35m (NEVER covers 2nd/3rd floor windows!)
+        const bottomY = 3.06 + ((bIdx + ei + s) % 2) * 0.03; // 3.06 or 3.09
+        const topY = bottomY + signH; // 4.22 .. 4.35
+        if (bottomY < 3.05 || topY > 4.35 || topY > b.height - 0.25) continue;
 
         const seed = bIdx * 31 + ei * 17 + s * 7;
         const slotIndex = pickSlotIndex(
@@ -875,34 +917,37 @@ export function buildShopSignSpecs(
         });
         signsOnBuilding++;
 
-        // Optionally mount ONE crisp vertical hanging Chongqing neon blade sign near the corner
-        // when sidewalk clearance is generous (>= 2.8m to road edge) so it NEVER encroaches lanes!
+        // Optionally mount ONE crisp vertical hanging Chongqing neon blade sign tightly anchored to wall
+        // ONLY when sidewalk clearance is generous (>= 3.2m), well clear of b:1 viaducts (>= 28m),
+        // and NEVER dangling from tall blue glass towers next to elevated bridges.
         const shouldTryVertical =
           s === 0 &&
           signsOnBuilding < maxSignsPerBuilding &&
           b.height >= 9.0 &&
-          nearOpen.margin >= 2.8 &&
-          (b.category === 'ret' || b.category === 'hot' || (b.category === 'com' && (bIdx + ei) % 2 === 0) || (b.category === 'res' && (bIdx + ei) % 3 === 0));
+          curbMargin >= 3.2 &&
+          (b.category === 'ret' ||
+            b.category === 'hot' ||
+            (b.category === 'res' && (bIdx + ei) % 3 === 0));
 
-        if (shouldTryVertical && edgeLen >= 8.5) {
+        if (shouldTryVertical && edgeLen >= 9.5) {
           const vAlong = Math.min(edgeLen - 1.1, Math.max(1.1, 1.35));
           const vxWall = ax + ux * vAlong;
           const vzWall = az + uz * vAlong;
-          const bladeProj = 0.76;
-          const vHeight = 2.05;
-          const vBotY = 3.45;
-          const vTopY = vBotY + vHeight; // 5.50m (strictly inside [3.2, 5.6])
-          const tipX = vxWall + outNx * (bladeProj + 0.16);
-          const tipZ = vzWall + outNz * (bladeProj + 0.16);
+          const bladeProj = 0.72;
+          const vHeight = 1.85;
+          const vBotY = 3.12;
+          const vTopY = vBotY + vHeight; // 4.97m
+          const tipX = vxWall + outNx * (bladeProj + 0.08);
+          const tipZ = vzWall + outNz * (bladeProj + 0.08);
 
           const vBlocked =
-            vTopY > 5.6 ||
+            vTopY > 5.2 ||
             vTopY > b.height - 0.8 ||
             pointInWater(tipX, tipZ, map.water) ||
             isPointInTunnelExclusionZone(map, vxWall, vzWall) ||
             isPointInTunnelExclusionZone(map, tipX, tipZ) ||
-            minDistToRoadSet(tipX, tipZ, allGroundRoads, 1.15).margin < 0 ||
-            minDistToRoadSet(tipX, tipZ, elevatedBridges, 2.8).margin < 0;
+            minDistToRoadSet(tipX, tipZ, allGroundRoads, 1.2).margin < 0 ||
+            minDistToRoadSet(tipX, tipZ, elevatedBridges, 28.0).margin < 0;
 
           if (!vBlocked) {
             const vSlot = pickSlotIndex(
@@ -921,9 +966,10 @@ export function buildShopSignSpecs(
               slotIndex: vSlot,
               text: SHOP_SIGN_V_SLOTS[vSlot].text,
               buildingIdx: bIdx,
-              x: vxWall + outNx * (0.14 + bladeProj * 0.5),
+              // Anchored tightly flush against wall (+0.02m inner seam + wall-embedded brackets)
+              x: vxWall + outNx * (0.02 + bladeProj * 0.5),
               y: (vBotY + vTopY) * 0.5,
-              z: vzWall + outNz * (0.14 + bladeProj * 0.5),
+              z: vzWall + outNz * (0.02 + bladeProj * 0.5),
               outNx,
               outNz,
               ux,
@@ -945,8 +991,8 @@ export function buildShopSignSpecs(
 
 /**
  * 3. Curated Core Landmark & Metro Plaques (replaces 216 cluttered floating POI sprites):
- * Keeps ONLY clean, restrained readable plaques for Chongqing's core landmarks & metro hubs:
- * 解放碑, 來福士, 重慶大劇院, 洪崖洞, 朝天門, 臨江門地鐵站, 較場口地鐵站.
+ * Keeps ONLY clean, restrained readable plaques anchored to actually rendered core landmarks & metro hubs
+ * (strictly skips any `portal_removed` building so no dark plaque ever floats in thin air).
  */
 export function collectCoreLandmarkPlaques(map: CityMapData): LandmarkPlaqueSpec[] {
   const plaques: LandmarkPlaqueSpec[] = [];
@@ -965,7 +1011,9 @@ export function collectCoreLandmarkPlaques(map: CityMapData): LandmarkPlaqueSpec
     });
   }
 
-  const skybridge = map.buildings.find((b) => b.isFloatingSkybridge);
+  const skybridge = map.buildings.find(
+    (b) => b.isFloatingSkybridge && b.tunnelClearance !== 'portal_removed'
+  );
   if (skybridge) {
     plaques.push({
       id: 'lm-raffles',
@@ -979,7 +1027,9 @@ export function collectCoreLandmarkPlaques(map: CityMapData): LandmarkPlaqueSpec
     });
   }
 
-  const theatre = map.buildings.find((b) => b.isGrandTheatre);
+  const theatre = map.buildings.find(
+    (b) => b.isGrandTheatre && b.tunnelClearance !== 'portal_removed'
+  );
   if (theatre) {
     plaques.push({
       id: 'lm-grand-theatre',
@@ -993,7 +1043,10 @@ export function collectCoreLandmarkPlaques(map: CityMapData): LandmarkPlaqueSpec
     });
   }
 
-  const hongya = map.buildings.find((b) => b.name && b.name.includes('洪崖洞'));
+  // Only emit Hongyadong plaque if an actual rendered (non-portal_removed) Hongyadong building exists
+  const hongya = map.buildings.find(
+    (b) => b.name && b.name.includes('洪崖洞') && b.tunnelClearance !== 'portal_removed'
+  );
   if (hongya) {
     plaques.push({
       id: 'lm-hongyadong',
@@ -1074,7 +1127,7 @@ export function collectStreetLampSpecs(
     })
     .sort((a, b) => map.roads[b].priority - map.roads[a].priority);
 
-  const isLampSpotSafe = (lx: number, lz: number): boolean => {
+  const isLampSpotSafe = (lx: number, lz: number, minDistSq = MIN_LAMP_DIST_SQ): boolean => {
     if (pointInWater(lx, lz, map.water)) return false;
     if (isPointInTunnelExclusionZone(map, lx, lz)) return false;
     // Strictly outside EVERY ground road curb by >= 0.75m
@@ -1110,10 +1163,80 @@ export function collectStreetLampSpecs(
     }
     // Spatial deduplication against already placed streetlamps
     for (const other of lamps) {
-      if ((lx - other.x) ** 2 + (lz - other.z) ** 2 < MIN_LAMP_DIST_SQ) return false;
+      if ((lx - other.x) ** 2 + (lz - other.z) ** 2 < minDistSq) return false;
     }
     return true;
   };
+
+  // Dedicated Pass 0: Nanbin Road (南滨路) Yangtze South Bank riverside promenade streetlamps (~40m spacing)
+  // Run BEFORE general pass so inland carriageways cannot starve the riverfront promenade around [3]!
+  const NANBIN_SPACING = 40.0;
+  for (let rIdx = 0; rIdx < map.roads.length; rIdx++) {
+    const r = map.roads[rIdx];
+    if (r.isBridge || r.isTunnel || r.isRamp) continue;
+    if (!r.n || !r.n.includes('南滨路')) continue;
+
+    let distCarry = 12.0;
+    for (let i = 0; i < r.p.length - 1; i++) {
+      const [ax, az] = r.p[i];
+      const [bx, bz] = r.p[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 6.0) continue;
+      const ux = dx / len;
+      const uz = dz / len;
+      const rx = -uz;
+      const rz = ux;
+
+      for (let d = distCarry; d < len - 4.0; d += NANBIN_SPACING) {
+        const cx = ax + ux * d;
+        const cz = az + uz * d;
+
+        // Detect which side faces the Yangtze River waterfront promenade AND ensure NO sibling carriageway
+        // sits between this road and the river (so inland carriageway 159 never steals lamps onto the median!)
+        let riverSide: 1 | -1 | 0 = 0;
+        for (const probeD of [22, 34, 50, 70]) {
+          const pPos = pointInWater(cx + rx * probeD, cz + rz * probeD, map.water);
+          const pNeg = pointInWater(cx - rx * probeD, cz - rz * probeD, map.water);
+          if (pPos && !pNeg) {
+            riverSide = 1;
+            break;
+          }
+          if (pNeg && !pPos) {
+            riverSide = -1;
+            break;
+          }
+        }
+        if (riverSide === 0) continue;
+
+        // Skip inland carriageways that have the riverward carriageway between them and the river
+        const riverCheckX = cx + rx * riverSide * 9.0;
+        const riverCheckZ = cz + rz * riverSide * 9.0;
+        if (minDistToRoadSet(riverCheckX, riverCheckZ, allGroundRoads, 0.0).margin < 0) continue;
+
+        for (const curbOff of [1.05, 1.18, 0.88]) {
+          const totalOff = r.width * 0.5 + curbOff;
+          const lx = cx + rx * totalOff * riverSide;
+          const lz = cz + rz * totalOff * riverSide;
+          if (isLampSpotSafe(lx, lz, 28.0 * 28.0)) {
+            const inX = -rx * riverSide;
+            const inZ = -rz * riverSide;
+            lamps.push({
+              x: lx,
+              z: lz,
+              yaw: Math.atan2(inX, inZ),
+              roadIdx: rIdx,
+              curbOffset: curbOff,
+            });
+            break;
+          }
+        }
+      }
+      distCarry = Math.max(8.0, NANBIN_SPACING - ((len - distCarry) % NANBIN_SPACING));
+      if (distCarry >= NANBIN_SPACING) distCarry = 12.0;
+    }
+  }
 
   for (const rIdx of sortedIndices) {
     const r = map.roads[rIdx];
@@ -1182,23 +1305,27 @@ const PARKED_CAR_PALETTE = [
   0xcabca6, // warm champagne
   0x7c2529, // wine burgundy
   0x394b45, // dark forest metallic
+  0x355c8c, // steel blue
+  0x8c3b2b, // terracotta metallic
 ];
 export const CHONGQING_TAXI_YELLOW_HEX = 0xf2c21a;
 
 /**
- * 5. Legal Curbside Static Parked Vehicles (InstancedMesh, target 60..90 vehicles):
- * - Strictly on wide open-air surface streets (road.width >= 10m, non-bridge, non-tunnel, non-ramp).
- * - Strictly >= 18m from signals, crosswalks, bus stops/shelters, intersections, and tunnel portals.
- * - Placed tightly parallel against the outermost curb (`halfWidth - 0.94m`), keeping >= 7.1m central
- *   carriageway completely clear of AI traffic & player driving lanes.
+ * 5. Legal Curbside Static Parked Vehicles (InstancedMesh, target 70..100 vehicles — sedans, SUVs & Chongqing taxis):
+ * - Open-air ground streets (non-bridge, non-tunnel, non-ramp) with road.width >= 8.0m
+ *   (plus divided 7.2m scenic waterfront Nanbin Road [3] outer curb).
+ * - Exclusion radius converged cleanly to 10.0m from signals, crosswalks, bus stops/shelters & intersections.
+ * - Placed neatly parallel along the outer curb (`roadHalfWidth - 1.15m`, or flush outer curb on 7.2m Nanbin Rd),
+ *   strictly guaranteeing >= 5.5m clear net carriageway width so main lanes are NEVER blocked.
+ * - Balanced distribution across 北区路, 民生路, 南滨路, 嘉陵江滨江路, 江北城南大街, and downtown avenues.
  */
 export function collectParkedCarSpecs(
   map: CityMapData,
   roadDetails: RoadDetailsPlan,
   busShelters: BusShelterSpec[],
-  maxCars = 82
+  maxCars = 92
 ): ParkedCarSpec[] {
-  const rng = makeRng(2026110);
+  const rng = makeRng(2026111);
   const tunnelNet = getMapTunnelNetwork(map);
   const elevatedBridges = map.roads.filter((r) => r.isBridge || r.isRamp);
   const allGroundRoads = map.roads.filter((r) => !r.isBridge && !r.isRamp);
@@ -1206,21 +1333,29 @@ export function collectParkedCarSpecs(
   const CAR_LEN = 4.25;
   const CAR_WID = 1.76;
   const CAR_HGT = 1.42;
-  const EXCLUSION_R = 18.5; // strictly >= 18m from signals/crosswalks/busStops/intersections/portals
+  const EXCLUSION_R = 10.0; // strictly >= 10m from signals/crosswalks/busStops/intersections
   const EXCLUSION_R_SQ = EXCLUSION_R * EXCLUSION_R;
 
-  // Candidate segments on wide open-air surface roads (width >= 10m)
-  const candidates: Array<{
+  // Keep well clear of key spawn / teleport anchors so teleport never lands inside a parked car
+  const protectedAnchors: Vec2Tuple[] = [
+    [-98.4, -506.4], // Default spawn on 嘉陵江滨江路
+    [1324.5, 843.1], // [3] 長江岸 on 南滨路
+    [-716.9, -159.6], // [5] 隧道口 on 北区路
+  ];
+
+  interface ParkedCandidate {
     roadIdx: number;
     road: NormalizedRoad;
+    roadName: string;
     x: number;
     y: number;
     z: number;
     yaw: number;
     side: 1 | -1;
-    ux: number;
-    uz: number;
-  }> = [];
+    showcaseDist: number;
+  }
+
+  const candidates: ParkedCandidate[] = [];
 
   const isSpotExcluded = (
     cx: number,
@@ -1232,8 +1367,8 @@ export function collectParkedCarSpecs(
     const fz = -Math.cos(yaw);
     const rx = Math.cos(yaw);
     const rz = -Math.sin(yaw);
-    const hl = CAR_LEN * 0.5 + 0.35;
-    const hw = CAR_WID * 0.5 + 0.15;
+    const hl = CAR_LEN * 0.5 + 0.30;
+    const hw = CAR_WID * 0.5 + 0.12;
 
     const checkPts: Vec2Tuple[] = [
       [cx, cz],
@@ -1244,28 +1379,33 @@ export function collectParkedCarSpecs(
     ];
 
     for (const [px, pz] of checkPts) {
-      if (Math.abs(px) > map.halfSize - 40 || Math.abs(pz) > map.halfSize - 40) return true;
+      if (Math.abs(px) > map.halfSize - 35 || Math.abs(pz) > map.halfSize - 35) return true;
       if (pointInWater(px, pz, map.water)) return true;
       if (isPointInTunnelExclusionZone(map, px, pz)) return true;
-      if (isNearAnyBuildingPolygon(map.buildings, px, pz, 0.55)) return true;
+      if (isNearAnyBuildingPolygon(map.buildings, px, pz, 0.45)) return true;
       // Never park underneath or adjacent to an elevated b:1 bridge/ramp
-      if (minDistToRoadSet(px, pz, elevatedBridges, 3.0).margin < 0) return true;
+      if (minDistToRoadSet(px, pz, elevatedBridges, 2.2).margin < 0) return true;
+    }
+
+    for (const [ax, az] of protectedAnchors) {
+      if ((cx - ax) ** 2 + (cz - az) ** 2 < 16.0 * 16.0) return true;
     }
 
     // Never park inside a crossing side street's carriageway
     for (let rIdx = 0; rIdx < allGroundRoads.length; rIdx++) {
       const other = allGroundRoads[rIdx];
       if (other === map.roads[ownerRoadIdx]) continue;
-      const oHw = other.width * 0.5 + 2.5;
+      // On divided dual carriageways (e.g. Nanbin Rd), sibling carriageway sits ~8.5m away; only block actual overlap
+      const oHw = other.width * 0.5 + 1.25;
       const oHwSq = oHw * oHw;
       for (let i = 0; i < other.p.length - 1; i++) {
         const [ax, az] = other.p[i];
         const [bx, bz] = other.p[i + 1];
         if (
-          cx < Math.min(ax, bx) - oHw - 3 ||
-          cx > Math.max(ax, bx) + oHw + 3 ||
-          cz < Math.min(az, bz) - oHw - 3 ||
-          cz > Math.max(az, bz) + oHw + 3
+          cx < Math.min(ax, bx) - oHw - 2.5 ||
+          cx > Math.max(ax, bx) + oHw + 2.5 ||
+          cz < Math.min(az, bz) - oHw - 2.5 ||
+          cz > Math.max(az, bz) + oHw + 2.5
         ) {
           continue;
         }
@@ -1275,7 +1415,7 @@ export function collectParkedCarSpecs(
       }
     }
 
-    // Strict >= 18m exclusion from ALL traffic signals, crosswalks, bus stops, intersections, tunnel portals
+    // Strict >= 10m exclusion from ALL traffic signals, crosswalks, bus stops, bus shelters & intersections
     for (const [sx, sz] of map.signals) {
       if ((cx - sx) ** 2 + (cz - sz) ** 2 < EXCLUSION_R_SQ) return true;
     }
@@ -1295,11 +1435,11 @@ export function collectParkedCarSpecs(
       if ((cx - bs.x) ** 2 + (cz - bs.z) ** 2 < EXCLUSION_R_SQ) return true;
     }
     for (const inter of roadDetails.intersections) {
-      const rExcl = Math.max(EXCLUSION_R, inter.radius + 10.0);
+      const rExcl = Math.max(EXCLUSION_R, inter.radius + 4.5);
       if ((cx - inter.x) ** 2 + (cz - inter.z) ** 2 < rExcl * rExcl) return true;
     }
     for (const portal of tunnelNet.portals) {
-      if ((cx - portal.x) ** 2 + (cz - portal.z) ** 2 < 24.0 * 24.0) return true;
+      if ((cx - portal.x) ** 2 + (cz - portal.z) ** 2 < 18.0 * 18.0) return true;
     }
     return false;
   };
@@ -1307,12 +1447,24 @@ export function collectParkedCarSpecs(
   for (let rIdx = 0; rIdx < map.roads.length; rIdx++) {
     const r = map.roads[rIdx];
     if (r.isBridge || r.isTunnel || r.isRamp) continue;
-    if (r.width < 10.0) continue;
+    const isNanbin = Boolean(r.n && r.n.includes('南滨路'));
+    const isJialingBinjiang = Boolean(r.n && r.n.includes('嘉陵江滨江路'));
+    const isDividedRiverside = isNanbin || isJialingBinjiang;
+    if (r.width < 8.0 && !(isDividedRiverside && r.width >= 7.0)) continue;
 
-    // Right against outer curbstone (outer flank ~0.06m inside curb, inner flank >= 3.58m from centerline)
-    const curbCenterOffset = r.width * 0.5 - 0.94;
-    // Allow right-hand curb (side=+1), and on wide two-way roads also opposite curb (side=-1)
-    const sides: Array<1 | -1> = r.o === 1 || r.o === -1 ? [1] : [1, -1];
+    // Car center placed at roadHalfWidth - 1.15m on >= 8.0m roads (or flush outer curb on 7.2m divided riverside),
+    // strictly ensuring remaining clear carriageway width >= 5.5m!
+    const curbCenterOffset = isDividedRiverside && r.width < 8.0
+      ? r.width * 0.5 - 0.80
+      : r.width * 0.5 - 1.15;
+    const innerFlankFromCenter = curbCenterOffset - CAR_WID * 0.5;
+    const clearWidthOneSide = r.width * 0.5 + innerFlankFromCenter;
+    if (clearWidthOneSide < 5.48) continue;
+
+    // Allow both curbs on wide streets where BOTH sides simultaneously still leave >= 5.5m clear
+    const clearWidthTwoSides = innerFlankFromCenter * 2;
+    const sides: Array<1 | -1> =
+      clearWidthTwoSides >= 5.5 ? [1, -1] : [1];
 
     for (let i = 0; i < r.p.length - 1; i++) {
       const [ax, az] = r.p[i];
@@ -1320,7 +1472,7 @@ export function collectParkedCarSpecs(
       const dx = bx - ax;
       const dz = bz - az;
       const len = Math.hypot(dx, dz);
-      if (len < 20.0) continue;
+      if (len < 12.0) continue;
 
       const ux = dx / len;
       const uz = dz / len;
@@ -1341,21 +1493,29 @@ export function collectParkedCarSpecs(
         // Three.js car nose points along (-sin(yaw), -cos(yaw))
         const yaw = Math.atan2(-dirX, -dirZ);
 
-        // Step neatly in curbside parking intervals (~11m spacing to form realistic curb lines)
-        for (let d = 10.0; d <= len - 10.0; d += 11.5) {
+        // Step neatly in curbside parking intervals (~9.5m spacing for crisp realistic curb lines)
+        for (let d = 5.5; d <= len - 5.5; d += 9.5) {
           const cx = ax + ux * d + rx * curbCenterOffset * side;
           const cz = az + uz * d + rz * curbCenterOffset * side;
           if (!isSpotExcluded(cx, cz, yaw, rIdx)) {
+            // Distance to closest showcase viewpoint so key streets get visible cars near driving corridors
+            const showcaseDist = isNanbin
+              ? Math.hypot(cx - 1324.5, cz - 843.1)
+              : r.n?.includes('嘉陵江滨江路')
+              ? Math.hypot(cx - (-98.4), cz - (-506.4))
+              : r.n?.includes('北区路')
+              ? Math.hypot(cx - (-660.0), cz - (-160.0))
+              : Math.hypot(cx, cz);
             candidates.push({
               roadIdx: rIdx,
               road: r,
+              roadName: r.n || '(unnamed)',
               x: cx,
               y: r.yOffset,
               z: cz,
               yaw,
               side,
-              ux,
-              uz,
+              showcaseDist,
             });
           }
         }
@@ -1363,25 +1523,35 @@ export function collectParkedCarSpecs(
     }
   }
 
-  // Select ~60..90 evenly distributed parked cars (forming realistic small curbside groups of 1-3 cars)
+  // Balanced multi-street selection targeting 70..100 cars (default 92) so key Chongqing streets
+  // (北区路, 民生路, 南滨路, 嘉陵江滨江路, 江北城南大街 + downtown arterials) all show neat parked cars!
   const selected: ParkedCarSpec[] = [];
   if (candidates.length === 0) return selected;
 
-  // Compute stride so we naturally distribute across the full map without clustering in one street
-  const targetCount = Math.min(maxCars, candidates.length);
-  const stride = Math.max(1, candidates.length / targetCount);
-
-  let taxiCount = 0;
-  for (let k = 0; k < candidates.length && selected.length < targetCount; k++) {
-    const idx = Math.min(candidates.length - 1, Math.floor(k * stride));
-    const c = candidates[idx];
-    // Never overlap another parked car (< 6.2m)
-    if (selected.some((p) => (p.x - c.x) ** 2 + (p.z - c.z) ** 2 < 6.2 * 6.2)) {
-      continue;
+  const byRoad = new Map<string, ParkedCandidate[]>();
+  for (const c of candidates) {
+    let list = byRoad.get(c.roadName);
+    if (!list) {
+      list = [];
+      byRoad.set(c.roadName, list);
     }
-    // ~24% Chongqing yellow-teal taxis, rest everyday family sedans
+    list.push(c);
+  }
+  for (const list of byRoad.values()) {
+    list.sort((a, b) => a.showcaseDist - b.showcaseDist);
+  }
+
+  const targetCount = Math.min(maxCars, candidates.length);
+  let taxiCount = 0;
+
+  const tryPushCandidate = (c: ParkedCandidate, minSep = 7.2): boolean => {
+    if (selected.length >= targetCount) return false;
+    if (selected.some((p) => (p.x - c.x) ** 2 + (p.z - c.z) ** 2 < minSep * minSep)) {
+      return false;
+    }
     const isTaxi = rng() < 0.24 || (selected.length > 5 && taxiCount === 0);
     if (isTaxi) taxiCount++;
+    const isSuv = !isTaxi && rng() < 0.34;
     const bodyColorHex = isTaxi
       ? CHONGQING_TAXI_YELLOW_HEX
       : PARKED_CAR_PALETTE[Math.floor(rng() * PARKED_CAR_PALETTE.length)];
@@ -1391,40 +1561,77 @@ export function collectParkedCarSpecs(
       y: c.y,
       z: c.z,
       yaw: c.yaw,
-      length: CAR_LEN,
+      length: isSuv ? 4.42 : CAR_LEN,
       width: CAR_WID,
-      height: CAR_HGT,
+      height: isSuv ? 1.66 : CAR_HGT,
       isTaxi,
+      isSuv,
       bodyColorHex,
       roadIdx: c.roadIdx,
       side: c.side,
     });
+    return true;
+  };
+
+  // Phase 1: Guaranteed showcase quotas on key Chongqing streets
+  const priorityQuotas: Array<[string, number]> = [
+    ['北区路', 12],
+    ['民生路', 12],
+    ['南滨路', 12],
+    ['嘉陵江滨江路', 10],
+    ['江北城南大街', 8],
+    ['中华路', 6],
+    ['临江路', 6],
+    ['沧白路', 5],
+    ['民权路', 5],
+  ];
+
+  const usedRoads = new Set<string>();
+  for (const [roadName, quota] of priorityQuotas) {
+    const list = byRoad.get(roadName);
+    if (!list || list.length === 0) continue;
+    usedRoads.add(roadName);
+    let added = 0;
+    // Spread across the street while favoring visible zones near showcase points first
+    const step = Math.max(1, Math.floor(list.length / Math.max(1, quota * 1.5)));
+    for (let pass = 0; pass < 2 && added < quota; pass++) {
+      for (let i = pass === 0 ? 0 : 1; i < list.length && added < quota; i += pass === 0 ? step : 1) {
+        if (tryPushCandidate(list[i], 8.2)) {
+          added++;
+        }
+      }
+    }
   }
 
-  // Backfill if spatial dedup dropped below 64 while plenty of valid candidates exist
-  if (selected.length < Math.min(68, candidates.length)) {
+  // Phase 2: Round-robin across remaining qualifying streets (per-road cap = 8) up to targetCount
+  const otherRoadLists = Array.from(byRoad.entries())
+    .filter(([name]) => !usedRoads.has(name))
+    .map(([, list]) => list);
+  const perRoadAdded = new Int32Array(otherRoadLists.length);
+  const cursors = new Int32Array(otherRoadLists.length);
+
+  let progressed = true;
+  while (selected.length < targetCount && progressed) {
+    progressed = false;
+    for (let ri = 0; ri < otherRoadLists.length && selected.length < targetCount; ri++) {
+      if (perRoadAdded[ri] >= 8) continue;
+      const list = otherRoadLists[ri];
+      while (cursors[ri] < list.length) {
+        const cand = list[cursors[ri]++];
+        if (tryPushCandidate(cand, 8.5)) {
+          perRoadAdded[ri]++;
+          progressed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Phase 3: Backfill if still below targetCount
+  if (selected.length < targetCount) {
     for (const c of candidates) {
       if (selected.length >= targetCount) break;
-      if (selected.some((p) => (p.x - c.x) ** 2 + (p.z - c.z) ** 2 < 6.4 * 6.4)) {
-        continue;
-      }
-      const isTaxi = rng() < 0.22;
-      const bodyColorHex = isTaxi
-        ? CHONGQING_TAXI_YELLOW_HEX
-        : PARKED_CAR_PALETTE[Math.floor(rng() * PARKED_CAR_PALETTE.length)];
-      selected.push({
-        x: c.x,
-        y: c.y,
-        z: c.z,
-        yaw: c.yaw,
-        length: CAR_LEN,
-        width: CAR_WID,
-        height: CAR_HGT,
-        isTaxi,
-        bodyColorHex,
-        roadIdx: c.roadIdx,
-        side: c.side,
-      });
+      tryPushCandidate(c, 7.2);
     }
   }
 
@@ -1441,7 +1648,7 @@ export function buildParkedCarCollisionPolygons(
   const obstacles: NormalizedBuilding[] = [];
   for (let i = 0; i < parkedCars.length; i++) {
     const pc = parkedCars[i];
-    // Slightly inset collision hull (4.05m x 1.66m) so passing traffic brushes cleanly without snagging
+    // Slightly inset collision hull so passing traffic brushes cleanly without snagging
     const hl = (pc.length - 0.2) * 0.5;
     const hw = (pc.width - 0.1) * 0.5;
     const fx = -Math.sin(pc.yaw);
@@ -1497,7 +1704,7 @@ export function buildCityDetailsPlan(
   const shopRes = buildShopSignSpecs(map, roadDetails);
   const landmarkPlaques = collectCoreLandmarkPlaques(map);
   const streetLamps = collectStreetLampSpecs(map, roadDetails, busShelters);
-  const parkedCars = collectParkedCarSpecs(map, roadDetails, busShelters, 82);
+  const parkedCars = collectParkedCarSpecs(map, roadDetails, busShelters, 92);
   const jiefangbeiMonument = findJiefangbeiMonumentAnchor(map);
 
   const horizontalShopSigns = shopRes.specs.filter((s) => s.kind === 'horizontal').length;

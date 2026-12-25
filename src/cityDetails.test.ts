@@ -199,7 +199,7 @@ test('v1.1.0 full Chongqing map preserves all 67 elevated tunnel-through buildin
   }
 });
 
-test('v1.1.0 real Chinese wall-mounted shop signs forbid blank color blocks, enforce y in [3.2, 5.6], and stay clear of roads/bridges/tunnels/water', () => {
+test('v1.1.1 real Chinese 1F lintel shop signs enforce y in [3.05, 4.35]m, >=55% street coverage, zero ghost plaques, and stay clear of roads/bridges/tunnels/water', () => {
   const map = loadChongqingV2Map();
   const roadDetails = buildRoadDetailsPlan(map);
   const cityDetails = buildCityDetailsPlan(map, roadDetails);
@@ -211,9 +211,9 @@ test('v1.1.0 real Chinese wall-mounted shop signs forbid blank color blocks, enf
     assert.ok(hasValidChineseSignText(slot.text), `Atlas slot ${slot.id} must have valid Chinese text, got "${slot.text}"`);
   }
 
-  // Must mount hundreds of real wall-attached shop signs across Chongqing streets
-  assert.ok(cityDetails.shopSigns.length >= 400, `Expected >= 400 real Chinese shop signs, got ${cityDetails.shopSigns.length}`);
-  assert.ok(cityDetails.stats.horizontalShopSigns >= 300);
+  // Must mount abundant real wall-attached 1F lintel Chinese shop signs across Chongqing streets
+  assert.ok(cityDetails.shopSigns.length >= 1000, `Expected >= 1000 real Chinese shop signs, got ${cityDetails.shopSigns.length}`);
+  assert.ok(cityDetails.stats.horizontalShopSigns >= 900, `Expected >= 900 1F horizontal shop signs, got ${cityDetails.stats.horizontalShopSigns}`);
   assert.ok(cityDetails.stats.verticalShopSigns >= 50);
 
   const groundRoads = map.roads.filter((r) => !r.isBridge && !r.isRamp);
@@ -222,7 +222,22 @@ test('v1.1.0 real Chinese wall-mounted shop signs forbid blank color blocks, enf
   for (const s of cityDetails.shopSigns) {
     const slot = s.kind === 'horizontal' ? SHOP_SIGN_H_SLOTS[s.slotIndex] : SHOP_SIGN_V_SLOTS[s.slotIndex];
     assert.ok(slot && hasValidChineseSignText(slot.text), `Sign slotIndex=${s.slotIndex} must map to valid Chinese slot`);
-    assert.ok(s.bottomY >= 3.19 && s.topY <= 5.61, `Sign Y [${s.bottomY}, ${s.topY}] must stay strictly in [3.2, 5.6]m`);
+    if (s.kind === 'horizontal') {
+      assert.ok(
+        s.bottomY >= 3.05 - 1e-4 && s.topY <= 4.35 + 1e-4,
+        `1F lintel horizontal sign Y [${s.bottomY.toFixed(3)}, ${s.topY.toFixed(3)}] must stay strictly in [3.05, 4.35]m`
+      );
+      assert.ok(
+        s.width >= 4.8 - 1e-3 && s.width <= 8.5 + 1e-3,
+        `1F lintel sign width ${s.width.toFixed(2)}m must stay in [4.8, 8.5]m`
+      );
+      assert.ok(
+        s.height >= 1.15 - 1e-3 && s.height <= 1.35 + 1e-3,
+        `1F lintel sign height ${s.height.toFixed(2)}m must stay in [1.15, 1.35]m`
+      );
+    } else {
+      assert.ok(s.bottomY >= 3.05 && s.topY <= 5.65, `Vertical blade sign Y [${s.bottomY}, ${s.topY}] must stay strictly in [3.05, 5.65]m`);
+    }
     assert.ok(!pointInWater(s.x, s.z, map.water), 'Shop sign must never sit over river water');
     assert.ok(!isPointInTunnelExclusionZone(map, s.x, s.z), 'Shop sign must never appear inside tu:1 tunnels');
 
@@ -270,10 +285,87 @@ test('v1.1.0 real Chinese wall-mounted shop signs forbid blank color blocks, enf
     }
   }
 
-  // Cluttered 216 floating POI bubbles must be converged to ~7 restrained core landmark/metro plaques
+  // Verify >= 55% coverage across qualifying ground-level street-facing building walls (<22m, edge >= 5.5m)
+  const openGroundRoads = map.roads.filter((r) => !r.isBridge && !r.isTunnel && !r.isRamp);
+  const horizByB = new Map<number, typeof cityDetails.shopSigns>();
+  for (const s of cityDetails.shopSigns) {
+    if (s.kind !== 'horizontal') continue;
+    const arr = horizByB.get(s.buildingIdx) ?? [];
+    arr.push(s);
+    horizByB.set(s.buildingIdx, arr);
+  }
+  let qualEdges = 0;
+  let coveredEdges = 0;
+  for (let bi = 0; bi < map.buildings.length; bi++) {
+    const b = map.buildings[bi];
+    if (
+      b.p.length < 3 ||
+      b.tunnelClearance !== 'none' ||
+      (b.baseY ?? 0) > 0.5 ||
+      b.isFloatingSkybridge ||
+      b.isRafflesTower ||
+      b.isGrandTheatre ||
+      b.height < 4.6
+    ) {
+      continue;
+    }
+    let area2 = 0;
+    for (let i = 0; i < b.p.length; i++) {
+      const [x0, z0] = b.p[i];
+      const [x1, z1] = b.p[(i + 1) % b.p.length];
+      area2 += x0 * z1 - x1 * z0;
+    }
+    const ccw = area2 > 0;
+    const bSigns = horizByB.get(bi) ?? [];
+    for (let i = 0; i < b.p.length; i++) {
+      const [ax, az] = b.p[i];
+      const [bx, bz] = b.p[(i + 1) % b.p.length];
+      const elen = Math.hypot(bx - ax, bz - az);
+      if (elen < 5.5) continue;
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      let nx = (bz - az) / elen;
+      let nz = -(bx - ax) / elen;
+      if (!ccw) {
+        nx = -nx;
+        nz = -nz;
+      }
+      let bestD = Infinity;
+      let bestRx = 0;
+      let bestRz = 0;
+      for (const r of openGroundRoads) {
+        for (let j = 0; j < r.p.length - 1; j++) {
+          const cp = closestPointOnSeg2D(mx, mz, r.p[j][0], r.p[j][1], r.p[j + 1][0], r.p[j + 1][1]);
+          if (cp.distSq < bestD * bestD) {
+            bestD = Math.sqrt(cp.distSq);
+            bestRx = cp.x;
+            bestRz = cp.z;
+          }
+        }
+      }
+      if (bestD < 22 && ((bestRx - mx) * nx + (bestRz - mz) * nz) / Math.max(0.01, bestD) > 0.35) {
+        qualEdges++;
+        if (bSigns.some((s) => Math.sqrt(closestPointOnSeg2D(s.x, s.z, ax, az, bx, bz).distSq) < 1.2)) {
+          coveredEdges++;
+        }
+      }
+    }
+  }
+  const coverageRatio = coveredEdges / Math.max(1, qualEdges);
+  assert.ok(
+    coverageRatio >= 0.55,
+    `Expected >= 55% 1F shop sign coverage on ground street-facing walls, got ${(coverageRatio * 100).toFixed(1)}% (${coveredEdges}/${qualEdges})`
+  );
+
+  // Curated core landmark plaques: no ghost floating plaque over portal_removed building 752
   assert.ok(
     cityDetails.landmarkPlaques.length >= 5 && cityDetails.landmarkPlaques.length <= 10,
     `Expected 5..10 curated core landmark plaques (converged from 216), got ${cityDetails.landmarkPlaques.length}`
+  );
+  assert.equal(
+    cityDetails.landmarkPlaques.some((p) => p.id === 'lm-hongyadong'),
+    false,
+    'Floating ghost plaque lm-hongyadong over portal_removed building must be removed'
   );
   const plaqueLabels = cityDetails.landmarkPlaques.map((p) => p.label);
   assert.ok(plaqueLabels.some((l) => l.includes('解放碑')), 'Core plaques must include 解放碑');
@@ -306,12 +398,21 @@ test('v1.1.0 three iconic Chongqing landmarks (Raffles Crystal, Grand Theatre, J
   assert.ok(bundle.rooftopHvacUnits.length >= 200);
 });
 
-test('v1.1.0 urban streetlamps stand cleanly on outer sidewalks (curb + 0.8..1.2m) with zero lane, crosswalk, tunnel, or bridge violations', () => {
+test('v1.1.1 urban streetlamps cover Nanbin Road riverside promenade and stand cleanly on outer sidewalks with zero lane/crosswalk/tunnel violations', () => {
   const map = loadChongqingV2Map();
   const roadDetails = buildRoadDetailsPlan(map);
   const cityDetails = buildCityDetailsPlan(map, roadDetails);
 
   assert.ok(cityDetails.streetLamps.length >= 300, `Expected >= 300 urban streetlamps, got ${cityDetails.streetLamps.length}`);
+  // Confirm Nanbin Road riverside promenade near [3] (1324.5, 843.1) is now illuminated
+  const nanbinLampsNear3 = cityDetails.streetLamps.filter(
+    (l) => Math.hypot(l.x - 1324.5, l.z - 843.1) < 300
+  );
+  assert.ok(
+    nanbinLampsNear3.length >= 10,
+    `Expected >= 10 riverside streetlamps near [3] on Nanbin Rd, got ${nanbinLampsNear3.length}`
+  );
+
   const groundRoads = map.roads.filter((r) => !r.isBridge && !r.isRamp);
 
   for (const lamp of cityDetails.streetLamps) {
@@ -348,40 +449,56 @@ test('v1.1.0 urban streetlamps stand cleanly on outer sidewalks (curb + 0.8..1.2
   }
 });
 
-test('v1.1.0 legal curbside parked cars (60..90), collision hulls, and 4-corner-audited bus shelters never block lanes, spawns, or elevated bridges', () => {
+test('v1.1.1 curbside parked cars (70..100) cover Beiqu/Minsheng/Nanbin/Jialing/Jiangbeicheng streets, keep >=5.5m clear lane width & >=10m exclusions', () => {
   const map = loadChongqingV2Map();
   const roadDetails = buildRoadDetailsPlan(map);
   const cityDetails = buildCityDetailsPlan(map, roadDetails);
 
-  // 1. Curbside parked car count within requested 60..90 budget
+  // 1. Curbside parked car count within requested 70..100 budget with sedans, SUVs, and Chongqing taxis
   assert.ok(
-    cityDetails.parkedCars.length >= 60 && cityDetails.parkedCars.length <= 90,
-    `Expected 60..90 parked cars, got ${cityDetails.parkedCars.length}`
+    cityDetails.parkedCars.length >= 70 && cityDetails.parkedCars.length <= 100,
+    `Expected 70..100 parked cars, got ${cityDetails.parkedCars.length}`
   );
-  assert.ok(cityDetails.stats.parkedTaxiCount >= 8, 'Should include authentic Chongqing yellow-teal taxis');
+  assert.ok(cityDetails.stats.parkedTaxiCount >= 10, 'Should include authentic Chongqing yellow-teal taxis');
+  assert.ok(cityDetails.parkedCars.filter((c) => c.isSuv).length >= 15, 'Should include SUV body silhouettes');
+
+  // Verify visibly populated key Chongqing streets
+  const countByName = (kw: string) =>
+    cityDetails.parkedCars.filter((pc) => map.roads[pc.roadIdx]?.n?.includes(kw)).length;
+  assert.ok(countByName('北区路') >= 6, `Expected >= 6 parked cars on 北区路, got ${countByName('北区路')}`);
+  assert.ok(countByName('民生路') >= 6, `Expected >= 6 parked cars on 民生路, got ${countByName('民生路')}`);
+  assert.ok(countByName('南滨路') >= 6, `Expected >= 6 parked cars on 南滨路, got ${countByName('南滨路')}`);
+  assert.ok(countByName('嘉陵江滨江路') >= 5, `Expected >= 5 parked cars on 嘉陵江滨江路, got ${countByName('嘉陵江滨江路')}`);
+  assert.ok(countByName('江北城南大街') >= 1, `Expected >= 1 parked car on 江北城南大街, got ${countByName('江北城南大街')}`);
 
   for (const pc of cityDetails.parkedCars) {
     const ownerRoad = map.roads[pc.roadIdx];
     assert.ok(ownerRoad && !ownerRoad.isBridge && !ownerRoad.isTunnel && !ownerRoad.isRamp);
-    assert.ok(ownerRoad.width >= 10.0, `Parked car must be on wide street >= 10m (got ${ownerRoad.width}m)`);
+    const isDividedRiverside = Boolean(
+      ownerRoad.n && (ownerRoad.n.includes('南滨路') || ownerRoad.n.includes('嘉陵江滨江路'))
+    );
+    assert.ok(
+      ownerRoad.width >= 8.0 || (isDividedRiverside && ownerRoad.width >= 7.0),
+      `Parked car must be on eligible street >= 8.0m or divided riverside >= 7.0m (got ${ownerRoad.n} ${ownerRoad.width}m)`
+    );
     assert.ok(!pointInWater(pc.x, pc.z, map.water));
     assert.ok(!isPointInTunnelExclusionZone(map, pc.x, pc.z));
 
-    // Verify >= 18m from every signal, crosswalk, bus stop, bus shelter, and intersection
+    // Verify >= 10m exclusion from signals, crosswalks, bus stops, bus shelters, and intersections
     for (const [sx, sz] of map.signals) {
-      assert.ok(Math.hypot(pc.x - sx, pc.z - sz) >= 18.0, 'Parked car too close to signal');
+      assert.ok(Math.hypot(pc.x - sx, pc.z - sz) >= 10.0 - 1e-3, 'Parked car too close to signal');
     }
     for (const cg of roadDetails.crosswalkGroups) {
-      assert.ok(Math.hypot(pc.x - cg.x, pc.z - cg.z) >= 18.0, 'Parked car too close to crosswalk');
+      assert.ok(Math.hypot(pc.x - cg.x, pc.z - cg.z) >= 10.0 - 1e-3, 'Parked car too close to crosswalk');
     }
     for (const bs of map.busStops) {
-      assert.ok(Math.hypot(pc.x - bs.x, pc.z - bs.z) >= 18.0, 'Parked car too close to bus stop');
+      assert.ok(Math.hypot(pc.x - bs.x, pc.z - bs.z) >= 10.0 - 1e-3, 'Parked car too close to bus stop');
     }
     for (const inter of roadDetails.intersections) {
-      assert.ok(Math.hypot(pc.x - inter.x, pc.z - inter.z) >= 18.0, 'Parked car too close to intersection');
+      assert.ok(Math.hypot(pc.x - inter.x, pc.z - inter.z) >= 10.0 - 1e-3, 'Parked car too close to intersection');
     }
 
-    // Verify clear of central AI traffic lane (max AI laneOffset=2.6m + 0.9m AI halfWidth = 3.50m)
+    // Verify remaining net drivable lane width >= 5.5m (never blocking main carriageway)
     let minCenterDist = Infinity;
     for (let i = 0; i < ownerRoad.p.length - 1; i++) {
       const [ax, az] = ownerRoad.p[i];
@@ -390,9 +507,10 @@ test('v1.1.0 legal curbside parked cars (60..90), collision hulls, and 4-corner-
       if (d < minCenterDist) minCenterDist = d;
     }
     const innerFlankFromCenter = minCenterDist - pc.width * 0.5;
+    const netClearLaneWidth = ownerRoad.width * 0.5 + innerFlankFromCenter;
     assert.ok(
-      innerFlankFromCenter >= 3.5,
-      `Parked car inner flank (${innerFlankFromCenter.toFixed(2)}m) must stay clear of 3.5m AI driving lane`
+      netClearLaneWidth >= 5.45,
+      `Parked car on "${ownerRoad.n}" left only ${netClearLaneWidth.toFixed(2)}m clear carriageway (< 5.5m)`
     );
   }
 
@@ -431,10 +549,10 @@ test('v1.1.0 legal curbside parked cars (60..90), collision hulls, and 4-corner-
   );
   assert.equal(testState.collided, true, 'Ground car overlapping static parked car must collide and separate');
 
-  // Verify default spawn and all [1]..[5] teleport presets remain 100% clear of parked cars
+  // Verify default spawn and all [1]..[5] + [7] teleport presets remain 100% clear of parked cars
   const spawn = findSpawnTransform(map, grid);
   assert.equal(isPointInsideAnyBuilding(grid, spawn.x, spawn.z, 0.9, spawn.y), false);
-  for (const preset of [1, 2, 3, 4, 5] as const) {
+  for (const preset of [1, 2, 3, 4, 5, 7] as const) {
     const s = createInitialCarState(spawn);
     teleportCarToPreset(s, map, grid, preset);
     assert.equal(
@@ -485,4 +603,104 @@ test('v1.1.0 legal curbside parked cars (60..90), collision hulls, and 4-corner-
 
   // Sanity check that pointInRing2D import stays exercised on first parked car hull
   assert.equal(pointInRing2D(sampleCar.x, sampleCar.z, parkedObstacles[0].p), true);
+});
+
+test('v1.1.1 [7] Jiefangbei teleport places car ~45m away directly facing the monument with zero velocity & unobstructed sightline', () => {
+  const map = loadChongqingV2Map();
+  const cityDetails = buildCityDetailsPlan(map);
+  const anchor = findJiefangbeiMonumentAnchor(map);
+  assert.ok(anchor, 'Jiefangbei Monument anchor must exist');
+
+  const grid = buildBuildingSpatialGrid(map.buildings);
+  addStaticObstaclesToGrid(grid, buildParkedCarCollisionPolygons(cityDetails.parkedCars));
+  const s = createInitialCarState(findSpawnTransform(map, grid));
+  s.vx = 25;
+  s.vz = -18;
+  s.speed = 30.8;
+
+  teleportCarToPreset(s, map, grid, 7);
+
+  // Full motion zeroing
+  assert.equal(s.vx, 0);
+  assert.equal(s.vz, 0);
+  assert.equal(s.speed, 0);
+  assert.equal(s.onBridge, false);
+  assert.ok(!pointInWater(s.x, s.z, map.water));
+  assert.equal(isPointInsideAnyBuilding(grid, s.x, s.z, 1.8, s.y), false);
+
+  // Distance ~44m from Monument Square terrace (~56m from center) so all 4 illuminated clock dials frame cleanly
+  const dist = Math.hypot(anchor.x - s.x, anchor.z - s.z);
+  const distFromSquareEdge = dist - anchor.pedestalRadius;
+  assert.ok(
+    dist >= 42 && dist <= 60 && distFromSquareEdge >= 32 && distFromSquareEdge <= 50,
+    `Expected [7] teleport ~45m from Jiefangbei Square (center=${dist.toFixed(2)}m, edge=${distFromSquareEdge.toFixed(2)}m)`
+  );
+
+  // Nose heading (-sin(yaw), -cos(yaw)) points directly at monument anchor
+  const noseX = -Math.sin(s.yaw);
+  const noseZ = -Math.cos(s.yaw);
+  const toMonX = (anchor.x - s.x) / dist;
+  const toMonZ = (anchor.z - s.z) / dist;
+  const aimDot = noseX * toMonX + noseZ * toMonZ;
+  assert.ok(aimDot > 0.995, `Expected [7] nose aimed straight at Jiefangbei Monument, got dot=${aimDot.toFixed(4)}`);
+});
+
+test('v1.1.1 Hongyadong / Daijiaxiang tunnel acute V-corner glide prevents car nose from wedging dead-still', () => {
+  const map = loadChongqingV2Map();
+  const grid = buildBuildingSpatialGrid(map.buildings);
+
+  // Place car inside Hongyadong underground branch approaching the narrow V-corner around (-190.3, -377.7)
+  const branchRoad = map.roads.find((r) => r.isTunnel && r.n?.includes('洪崖洞'));
+  assert.ok(branchRoad, 'Hongyadong underground tunnel branch must exist');
+
+  // Drive straight toward the acute V-corner (-190.3, -377.7) from 8m inside the bore
+  const vCornerX = -190.3;
+  const vCornerZ = -377.7;
+  // Find nearest point on Hongyadong tunnel road ~8m away from the V-corner
+  let startX = vCornerX;
+  let startZ = vCornerZ - 8;
+  for (const r of map.roads) {
+    if (!r.isTunnel || !r.n?.includes('洪崖洞')) continue;
+    for (let i = 0; i < r.p.length - 1; i++) {
+      const [ax, az] = r.p[i];
+      const [bx, bz] = r.p[i + 1];
+      const mx = (ax + bx) * 0.5;
+      const mz = (az + bz) * 0.5;
+      const d = Math.hypot(mx - vCornerX, mz - vCornerZ);
+      if (d >= 5 && d <= 22) {
+        startX = mx;
+        startZ = mz;
+        break;
+      }
+    }
+  }
+  const toVx = vCornerX - startX;
+  const toVz = vCornerZ - startZ;
+  const yawToV = Math.atan2(-toVx, -toVz);
+  const state = createInitialCarState({
+    x: startX,
+    y: 0.24,
+    z: startZ,
+    yaw: yawToV,
+    onBridge: false,
+  });
+
+  // Hold full throttle + slight left/right steer through the narrow V-corner for 180 frames (3.0s)
+  let totalTravel = 0;
+  let prevX = state.x;
+  let prevZ = state.z;
+  for (let frame = 0; frame < 180; frame++) {
+    stepCarPhysics(
+      state,
+      { throttle: true, brake: false, left: frame > 60 && frame < 120, right: false, drift: false, boost: false },
+      1 / 60,
+      map,
+      grid
+    );
+    totalTravel += Math.hypot(state.x - prevX, state.z - prevZ);
+    prevX = state.x;
+    prevZ = state.z;
+  }
+  assert.ok(Number.isFinite(state.x) && Number.isFinite(state.z), 'Car coordinates remain finite in tunnel V-corner');
+  assert.ok(totalTravel > 12, `Car must glide cleanly past tunnel V-corner without wedging (traveled ${totalTravel.toFixed(1)}m)`);
 });

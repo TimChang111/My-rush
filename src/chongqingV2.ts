@@ -1617,15 +1617,45 @@ export function buildChongqingV2Environment(
 
     for (let i = 0; i < count; i++) {
       const pc = parked[i];
-      dummy.position.set(pc.x, pc.y, pc.z);
-      dummy.rotation.set(0, pc.yaw, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
+      const suv = Boolean(pc.isSuv && !pc.isTaxi);
+      const cosY = Math.cos(pc.yaw);
+      const sinY = Math.sin(pc.yaw);
 
+      dummy.position.set(pc.x, pc.y + (suv ? 0.03 : 0), pc.z);
+      dummy.rotation.set(0, pc.yaw, 0);
+      dummy.scale.set(suv ? 1.03 : 1, suv ? 1.15 : 1, suv ? 1.03 : 1);
+      dummy.updateMatrix();
       lowerMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(pc.x, pc.y + (suv ? 0.08 : 0), pc.z);
+      dummy.scale.set(suv ? 1.03 : 1, suv ? 1.24 : 1, suv ? 1.03 : 1);
+      dummy.updateMatrix();
       upperMesh.setMatrixAt(i, dummy.matrix);
+
+      // SUV greenhouse stretches farther back over the cargo bay and stands taller
+      const cabBackOff = suv ? 0.28 : 0;
+      dummy.position.set(
+        pc.x + cabBackOff * sinY,
+        pc.y + (suv ? 0.14 : 0),
+        pc.z + cabBackOff * cosY
+      );
+      dummy.scale.set(suv ? 1.04 : 1, suv ? 1.20 : 1, suv ? 1.32 : 1);
+      dummy.updateMatrix();
       cabinMesh.setMatrixAt(i, dummy.matrix);
+
+      const roofBackOff = suv ? 0.30 : 0;
+      dummy.position.set(
+        pc.x + roofBackOff * sinY,
+        pc.y + (suv ? 0.25 : 0),
+        pc.z + roofBackOff * cosY
+      );
+      dummy.scale.set(suv ? 1.04 : 1, suv ? 1.25 : 1, suv ? 1.44 : 1);
+      dummy.updateMatrix();
       roofMesh.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(pc.x, pc.y + (suv ? 0.12 : 0), pc.z);
+      dummy.scale.set(suv ? 1.03 : 1, suv ? 1.15 : 1, suv ? 1.03 : 1);
+      dummy.updateMatrix();
       headMesh.setMatrixAt(i, dummy.matrix);
       tailMesh.setMatrixAt(i, dummy.matrix);
 
@@ -1642,16 +1672,18 @@ export function buildChongqingV2Environment(
       }
       lowerMesh.setColorAt(i, skirtCol);
 
-      const cosY = Math.cos(pc.yaw);
-      const sinY = Math.sin(pc.yaw);
+      const wheelScale = suv ? 1.12 : 1;
+      const wheelY = pc.y + (suv ? 0.32 : 0.29);
       for (let w = 0; w < 4; w++) {
         const [lx, lz] = wheelOffsets[w];
+        const lzS = suv ? lz * 1.04 : lz;
         dummy.position.set(
-          pc.x + lx * cosY + lz * sinY,
-          pc.y + 0.29,
-          pc.z - lx * sinY + lz * cosY
+          pc.x + lx * cosY + lzS * sinY,
+          wheelY,
+          pc.z - lx * sinY + lzS * cosY
         );
         dummy.rotation.set(0, pc.yaw, 0);
+        dummy.scale.set(1, wheelScale, wheelScale);
         dummy.updateMatrix();
         wheelMesh.setMatrixAt(i * 4 + w, dummy.matrix);
       }
@@ -1951,16 +1983,42 @@ export function buildChongqingV2Environment(
         seg.outerAx, y1 + roofThick, seg.outerAz,
         uScale
       );
-      // Amber-yellow reflective crash guide strip flush along inner wall (4cm inward)
+      // Amber-yellow reflective crash guide strip flush along inner wall (4cm inward),
+      // recessed cleanly behind exposed portal hazard pillars (-0.81..+0.81m) so ends never protrude
       const inOff = 0.04;
-      pushQuadBothSides(
-        amberStripPos, amberStripNorm, amberStripUv,
-        seg.ax + seg.inNx * inOff, 0.24, seg.az + seg.inNz * inOff,
-        seg.bx + seg.inNx * inOff, 0.24, seg.bz + seg.inNz * inOff,
-        seg.bx + seg.inNx * inOff, 0.46, seg.bz + seg.inNz * inOff,
-        seg.ax + seg.inNx * inOff, 0.46, seg.az + seg.inNz * inOff,
-        uScale
-      );
+      let stripTrimA = 0;
+      let stripTrimB = 0;
+      for (const portal of tunnelNetwork.portals) {
+        const checkPortalEnd = (px: number, pz: number): number => {
+          const dxP = px - portal.x;
+          const dzP = pz - portal.z;
+          const outD = dxP * portal.outX + dzP * portal.outZ;
+          if (outD < -0.92 || outD > 1.35) return 0;
+          const latD = Math.abs(-dxP * portal.outZ + dzP * portal.outX);
+          if (latD > portal.halfWidth + 1.45) return 0;
+          // Target at least 0.92m inward from portal plane (strictly behind -0.81m pillar back edge)
+          return Math.max(0, outD + 0.92);
+        };
+        const tA = checkPortalEnd(seg.ax, seg.az);
+        if (tA > stripTrimA) stripTrimA = tA;
+        const tB = checkPortalEnd(seg.bx, seg.bz);
+        if (tB > stripTrimB) stripTrimB = tB;
+      }
+      if (seg.length > stripTrimA + stripTrimB + 0.12) {
+        const sAx = seg.ax + seg.ux * stripTrimA + seg.inNx * inOff;
+        const sAz = seg.az + seg.uz * stripTrimA + seg.inNz * inOff;
+        const sBx = seg.bx - seg.ux * stripTrimB + seg.inNx * inOff;
+        const sBz = seg.bz - seg.uz * stripTrimB + seg.inNz * inOff;
+        const stripUScale = Math.max(0.2, (seg.length - stripTrimA - stripTrimB) / 12);
+        pushQuadBothSides(
+          amberStripPos, amberStripNorm, amberStripUv,
+          sAx, 0.24, sAz,
+          sBx, 0.24, sBz,
+          sBx, 0.46, sBz,
+          sAx, 0.46, sAz,
+          stripUScale
+        );
+      }
       // Flush ceiling corner chamfer strictly bound to surviving walls (ends recessed by overlap so
       // no oblique thin white plate ever protrudes past tunnel bends or Y-fork junctions!)
       if (seg.length > 0.95) {

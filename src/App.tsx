@@ -247,6 +247,9 @@ export default function App() {
         } else if (e.code === 'Digit6') {
           e.preventDefault();
           handleToggleBridgeInspect();
+        } else if (e.code === 'Digit7') {
+          e.preventDefault();
+          handleTeleport(7);
         }
       }
     };
@@ -407,7 +410,7 @@ export default function App() {
               data-testid="version-badge"
               className="font-speed tabular-nums rounded border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white/80"
             >
-              v1.1.0 · {telemetry.fps} FPS
+              v1.1.1 · {telemetry.fps} FPS
             </span>
           </div>
 
@@ -542,7 +545,7 @@ export default function App() {
       {/* Active Playing HUD (minimal perimeter clusters, >=85% clear center) */}
       {phase === 'playing' && mapData && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-10">
-          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v1.1.0 badge */}
+          {/* Top-Center (desktop) / Top-Left (mobile) Street Name + v1.1.1 badge */}
           <div
             className="fixed left-3 top-3 z-20 flex max-w-[52vw] items-center gap-1.5 sm:left-1/2 sm:top-4 sm:max-w-none sm:-translate-x-1/2"
           >
@@ -577,7 +580,7 @@ export default function App() {
                   : 'border-white/18 bg-[#12111d]/84 text-white/85'
               }`}
             >
-              v1.1.0 · {telemetry.fps} FPS
+              v1.1.1 · {telemetry.fps} FPS
             </span>
           </div>
 
@@ -676,6 +679,17 @@ export default function App() {
                 }`}
               >
                 [6]橋側
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleTeleport(7);
+                }}
+                className="cursor-pointer rounded bg-black/40 px-1 py-0.5 text-white/90 hover:bg-black/60"
+              >
+                [7]解放碑
               </button>
             </div>
             <MiniMap

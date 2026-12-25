@@ -994,6 +994,7 @@ export function createFacadeTextureLibrary(maxAniso: number): {
   // ---------------------------------------------------------------------------
   // Landmark 1a: Raffles City Chongqing (T1~T6 / T3N / T3S / T4N / T4S)
   // 512x512 = 16m x 16m (5 floors x 3.2m, 7 bays): bright silver-blue horizontal curved-feel sail curtain wall
+  // with dense, luminous warm-white & ice-blue tech horizontal light bands + crisp window grids at night.
   // ---------------------------------------------------------------------------
   const raffles = buildSet(60606, 512, 512, (c, e, r, w, h, rnd) => {
     c.fillStyle = '#537ea3';
@@ -1008,7 +1009,7 @@ export function createFacadeTextureLibrary(maxAniso: number): {
       const y1 = Math.round(((row + 1) * h) / rows);
       const rh = y1 - y0;
 
-      // Iconic gleaming brushed-silver curved-sail horizontal aluminum ribbon band
+      // Iconic gleaming brushed-silver curved-sail horizontal aluminum ribbon band (daytime)
       const rb = c.createLinearGradient(0, y0, 0, y0 + 22);
       rb.addColorStop(0.0, '#f0f7ff');
       rb.addColorStop(0.35, '#c6ddf2');
@@ -1019,10 +1020,21 @@ export function createFacadeTextureLibrary(maxAniso: number): {
       r.fillStyle = '#3c3c3c';
       r.fillRect(0, y0, w, 22);
 
-      // Subtle architectural cyan-silver horizon light accent along floor ribbon
-      if (row === 0 || row === 2) {
-        e.fillStyle = row === 0 ? 'rgba(130, 232, 255, 0.55)' : 'rgba(255, 240, 200, 0.28)';
-        e.fillRect(0, y0 + 8, w, 4);
+      // Bold horizontal tech LED light strip on alternating sail floors (high contrast against dark glass, never mipmaps to gray!)
+      if (row === 0 || row === 3) {
+        const isIceRibbon = row === 0;
+        const eb = e.createLinearGradient(0, y0 + 2, 0, y0 + 20);
+        if (isIceRibbon) {
+          eb.addColorStop(0.0, '#00c8ff');
+          eb.addColorStop(0.5, '#6cf0ff');
+          eb.addColorStop(1.0, '#00a8f0');
+        } else {
+          eb.addColorStop(0.0, '#ff9d14');
+          eb.addColorStop(0.5, '#ffda66');
+          eb.addColorStop(1.0, '#f08c08');
+        }
+        e.fillStyle = eb;
+        e.fillRect(0, y0 + 2, w, 18);
       }
 
       for (let col = 0; col < cols; col++) {
@@ -1051,18 +1063,37 @@ export function createFacadeTextureLibrary(maxAniso: number): {
         c.fillStyle = '#d4e8fa';
         c.fillRect(x0, y0 + 22, 2, gh);
 
-        if (rnd() < 0.44) {
-          const warm = rnd() < 0.42;
-          e.fillStyle = warm ? '#ffe8b8' : '#9ee8ff';
-          e.fillRect(gx + 2, gy + 4, gw - 4, gh - 8);
+        // Selective high-contrast warm-gold & electric ice-blue office windows (~42% lit) against dark midnight glass
+        if (rnd() < 0.42) {
+          const warm = row === 2 || row === 3 ? rnd() < 0.82 : rnd() < 0.35;
+          const wg = e.createLinearGradient(gx, gy, gx, gy + gh);
+          if (warm) {
+            wg.addColorStop(0.0, '#ffd866');
+            wg.addColorStop(0.55, '#ffb426');
+            wg.addColorStop(1.0, '#e0840c');
+          } else {
+            wg.addColorStop(0.0, '#6ceeff');
+            wg.addColorStop(0.55, '#18c8ff');
+            wg.addColorStop(1.0, '#0888e0');
+          }
+          e.fillStyle = wg;
+          e.fillRect(gx + 3, gy + 5, gw - 6, gh - 10);
+        } else {
+          // Deep midnight glass on unlit panes so bright tech ribbons & lit windows pop cleanly
+          e.fillStyle = '#030a18';
+          e.fillRect(gx + 2, gy + 2, gw - 4, gh - 4);
         }
+        // Dark vertical mullions preserve architectural rhythm at night
+        e.fillStyle = '#02060e';
+        e.fillRect(x0, y0 + 20, 4, gh + 4);
       }
     }
   });
 
   // ---------------------------------------------------------------------------
   // Landmark 1b: Raffles City "The Crystal" Skybridge (水晶連廊)
-  // 512x512 = 16m x 16m: silver structural diagrid glass conservatory with warm-white & cyan tech bands
+  // 512x512 = 16m x 16m: silver structural diagrid glass conservatory in daytime,
+  // pure rich saturated warm champagne-gold conservatory glow at night (never cancels to gray!)
   // ---------------------------------------------------------------------------
   const rafflesCrystal = buildSet(60688, 512, 512, (c, e, r, w, h) => {
     const bg = c.createLinearGradient(0, 0, 0, h);
@@ -1076,33 +1107,32 @@ export function createFacadeTextureLibrary(maxAniso: number): {
     r.fillStyle = '#161616';
     r.fillRect(0, 0, w, h);
 
-    // Night conservatory glow: radiant warm-white central garden deck framed by cyan-blue tech strips
+    // Rich saturated warm champagne-gold conservatory glow (no cyan mixing inside tile -> zero gray washout!)
     const eg = e.createLinearGradient(0, 0, 0, h);
-    eg.addColorStop(0.0, '#5ef0ff');
-    eg.addColorStop(0.14, '#7be0ff');
-    eg.addColorStop(0.32, '#fff1cc');
-    eg.addColorStop(0.68, '#ffe2a6');
-    eg.addColorStop(0.86, '#62e8ff');
-    eg.addColorStop(1.0, '#4ad8ff');
+    eg.addColorStop(0.0, '#ffcf52');
+    eg.addColorStop(0.28, '#ffb624');
+    eg.addColorStop(0.58, '#ffa010');
+    eg.addColorStop(0.84, '#ffc842');
+    eg.addColorStop(1.0, '#ffae1a');
     e.fillStyle = eg;
     e.fillRect(0, 0, w, h);
 
     // Sleek silver-white horizontal floor & cornice ribs
-    for (const ry of [12, 128, 256, 384, 496]) {
+    for (const ry of [14, 128, 256, 384, 496]) {
       c.fillStyle = '#eef6ff';
       c.fillRect(0, ry - 5, w, 10);
       r.fillStyle = '#525252';
       r.fillRect(0, ry - 5, w, 10);
-      e.fillStyle = ry === 12 || ry === 496 ? '#8ff6ff' : '#323c4a';
-      e.fillRect(0, ry - 3, w, 6);
+      e.fillStyle = ry === 14 || ry === 496 ? '#ffe27a' : '#5c3c0e';
+      e.fillRect(0, ry - 4, w, 8);
     }
 
     // Crisp structural silver diagonal diagrid glazing ribs (signature Crystal facade!)
     const step = 64;
     c.strokeStyle = '#e2effa';
     c.lineWidth = 4;
-    e.strokeStyle = '#122234';
-    e.lineWidth = 3;
+    e.strokeStyle = 'rgba(36, 20, 4, 0.72)';
+    e.lineWidth = 5;
     for (let x = -h; x <= w + h; x += step) {
       c.beginPath();
       c.moveTo(x, 0);
@@ -2411,53 +2441,52 @@ export function createShopSignAtlases(maxAniso: number): ShopSignAtlasBundle {
     const row = Math.floor(idx / SHOP_SIGN_ATLAS_H_COLS);
     const x0 = col * hCellW;
     const y0 = row * hCellH;
-    const pad = 5;
+    const pad = 4;
     const ix = x0 + pad;
     const iy = y0 + pad;
     const iw = hCellW - pad * 2;
     const ih = hCellH - pad * 2;
 
-    // Daytime crisp acrylic/printed panel background
+    // Vibrant acrylic lightbox signboard panel (used both as map and as emissiveMap at night!)
     hc.fillStyle = slot.bg;
     hc.fillRect(ix, iy, iw, ih);
-    // Subtle top sheen gradient for physical signboard realism
     const sg = hc.createLinearGradient(ix, iy, ix, iy + ih);
-    sg.addColorStop(0.0, 'rgba(255,255,255,0.14)');
-    sg.addColorStop(0.45, 'rgba(255,255,255,0.0)');
-    sg.addColorStop(1.0, 'rgba(0,0,0,0.18)');
+    sg.addColorStop(0.0, 'rgba(255,255,255,0.16)');
+    sg.addColorStop(0.45, 'rgba(255,255,255,0.02)');
+    sg.addColorStop(1.0, 'rgba(0,0,0,0.14)');
     hc.fillStyle = sg;
     hc.fillRect(ix, iy, iw, ih);
 
-    // Crisp outer frame border
+    // Crisp illuminated acrylic frame border
     hc.strokeStyle = slot.border;
-    hc.lineWidth = 4;
+    hc.lineWidth = 5;
     hc.strokeRect(ix + 4, iy + 4, iw - 8, ih - 8);
 
-    // Night emissive lightbox backing (soft warm/colored backlit acrylic)
-    he.fillStyle = slot.emissiveBg;
-    he.fillRect(ix + 2, iy + 2, iw - 4, ih - 4);
+    // Keep emissive atlas equally vibrant in case any caller inspects horizontalEmissive
+    he.fillStyle = slot.bg;
+    he.fillRect(ix, iy, iw, ih);
     he.strokeStyle = slot.border;
-    he.lineWidth = 3;
+    he.lineWidth = 5;
     he.strokeRect(ix + 4, iy + 4, iw - 8, ih - 8);
 
     if (slot.isParking) {
-      // Standard bold Chinese blue-and-white P badge on left
-      const bx = ix + 18;
-      const by = iy + 14;
-      const bs = ih - 28;
+      // Standard bold Chinese blue-and-white P badge on right/left
+      const bx = ix + 16;
+      const by = iy + 12;
+      const bs = ih - 24;
       hc.fillStyle = '#ffffff';
       hc.fillRect(bx, by, bs, bs);
-      hc.fillStyle = '#1054a8';
+      hc.fillStyle = '#1261c7';
       hc.fillRect(bx + 4, by + 4, bs - 8, bs - 8);
       hc.fillStyle = '#ffffff';
-      hc.font = `900 ${Math.round(bs * 0.78)}px "Chakra Petch", sans-serif`;
+      hc.font = `900 ${Math.round(bs * 0.8)}px "Chakra Petch", sans-serif`;
       hc.textAlign = 'center';
       hc.textBaseline = 'middle';
       hc.fillText('P', bx + bs * 0.5, by + bs * 0.54);
 
       he.fillStyle = '#ffffff';
       he.fillRect(bx, by, bs, bs);
-      he.fillStyle = '#1054a8';
+      he.fillStyle = '#1261c7';
       he.fillRect(bx + 4, by + 4, bs - 8, bs - 8);
       he.fillStyle = '#ffffff';
       he.font = hc.font;
@@ -2465,51 +2494,45 @@ export function createShopSignAtlases(maxAniso: number): ShopSignAtlasBundle {
       he.textBaseline = 'middle';
       he.fillText('P', bx + bs * 0.5, by + bs * 0.54);
     } else {
-      // Accent bar on left & right framing the Chinese signboard title
+      // Bold luminous side accent bars framing the single-row Chinese title
       hc.fillStyle = slot.accent;
-      hc.fillRect(ix + 12, iy + 14, 7, ih - 28);
-      hc.fillRect(ix + iw - 19, iy + 14, 7, ih - 28);
+      hc.fillRect(ix + 12, iy + 13, 8, ih - 26);
+      hc.fillRect(ix + iw - 20, iy + 13, 8, ih - 26);
       he.fillStyle = slot.accent;
-      he.fillRect(ix + 12, iy + 14, 7, ih - 28);
-      he.fillRect(ix + iw - 19, iy + 14, 7, ih - 28);
+      he.fillRect(ix + 12, iy + 13, 8, ih - 26);
+      he.fillRect(ix + iw - 20, iy + 13, 8, ih - 26);
     }
 
-    // Bold high-contrast Chinese main signboard name (auto-fit width cleanly)
-    const textCenterX = slot.isParking ? ix + iw * 0.57 : ix + iw * 0.5;
-    const textCenterY = slot.subtext ? iy + ih * 0.43 : iy + ih * 0.52;
-    const maxTextW = slot.isParking ? iw - 120 : iw - 56;
-    let fontSize = 50;
+    // Oversized high-contrast single-row bold Chinese signboard lettering (readable while driving & at night!)
+    const textCenterX = slot.isParking ? ix + iw * 0.58 : ix + iw * 0.5;
+    const textCenterY = iy + ih * 0.52;
+    const maxTextW = slot.isParking ? iw - 116 : iw - 54;
+    let fontSize = 68;
     hc.font = `900 ${fontSize}px ${fontFamily}`;
-    while (fontSize > 28 && hc.measureText(slot.text).width > maxTextW) {
+    while (fontSize > 40 && hc.measureText(slot.text).width > maxTextW) {
       fontSize -= 2;
       hc.font = `900 ${fontSize}px ${fontFamily}`;
     }
 
     hc.textAlign = 'center';
     hc.textBaseline = 'middle';
-    // Subtle drop shadow for daylight legibility
-    hc.fillStyle = 'rgba(0,0,0,0.38)';
-    hc.fillText(slot.text, textCenterX + 2, textCenterY + 2);
+    // Crisp dark contour stroke + subtle drop shadow for razor-sharp contrast
+    hc.lineJoin = 'round';
+    hc.lineWidth = 4;
+    hc.strokeStyle = 'rgba(0,0,0,0.42)';
+    hc.strokeText(slot.text, textCenterX, textCenterY);
     hc.fillStyle = slot.fg;
     hc.fillText(slot.text, textCenterX, textCenterY);
 
     he.font = hc.font;
     he.textAlign = 'center';
     he.textBaseline = 'middle';
-    he.fillStyle = slot.emissiveFg;
+    he.lineJoin = 'round';
+    he.lineWidth = 4;
+    he.strokeStyle = 'rgba(0,0,0,0.38)';
+    he.strokeText(slot.text, textCenterX, textCenterY);
+    he.fillStyle = slot.fg;
     he.fillText(slot.text, textCenterX, textCenterY);
-
-    // Optional clean secondary subtitle strip
-    if (slot.subtext) {
-      const subY = iy + ih * 0.80;
-      hc.font = `700 18px ${fontFamily}`;
-      hc.fillStyle = slot.accent;
-      hc.fillText(slot.subtext, textCenterX, subY);
-
-      he.font = hc.font;
-      he.fillStyle = slot.accent;
-      he.fillText(slot.subtext, textCenterX, subY);
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2539,7 +2562,7 @@ export function createShopSignAtlases(maxAniso: number): ShopSignAtlasBundle {
     const row = Math.floor(idx / SHOP_SIGN_ATLAS_V_COLS);
     const x0 = col * vCellW;
     const y0 = row * vCellH;
-    const pad = 5;
+    const pad = 4;
     const ix = x0 + pad;
     const iy = y0 + pad;
     const iw = vCellW - pad * 2;
@@ -2548,27 +2571,27 @@ export function createShopSignAtlases(maxAniso: number): ShopSignAtlasBundle {
     vc.fillStyle = slot.bg;
     vc.fillRect(ix, iy, iw, ih);
     vc.strokeStyle = slot.border;
-    vc.lineWidth = 4;
+    vc.lineWidth = 5;
     vc.strokeRect(ix + 4, iy + 4, iw - 8, ih - 8);
 
     // Top & bottom neon accent bars
     vc.fillStyle = slot.accent;
-    vc.fillRect(ix + 12, iy + 12, iw - 24, 6);
-    vc.fillRect(ix + 12, iy + ih - 18, iw - 24, 6);
+    vc.fillRect(ix + 12, iy + 12, iw - 24, 7);
+    vc.fillRect(ix + 12, iy + ih - 19, iw - 24, 7);
 
-    ve.fillStyle = slot.emissiveBg;
-    ve.fillRect(ix + 2, iy + 2, iw - 4, ih - 4);
+    ve.fillStyle = slot.bg;
+    ve.fillRect(ix, iy, iw, ih);
     ve.strokeStyle = slot.border;
-    ve.lineWidth = 4;
+    ve.lineWidth = 5;
     ve.strokeRect(ix + 4, iy + 4, iw - 8, ih - 8);
     ve.fillStyle = slot.accent;
-    ve.fillRect(ix + 12, iy + 12, iw - 24, 6);
-    ve.fillRect(ix + 12, iy + ih - 18, iw - 24, 6);
+    ve.fillRect(ix + 12, iy + 12, iw - 24, 7);
+    ve.fillRect(ix + 12, iy + ih - 19, iw - 24, 7);
 
     const chars = [...slot.text];
-    const usableH = ih - 56;
+    const usableH = ih - 52;
     const stepY = usableH / Math.max(1, chars.length);
-    const fontSize = Math.min(62, Math.max(40, Math.floor(stepY * 0.78)));
+    const fontSize = Math.min(68, Math.max(44, Math.floor(stepY * 0.82)));
 
     vc.font = `900 ${fontSize}px ${fontFamily}`;
     vc.textAlign = 'center';
@@ -2578,15 +2601,21 @@ export function createShopSignAtlases(maxAniso: number): ShopSignAtlasBundle {
     ve.textBaseline = 'middle';
 
     const cx = ix + iw * 0.5;
-    const startY = iy + 28 + stepY * 0.5;
+    const startY = iy + 26 + stepY * 0.5;
     for (let ci = 0; ci < chars.length; ci++) {
       const cy = startY + ci * stepY;
-      vc.fillStyle = 'rgba(0,0,0,0.38)';
-      vc.fillText(chars[ci], cx + 2, cy + 2);
+      vc.lineJoin = 'round';
+      vc.lineWidth = 4;
+      vc.strokeStyle = 'rgba(0,0,0,0.4)';
+      vc.strokeText(chars[ci], cx, cy);
       vc.fillStyle = slot.fg;
       vc.fillText(chars[ci], cx, cy);
 
-      ve.fillStyle = slot.emissiveFg;
+      ve.lineJoin = 'round';
+      ve.lineWidth = 4;
+      ve.strokeStyle = 'rgba(0,0,0,0.38)';
+      ve.strokeText(chars[ci], cx, cy);
+      ve.fillStyle = slot.fg;
       ve.fillText(chars[ci], cx, cy);
     }
   }

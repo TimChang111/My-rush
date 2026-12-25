@@ -1,3 +1,4 @@
+import { findJiefangbeiMonumentAnchor } from './cityDetails';
 import {
   collectElevatedJointCaps,
   DeckJointCap,
@@ -1042,6 +1043,7 @@ export function enforceTunnelWallCollisions(
   const wallGrid = getMapTunnelWallGrid(map);
   const seenSegs = new Set<TunnelWallSegment>();
   const queryPad = wallHitRadius + 0.6;
+  const phase1Hits: Array<{ nx: number; nz: number; seg: TunnelWallSegment }> = [];
 
   for (let pass = 0; pass < 2; pass++) {
     seenSegs.clear();
@@ -1132,6 +1134,7 @@ export function enforceTunnelWallCollisions(
           state.x = cp.x + nx * (wallHitRadius + 0.006);
           state.z = cp.z + nz * (wallHitRadius + 0.006);
           passMoved = true;
+          phase1Hits.push({ nx, nz, seg });
 
           // Project velocity onto wall tangent and deduct 12% speed (retain 88%)
           const vn = state.vx * nx + state.vz * nz;
@@ -1172,6 +1175,77 @@ export function enforceTunnelWallCollisions(
     }
 
     if (!passMoved) break;
+  }
+
+  // Acute V-corner rounded-fillet anti-wedge glide (e.g. narrow Daijiaxiang / Hongyadong branch V-tips):
+  // Only triggers when two colliding tunnel wall normals oppose each other (dot < -0.15).
+  // Normal single-wall or smooth-bend sliding (dot >= -0.15) is left 100% untouched.
+  if (phase1Hits.length >= 2) {
+    let worstDot = 1;
+    let pairA: { nx: number; nz: number; seg: TunnelWallSegment } | null = null;
+    let pairB: { nx: number; nz: number; seg: TunnelWallSegment } | null = null;
+    for (let i = 0; i < phase1Hits.length; i++) {
+      for (let j = i + 1; j < phase1Hits.length; j++) {
+        const a = phase1Hits[i];
+        const b = phase1Hits[j];
+        if (a.seg === b.seg) continue;
+        const d = a.nx * b.nx + a.nz * b.nz;
+        if (d < worstDot) {
+          worstDot = d;
+          pairA = a;
+          pairB = b;
+        }
+      }
+    }
+    if (pairA && pairB && worstDot < -0.15) {
+      // Compute open-bisector vector pointing cleanly out of the narrow V-tip into the wider bore:
+      // for each wall, pick the direction toward the endpoint farther from the opposing wall.
+      const sA = pairA.seg;
+      const sB = pairB.seg;
+      const dA0 = closestPointOnSeg2D(sA.ax, sA.az, sB.ax, sB.az, sB.bx, sB.bz).distSq;
+      const dA1 = closestPointOnSeg2D(sA.bx, sA.bz, sB.ax, sB.az, sB.bx, sB.bz).distSq;
+      const outAx = dA1 >= dA0 ? sA.ux : -sA.ux;
+      const outAz = dA1 >= dA0 ? sA.uz : -sA.uz;
+
+      const dB0 = closestPointOnSeg2D(sB.ax, sB.az, sA.ax, sA.az, sA.bx, sA.bz).distSq;
+      const dB1 = closestPointOnSeg2D(sB.bx, sB.bz, sA.ax, sA.az, sA.bx, sA.bz).distSq;
+      const outBx = dB1 >= dB0 ? sB.ux : -sB.ux;
+      const outBz = dB1 >= dB0 ? sB.uz : -sB.uz;
+
+      let gx = outAx + outBx;
+      let gz = outAz + outBz;
+      let gLen = Math.hypot(gx, gz);
+      if (gLen < 0.2) {
+        // Fallback to inward normal bisector
+        gx = pairA.nx + pairB.nx;
+        gz = pairA.nz + pairB.nz;
+        gLen = Math.hypot(gx, gz);
+      }
+      if (gLen > 1e-4) {
+        gx /= gLen;
+        gz /= gLen;
+        // Gentle rounded-corner glide offset out of the V-tip
+        state.x += gx * 0.16;
+        state.z += gz * 0.16;
+
+        const curSpeed = Math.hypot(state.vx, state.vz);
+        const glideSpeed = Math.max(curSpeed * 0.82, 2.4);
+        const alongGlide = state.vx * gx + state.vz * gz;
+        if (alongGlide < glideSpeed * 0.65) {
+          state.vx = gx * glideSpeed;
+          state.vz = gz * glideSpeed;
+        }
+        const glideYaw = Math.atan2(-gx, -gz);
+        let dyaw = glideYaw - state.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        if (Math.abs(dyaw) < Math.PI * 0.72) {
+          state.yaw += dyaw * 0.24;
+        }
+        anyHit = true;
+        maxIntensity = Math.max(maxIntensity, 0.24);
+      }
+    }
   }
 
   // --- Phase 2: Airtight union-capsule containment inside tunnels (open portals stay 100% passable) ---
@@ -1715,7 +1789,7 @@ export function resetCarToNearestRoad(
   return { ...match, x: rx, z: rz, yaw: ryaw, onBridge: resetElev.onBridge };
 }
 
-export type TeleportPreset = 1 | 2 | 3 | 4 | 5;
+export type TeleportPreset = 1 | 2 | 3 | 4 | 5 | 7;
 
 function clearCarMotionState(state: CarState): void {
   state.vx = 0;
@@ -1744,6 +1818,9 @@ function clearCarMotionState(state: CarState): void {
  * - 1: Straight wide span start of Qiansimen Bridge (千厮门大桥) facing across river
  * - 2: Huanghuayuan Bridge (黄花园大桥) elevated deck facing along bridge
  * - 3: Closest dry ground riverside road on the Yangtze River side facing toward water edge
+ * - 4: Xinyi Street ramp (信义街) straight approach
+ * - 5: ~32-35m straight in open air outside Linjiangmen tunnel portal facing inward
+ * - 7: ~45m open ground approach at Jiefangbei Square (解放碑步行街·民权路) facing monument tower
  */
 export function teleportCarToPreset(
   state: CarState,
@@ -1882,6 +1959,105 @@ export function teleportCarToPreset(
       const dz = xinyi.p[lookIdx][1] - rz;
       ryaw = Math.atan2(-dx, -dz);
       targetYHint = xinyi.py ? xinyi.py[startIdx] : xinyi.yOffset;
+    }
+  } else if (preset === 7) {
+    // Preset 7: Open ground approach ~45m from Jiefangbei Monument Tower facing dead-ahead at the tower
+    const anchor = findJiefangbeiMonumentAnchor(map);
+    if (anchor) {
+      const walkways = map.walkways || [];
+      let bestScore = -Infinity;
+      let bestX = anchor.x;
+      let bestZ = anchor.z + 45;
+      let foundSpot = false;
+
+      for (let deg = 0; deg < 360; deg += 5) {
+        const rad = (deg * Math.PI) / 180;
+        const sSin = Math.sin(rad);
+        const sCos = Math.cos(rad);
+        // ~45m from Jiefangbei Monument Square terrace edge (pedestalRadius ~11.8m => ~56-58m from center)
+        // frames the ENTIRE octagonal tower + 4 illuminated clock dials cleanly below the top HUD bar!
+        for (const dist of [56, 58, 54, 52, 48, 45]) {
+          const px = anchor.x + sSin * dist;
+          const pz = anchor.z + sCos * dist;
+          const camX = anchor.x + sSin * (dist + 13.5);
+          const camZ = anchor.z + sCos * (dist + 13.5);
+          if (Math.abs(px) > limit || Math.abs(pz) > limit) continue;
+          if (map.water.length > 0 && pointInWater(px, pz, map.water)) continue;
+          if (isPointInsideAnyBuilding(grid, px, pz, radius + 1.15)) continue;
+          if (isPointInsideAnyBuilding(grid, camX, camZ, 2.3)) continue;
+
+          const surf = querySurfaceHeight(map, px, pz, 0.24, 3.0);
+          if (surf.onBridge || surf.road?.isTunnel) continue;
+
+          // Clear sightline from car all the way to monument pedestal
+          let losOk = true;
+          const clearMin = Math.max(15.5, anchor.pedestalRadius + 3.8);
+          for (let d = clearMin; d < dist; d += 2.0) {
+            const lx = anchor.x + sSin * d;
+            const lz = anchor.z + sCos * d;
+            if (isPointInsideAnyBuilding(grid, lx, lz, 1.8)) {
+              losOk = false;
+              break;
+            }
+          }
+          if (!losOk) continue;
+
+          // Prefer south/southwest Minquan Rd corridor facing the front (+Z) inscribed plaque & clock dials
+          let walkBonus = 0;
+          for (const w of walkways) {
+            for (let wi = 0; wi < w.p.length - 1; wi++) {
+              const dSq = closestPointOnSeg2D(
+                px,
+                pz,
+                w.p[wi][0],
+                w.p[wi][1],
+                w.p[wi + 1][0],
+                w.p[wi + 1][1]
+              ).distSq;
+              if (dSq < 16) {
+                walkBonus = Math.max(walkBonus, w.n?.includes('民权') ? 10 : 5);
+              }
+            }
+          }
+          const score =
+            sCos * 25 +
+            walkBonus -
+            Math.abs(dist - 56) * 4;
+          if (score > bestScore) {
+            bestScore = score;
+            bestX = px;
+            bestZ = pz;
+            foundSpot = true;
+          }
+          break;
+        }
+      }
+
+      if (foundSpot) {
+        rx = bestX;
+        rz = bestZ;
+        ryaw = Math.atan2(-(anchor.x - rx), -(anchor.z - rz));
+        targetYHint = 0.24;
+        // Associate nearest ground road for RoadMatch metadata
+        let nearestRoadDistSq = Infinity;
+        for (const r of map.roads) {
+          if (r.isBridge || r.isTunnel) continue;
+          for (let i = 0; i < r.p.length - 1; i++) {
+            const dSq = closestPointOnSeg2D(
+              rx,
+              rz,
+              r.p[i][0],
+              r.p[i][1],
+              r.p[i + 1][0],
+              r.p[i + 1][1]
+            ).distSq;
+            if (dSq < nearestRoadDistSq) {
+              nearestRoadDistSq = dSq;
+              chosenRoad = r;
+            }
+          }
+        }
+      }
     }
   } else {
     // Preset 5: ~32-35m straight in open air outside an exposed tunnel portal facing directly inward
